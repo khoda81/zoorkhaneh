@@ -1,42 +1,41 @@
-# general-q
+# Zoorkhaneh / general-q
 
-The project is under a rename from "general-q" to "zoorkhaneh".
+An experimental Python toolkit for reinforcement-learning agents and training loops.
 
-<div align="center">
+The repository is named **Zoorkhaneh**; the Python package is still published/imported as `general_q`. The code includes agent abstractions, DQN, Gymnasium integration, evaluation/training helpers, serialization utilities, and experiment logging support.
 
-[![Python Version](https://img.shields.io/pypi/pyversions/general-q.svg)](https://pypi.org/project/general-q/)
+> **Status:** alpha / research code. This is a personal experimentation library rather than a stable general-purpose RL framework.
 
-[![Build status](https://github.com/khoda81/zoorkhaneh/actions/workflows/build.yml/badge.svg?branch=main&event=push)](https://github.com/khoda81/zoorkhaneh/actions/workflows/build.yml/badge.svg?branch=main&event=push)
-[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
-[![Security: bandit](https://img.shields.io/badge/security-bandit-green.svg)](https://github.com/PyCQA/bandit)
-[![Pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit&logoColor=white)](https://github.com/khoda81/zoorkhaneh/blob/master/.pre-commit-config.yaml)
-[![Semantic Versions](https://img.shields.io/badge/%20%20%F0%9F%93%A6%F0%9F%9A%80-semantic--versions-e10079.svg)](https://github.com/khoda81/zoorkhaneh/releases)
-[![License](https://img.shields.io/github/license/khoda81/zoorkhaneh)](https://github.com/khoda81/zoorkhaneh/blob/master/LICENSE)
+## Example
 
-An easy to use library for general purpose reinforcement learning and experimentation
+The included [`example.py`](./example.py) shows a complete Gymnasium training setup:
 
-</div>
+```python
+import gymnasium
 
-## 🛡 License
+from general_q.agents import DQN
+from general_q.utils import evaluate
 
-[![License](https://img.shields.io/github/license/khoda81/zoorkhaneh)](https://github.com/khoda81/zoorkhaneh/blob/master/LICENSE)
+env = gymnasium.make("LunarLander-v2")
+agent = DQN(
+    action_space=env.action_space,
+    observation_space=env.observation_space,
+)
 
-This project is licensed under the terms of the `MIT` license.
-See [LICENSE](https://github.com/khoda81/zoorkhaneh/blob/master/LICENSE) for more details.
-
-## 📃 Citation
-
-```bibtex
-@misc{general-q,
-  author = {axiom},
-  title = {An easy to use library for general purpose reinforcement learning and experimentation},
-  year = {2022},
-  publisher = {GitHub},
-  journal = {GitHub repository},
-  howpublished = {\url{https://github.com/khoda81/zoorkhaneh}}
-}
+evaluate(env, agent, steps=100_000, train=True)
 ```
 
-## Credits [![🚀 Your next Python package needs a bleeding-edge project structure.](https://img.shields.io/badge/python--package--template-%F0%9F%9A%80-brightgreen)](https://github.com/TezRomacH/python-package-template)
+See the full example for custom Q-networks, checkpointing, learning-rate scheduling, and Weights & Biases logging.
 
-This project was generated with [`python-package-template`](https://github.com/TezRomacH/python-package-template)
+## Development
+
+The project is configured as a Poetry package for Python 3.9+.
+
+```bash
+poetry install
+poetry run pytest
+```
+
+## License
+
+MIT — see [`LICENSE`](./LICENSE).
