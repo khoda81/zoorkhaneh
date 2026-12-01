@@ -50,8 +50,8 @@ MIT — see [`LICENSE`](./LICENSE).
 ## Linked replay
 
 `ReplayMemory` now separates CPU trajectory topology (`ReplayIndex`) from
-payload storage (`TorchReplayStorage`). Each lane is an independent ring;
-capacity counts records (including reset observations), not transitions.
+payload storage (`TorchReplayStorage`). Payload arrays and the reverse index have shape `(rows, lanes, ...)`;
+each lane is an independent ring. Capacity counts records (including reset observations), not transitions.
 Capacity must be divisible by the number of lanes, with at least two records
 per lane. `len(replay)` counts sampleable transitions.
 
@@ -61,7 +61,11 @@ environments, pass `lanes=N` at construction, batch the arguments, and use
 `lanes=indices` for reset subsets. Terminal/truncation flags must be on CPU;
 terminal observations must be provided before resetting. The stored
 `is_terminal` controls bootstrapping independently from the structural
-`linked` mask. Sample without replacement by default, or pass
+link mask (derived from the sparse reverse index). Truncation closes a
+lane but is not retained in the payload. `append_step` records a full
+vector step and optionally the compact batch of reset observations for
+closed lanes in ascending lane order. Its post-action observations must
+include the actual final observations, not the reset observations. Sample without replacement by default, or pass
 `replace=True` for TD3-style replay. `sample` returns the existing MapStorage
 format, with an `observation` field and `new_observation` at the destination.
 
@@ -70,7 +74,10 @@ host buffers on CUDA. It assumes a single owning thread and CUDA stream
 for writes and sampling; cross-stream mutation needs explicit coordination.
 The CPU index is independent of the payload backend. A different backend
 can implement `write(indices, values)`, `gather(indices)`, and `to(device)`
-and be injected via `storage_class`.
+and be injected via `storage_class(space, shape, device)`. Batched writes
+use (row, lane) coordinates; samples use (source_row, destination_row, lane).
+The dense sampling pool uses NumPy flat IDs, with a 2D sparse reverse
+index. Both use int32 when capacity fits, and no separate link array is kept.
 
 This changes the replay format; old pickled ReplayMemory objects are not
 migrated. DQN is updated to use the new sampling API. No TD3 learner yet.

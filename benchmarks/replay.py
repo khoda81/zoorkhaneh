@@ -10,7 +10,6 @@ import numpy as np
 import torch
 from gymnasium import spaces
 
-from general_q.agents.replay_index import ReplayIndex
 from general_q.agents.replay_memory import ReplayMemory
 
 
@@ -42,30 +41,30 @@ def main():
         resets = lanes[~index.open]
         index.append(resets, initial=True)
         index.append(lanes, initial=False, closed=rng.random(args.lanes) < 0.01)
-    mask = torch.from_numpy(index.linked.copy()).to(device)
-    dense = torch.from_numpy(index.dense[:len(index)].copy()).to(device)
+    mask = torch.from_numpy(index.linked).to(device)
+    dense = torch.from_numpy(np.stack(np.unravel_index(index.dense[:len(index)], index.shape))).to(device)
 
     def sync():
         if device.type == "cuda":
             torch.cuda.synchronize(device)
 
-    def old_sample():
-        source = torch.where(mask)[0]
-        source = source[torch.randperm(len(source), device=device)[:args.batch_size]]
-        destination = (source + args.lanes) % args.capacity
-        sample = replay.backend.storage[destination]
-        sample.map["observation"] = replay.backend.storage.map["new_observation"][source]
+    def gather(source_row, lane):
+        destination_row = (source_row + 1) % index.rows
+        sample = replay.backend.storage[destination_row, lane]
+        sample.map["observation"] = replay.backend.storage.map["new_observation"][source_row, lane]
         return sample
+
+    def old_sample():
+        rows, lanes = torch.where(mask)
+        positions = torch.randperm(len(rows), device=device)[:args.batch_size]
+        return gather(rows[positions], lanes[positions])
 
     def new_sample():
         return replay.sample(args.batch_size)
 
     def gpu_replacement_sample():
-        source = dense[torch.randint(len(dense), (args.batch_size,), device=device)]
-        destination = (source + args.lanes) % args.capacity
-        sample = replay.backend.storage[destination]
-        sample.map["observation"] = replay.backend.storage.map["new_observation"][source]
-        return sample
+        positions = torch.randint(dense.shape[1], (args.batch_size,), device=device)
+        return gather(*dense[:, positions].unbind(0))
 
     def cpu_replacement_sample():
         return replay.sample(args.batch_size, replace=True)
@@ -105,7 +104,24 @@ def main():
         index.append(lanes, initial=False, closed=rng.random(args.lanes) < 0.01)
     us = (perf_counter() - start) * 1e6 / args.iterations
     print(f"CPU index maintenance: {us:.2f} us/vector step ({args.lanes} transitions)")
-    print("Synthetic fixed payload; no optimizer, physics or replay write timings.")
+    # Measure recording a vector step with device-native observations/actions,
+    # CPU termination flags and a compact reset batch. Reset the index so
+    # every lane starts with a valid predecessor.
+    replay.clear()
+    observations = torch.zeros((args.lanes, 35), device=device)
+    actions = torch.zeros((args.lanes, 6), device=device)
+    rewards = torch.zeros(args.lanes, device=device)
+    replay.append_initial(observations)
+
+    def record():
+        closed = rng.random(args.lanes) < 0.01
+        replay.append_step(
+            actions, rewards, False, closed, observations,
+            reset_observations=observations[:int(closed.sum())],
+        )
+
+    print(f"Vector recording: {measure(record):.2f} us/step ({args.lanes} transitions)")
+    print("Synthetic payload; no optimizer or physics timings.")
 
 
 if __name__ == "__main__":

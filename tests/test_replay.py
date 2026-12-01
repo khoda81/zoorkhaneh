@@ -19,7 +19,7 @@ def test_index_random_wraparound():
             closed = rng.random(len(group)) < 0.2
             slots = index.append(group, initial=initial, closed=closed)
             for lane, slot in zip(group, slots):
-                histories[lane].append((slot, initial))
+                histories[lane].append(((slot, lane), initial))
                 histories[lane] = histories[lane][-8:]
             expected = {
                 source
@@ -27,19 +27,20 @@ def test_index_random_wraparound():
                 for (source, _), (_, initial) in zip(history, history[1:])
                 if not initial
             }
-            assert set(np.flatnonzero(index.linked)) == expected
+            assert set(zip(*np.nonzero(index.linked))) == expected
             assert len(index) == len(expected)
-            assert set(index.dense[:len(index)]) == expected
+            coords = np.unravel_index(index.dense[:len(index)], index.shape)
+            assert set(zip(*coords)) == expected
             np.testing.assert_array_equal(
-                index.sparse[index.dense[:len(index)]], np.arange(len(index))
+                index.sparse[coords], np.arange(len(index))
             )
-            source, destination = index.sample(100)
-            assert set(source) == expected
+            source, destination, lane = index.sample(100)
+            assert set(zip(source, lane)) == expected
             assert len(source) == len(expected)
-            np.testing.assert_array_equal(destination, (source + 4) % 32)
+            np.testing.assert_array_equal(destination, (source + 1) % index.rows)
     index.clear()
     assert len(index) == 0
-    assert index.sample(5).shape == (2, 0)
+    assert index.sample(5).shape == (3, 0)
     assert not index.linked.any()
 
 
@@ -77,7 +78,8 @@ def test_terminal_and_truncated_are_distinct():
     replay.append_transition(2, 3, True, False, [11])
     sample = replay.sample(2).map
     assert sample["is_terminal"].data.sum().item() == 1
-    assert sample["truncated"].data.sum().item() == 1
+    assert "truncated" not in sample
+    assert sorted(zip(sample["observation"].data.ravel().tolist(), sample["new_observation"].data.ravel().tolist())) == [(0, 1), (10, 11)]
     assert len(replay) == 2
     assert len(replay.sample(10, replace=True).map["reward"].data) == 10
 
@@ -91,3 +93,32 @@ def test_strict_reset():
     replay.append_transition([1], 0, False, True, [1])
     replay.append_initial([2])
     assert len(replay) == 1
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA unavailable"
+))])
+def test_vector_step_and_partial_resets(device):
+    obs = spaces.Box(-100, 100, shape=(1,), dtype=np.float32)
+    replay = ReplayMemory(obs, obs, 12, lanes=3, seed=2, device=device)
+    assert replay.index.shape == (4, 3)
+    assert replay.backend.storage.map["new_observation"].data.shape == (4, 3, 1)
+    replay.append_initial([[0], [10], [20]])
+    replay.append_step(
+        [[1], [2], [3]], [1, 2, 3], [False, True, False],
+        [True, False, False], [[1], [11], [21]],
+        reset_observations=[[30], [40]],
+    )
+    replay.append_step(
+        [[4], [5], [6]], [4, 5, 6], False, False, [[31], [41], [22]],
+    )
+    np.testing.assert_array_equal(replay.index.tail, [3, 3, 2])
+    sample = replay.sample(100).map
+    sources = sample["observation"].data.cpu().numpy().ravel()
+    destinations = sample["new_observation"].data.cpu().numpy().ravel()
+    terminal = sample["is_terminal"].data.cpu().numpy().ravel()
+    assert sorted(zip(sources, destinations, terminal)) == [
+        (0, 1, False), (10, 11, True), (20, 21, False),
+        (21, 22, False), (30, 31, False), (40, 41, False),
+    ]
+    assert len(replay) == 6

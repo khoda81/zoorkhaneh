@@ -3,18 +3,19 @@
 The topology lives in ReplayIndex; a backend only needs write, gather and to.
 """
 
+import numpy as np
 import torch
 
 from general_q.encoders import DictEncoder, auto_encoder
 
 
 class TorchReplayStorage:
-    def __init__(self, space, capacity, device):
+    def __init__(self, space, shape, device):
         self.encoder = DictEncoder(space, subencoder=auto_encoder, embed_dim=None).to(device)
         example = self.encoder.prepare(space.sample())
         # Allocate uninitialized payloads; the index prevents reading unwritten records.
         self.storage = example.transformed(
-            lambda t: torch.empty((capacity, *t.shape), dtype=t.dtype, device=t.device)
+            lambda t: torch.empty((*shape, *t.shape), dtype=t.dtype, device=t.device)
         )
         self._staging = []
 
@@ -23,8 +24,8 @@ class TorchReplayStorage:
         return self.encoder.device
 
     def write(self, indices, values):
-        if not isinstance(indices, int):
-            indices = self._indices(indices)
+        if isinstance(indices, np.ndarray):
+            indices = tuple(self._indices(indices).unbind(0))
         self.storage[indices] = self.encoder.prepare(values)
 
     def _indices(self, indices):
@@ -57,9 +58,9 @@ class TorchReplayStorage:
         return result
 
     def gather(self, indices):
-        source, destination = self._indices(indices).unbind(0)
-        sample = self.storage[destination]
-        sample.map["observation"] = self.storage.map["new_observation"][source]
+        source_row, destination_row, lane = self._indices(indices).unbind(0)
+        sample = self.storage[destination_row, lane]
+        sample.map["observation"] = self.storage.map["new_observation"][source_row, lane]
         return sample
 
     def to(self, device):
