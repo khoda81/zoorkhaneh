@@ -157,26 +157,7 @@ class DQN(Agent):
         """
         Sample a batch of transitions from the replay memory.
         """
-        terminal = (
-            self.gameplays.storage.map["terminated"].data
-            | self.gameplays.storage.map["truncated"].data
-        )
-        terminal[self.gameplays.last] = True
-        (last_indices,) = torch.where(~terminal)
-
-        last_indices = last_indices[
-            torch.randperm(len(last_indices))
-        ]  # randomize indices
-        last_indices = last_indices[:batch_size]
-
-        indices = (last_indices + 1) % self.gameplays.capacity
-
-        sample = self.gameplays.storage[indices]
-        sample.map["observation"] = self.gameplays.storage.map[
-            "new_observation"
-        ][last_indices]
-
-        return sample
+        return self.gameplays.sample(batch_size)
 
     def calculate_loss(self, sample: MapStorage) -> torch.Tensor:
         """
@@ -205,7 +186,7 @@ class DQN(Agent):
 
         # discount factor is zero where the episode has terminated and
         # sigmoid(self.gamma) everywhere else
-        terminated = sample.map["terminated"].data  # [batch_size]
+        terminated = sample.map["is_terminal"].data  # [batch_size]
         rewards = sample.map["reward"].data  # [batch_size]
         discount_factor = ~terminated / (
             1 + math.exp(-self.gamma)

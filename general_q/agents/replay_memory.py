@@ -1,7 +1,11 @@
+"""Linked replay with CPU topology and replaceable payload storage."""
+
+import numpy as np
 import torch
 from gymnasium import Space, spaces
 
-from general_q.encoders import DictEncoder, auto_encoder
+from general_q.agents.replay_index import ReplayIndex
+from general_q.agents.replay_storage import TorchReplayStorage
 
 
 class InvalidMemoryState(Exception):
@@ -15,85 +19,79 @@ class ReplayMemory:
         action_space: Space,
         capacity: int,
         auto_truncate: bool = True,
-        device: torch.device = torch.device(
-            "cuda" if torch.cuda.is_available() else "cpu"
-        ),
+        device=None,
+        *,
+        lanes=1,
+        seed=None,
+        storage_class=TorchReplayStorage,
     ):
-        # TODO stop allocating all memory at once, implement dynamic list
         self.observation_space = observation_space
         self.action_space = action_space
-
+        self.auto_truncate = auto_truncate
+        self.index = ReplayIndex(capacity, lanes, seed)
+        if device is None:
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         space = spaces.Dict(
             action=action_space,
             reward=spaces.Box(low=-float("inf"), high=float("inf"), shape=()),
-            terminated=spaces.Box(low=0, high=1, shape=(), dtype=bool),
+            is_terminal=spaces.Box(low=0, high=1, shape=(), dtype=bool),
             truncated=spaces.Box(low=0, high=1, shape=(), dtype=bool),
             new_observation=observation_space,
         )
+        self.backend = storage_class(space, capacity, device)
 
-        self.encoder = DictEncoder(
-            space, subencoder=auto_encoder, embed_dim=None
-        ).to(device)
-        self.storage = self.encoder.sample([capacity])
-        self.storage.map["truncated"].data[:] = True
+    @property
+    def capacity(self):
+        return self.index.capacity
 
-        self.auto_truncate = auto_truncate
-        self.capacity      = capacity
-        self.last          = capacity - 1
-        self.size          = 0
+    def to(self, device):
+        self.backend.to(device)
+        return self
 
-    def to(self, device: torch.device):
-        self.storage = self.storage.transformed(
-            lambda tensor: tensor.to(device)
-        )
-        self.encoder.to(device)
-
-    def append_initial(self, new_observation) -> None:
-        state = self.encoder.prepare({
-            "reward"         : 0.,
-            "terminated"     : False,
-            "truncated"      : False,
+    def append_initial(self, new_observation, *, lanes=None):
+        scalar = self.index.lanes == 1 and lanes is None
+        lanes = self.index.lane_indices(lanes)
+        if not len(lanes):
+            return
+        if not self.auto_truncate and np.any(self.index.open[lanes]):
+            raise InvalidMemoryState("Reset of an open trajectory with auto_truncate=False")
+        slots = self.index.next_slots(lanes)
+        # Initial records have no incoming action or reward and are never
+        # sampled as destinations.
+        self.backend.write(int(slots[0]) if scalar else slots, {
             "new_observation": new_observation,
         })
-
-        if self.auto_truncate:
-            self.storage.map["truncated"].data[self.last] = True
-        else:
-            term = self.storage.map["terminated"].data[self.last]
-            trunc = self.storage.map["truncated"].data[self.last]
-
-            if not (term or trunc):
-                raise InvalidMemoryState(
-                    f"No action was provided meaning this is the initial observation, but "
-                    f"the last memory state is {~term * 'non-'}terminal and {~trunc * 'non-'}truncated. "
-                )
-
-        self.last = (self.last + 1) % self.capacity
-        self.size = min(self.size + 1, self.capacity)
-        self.storage[self.last] = state
+        self.index.append(lanes, initial=True)
 
     def append_transition(
-        self,
-        action,
-        reward,
-        terminated,
-        truncated,
-        new_observation,
-    ) -> None:
-        transition = self.encoder.prepare({
-            "action"         : action,
-            "reward"         : reward,
-            "terminated"     : terminated,
-            "truncated"      : truncated,
+        self, action, reward, is_terminal, truncated, new_observation, *, lanes=None
+    ):
+        scalar = self.index.lanes == 1 and lanes is None
+        lanes = self.index.lane_indices(lanes)
+        if not len(lanes):
+            return
+        if not np.all(self.index.open[lanes]):
+            raise InvalidMemoryState("Transition requires an initial or nonterminal predecessor")
+        terminal = np.broadcast_to(np.asarray(is_terminal, dtype=bool), lanes.shape)
+        cutoff = np.broadcast_to(np.asarray(truncated, dtype=bool), lanes.shape)
+        slots = self.index.next_slots(lanes)
+        self.backend.write(int(slots[0]) if scalar else slots, {
+            "action": action,
+            "reward": reward,
+            "is_terminal": bool(terminal[0]) if scalar else terminal.copy(),
+            "truncated": bool(cutoff[0]) if scalar else cutoff.copy(),
             "new_observation": new_observation,
         })
+        self.index.append(lanes, initial=False, closed=terminal | cutoff)
 
-        self.last = (self.last + 1) % self.capacity
-        self.size = min(self.size + 1, self.capacity)
-        self.storage[self.last] = transition
+    def sample(self, batch_size, *, replace=False):
+        return self.backend.gather(self.index.sample(batch_size, replace=replace))
+
+    def clear(self):
+        self.index.clear()
 
     def __len__(self):
-        return self.size
+        return len(self.index)
 
     def __bool__(self):
-        return self.size > 0
+        return bool(len(self))
