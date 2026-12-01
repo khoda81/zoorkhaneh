@@ -76,7 +76,7 @@ def create_env():
         # id="CarRacing-v2",
         # id="CartPole-v1",
         # id="CliffWalking-v0",
-        id="LunarLander-v2",
+        id="LunarLander-v3",
         # id="MountainCarContinuous-v0",
         # id="Pendulum-v1",
 

@@ -16,7 +16,7 @@ import gymnasium
 from general_q.agents import DQN
 from general_q.utils import evaluate
 
-env = gymnasium.make("LunarLander-v2")
+env = gymnasium.make("LunarLander-v3")
 agent = DQN(
     action_space=env.action_space,
     observation_space=env.observation_space,
@@ -29,12 +29,18 @@ See the full example for custom Q-networks, checkpointing, learning-rate schedul
 
 ## Development
 
-The project is configured as a Poetry package for Python 3.9+.
+Python 3.13+ and uv. Choose the CPU or CUDA extra (mutually exclusive):
 
 ```bash
-poetry install
-poetry run pytest
+uv sync --extra cuda
+uv run --extra cuda --no-sync pytest -q
 ```
+
+For CPU-only installations, replace `cuda` with `cpu`. CUDA uses the
+PyTorch cu128 wheel index, matching Jirak. The first sync generates
+`uv.lock` if it is absent; commit the generated lockfile. Subsequent
+syncs can use `--locked`. The legacy example needs the optional
+`example` extra (Box2D, Weights & Biases and lovely-tensors).
 
 ## License
 
@@ -69,11 +75,11 @@ and be injected via `storage_class`.
 This changes the replay format; old pickled ReplayMemory objects are not
 migrated. DQN is updated to use the new sampling API. No TD3 learner yet.
 
-From a Python environment with torch, gymnasium, numpy, tqdm and pytest:
+After syncing the CUDA environment:
 
-    python -m pytest -q tests/test_replay.py
-    python -m benchmarks.replay --device cuda
-    python -m benchmarks.replay --device cpu
+    uv run --extra cuda --no-sync pytest -q tests/test_replay.py
+    uv run --extra cuda --no-sync python -m benchmarks.replay --device cuda
+    uv run --extra cuda --no-sync python -m benchmarks.replay --device cpu
 
 The benchmark compares the old scan/permutation approach to the new CPU
 sparse-set index plus payload gather, and measures vectorized index
