@@ -80,7 +80,7 @@ The dense sampling pool uses NumPy flat IDs, with a 2D sparse reverse
 index. Both use int32 when capacity fits, and no separate link array is kept.
 
 This changes the replay format; old pickled ReplayMemory objects are not
-migrated. DQN is updated to use the new sampling API. No TD3 learner yet.
+migrated. DQN is updated to use the new sampling API. A separate tensor-native TD3 learner is available below.
 
 After syncing the CUDA environment:
 
@@ -92,3 +92,44 @@ The benchmark compares the old scan/permutation approach to the new CPU
 sparse-set index plus payload gather, and measures vectorized index
 maintenance separately. It does not measure asynchronous optimizer overlap
 or full collection throughput.
+
+
+## TD3
+
+The learner owns the actor, two critics, their targets, Adam optimizers,
+and delayed-update counter. It does not own replay, an environment,
+exploration or logging. Inputs are already on its device. Both the actor
+output and critic action input use normalized [-1, 1] coordinates.
+For environments with other action bounds, scale actions before stepping
+the environment and record the normalized actions in replay (with a
+normalized replay action space).
+
+```python
+from general_q.agents import TD3, TransitionBatch
+
+learner = TD3(33, 6, device="cuda", gamma=1)
+# replay contains normalized actions and lives on the same device
+batch = TransitionBatch.from_replay(replay.sample(256, replace=True))
+metrics = learner.update(batch)  # detached device tensors
+action = learner.act(observations)  # normalized, no host transfer
+```
+
+The default network is a ReLU MLP (400, 300) with a tanh actor.
+CUDA uses fused Adam by default; CPU uses ordinary Adam. The actor and
+target networks update every two critic updates. Truncated transitions
+bootstrap. The default discount is 0.99; specify gamma=1 for TERM.
+Callers must supply float32 inputs, bool terminal flags and correctly
+normalized actions; there are no per-minibatch host-side value checks.
+Metrics are not converted to scalars inside the learner.
+Save `learner.state_dict()` and reconstruct the same architecture and
+hyperparameters before restoring; environment, replay and RNG state
+are not part of this checkpoint.
+
+    uv run --extra cuda --no-sync pytest -q
+    uv run --extra cuda --no-sync python -m benchmarks.td3 --device cuda
+
+Optional SB3 numerical reference test (SB3 is not a runtime dependency):
+
+    uv run --extra cuda --with stable-baselines3==2.9.2 pytest -q tests/test_td3.py
+
+This is a learner, not yet a managed training adapter for Jirak.
