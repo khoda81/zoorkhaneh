@@ -114,6 +114,7 @@ def probe_values(model, params, batch, gamma):
         entropy = -(prob * log_prob).sum(-1)
         anchor = regret.argmin(-1)
         selected = jnp.take_along_axis(regret, a[:, None], -1)[:, 0]
+        linear_gap = (prob * regret).sum(-1)
         actor_gap = (prob * regret**2).sum(-1)
     else:
         actor_action = rmrl.greedy(model, params.actor, s)
@@ -134,6 +135,7 @@ def probe_values(model, params, batch, gamma):
         )
         prob = jnp.exp(log_prob)
         entropy = -(prob * log_prob).sum(-1)
+        linear_gap = policy_regret
         actor_gap = policy_regret**2
     if model.critic == "direct":
         q = model.apply(params.feature, s)
@@ -152,8 +154,44 @@ def probe_values(model, params, batch, gamma):
         "prob": prob,
         "entropy": entropy,
         "anchor": anchor,
+        "linear_gap": linear_gap,
         "actor_gap": actor_gap,
     }
+
+
+def evaluation_probe(model, params, batch, gamma):
+    result = probe_values(model, params, batch, gamma)
+    if model.discrete:
+        return {
+            **result,
+            "policy_linear_regret": result["linear_gap"],
+            "policy_squared_regret": result["actor_gap"],
+        }
+    keys = jax.random.split(jax.random.key(42), 8)
+    draws = jax.vmap(lambda k: rmrl.draw(model, params.actor, batch.obs, k)[0])(keys)
+    regret = rmrl.continuous_distances(model, params, batch.obs, tuple(draws))
+    return {
+        **result,
+        "policy_linear_regret": regret.mean(0),
+        "policy_squared_regret": (regret**2).mean(0),
+    }
+
+
+def scale_initial_critic(model, params, scale):
+    """Change reward units at initialization while holding the actor fixed."""
+
+    def output_scale(weights, ratio):
+        w, bias = weights.affine[-1]
+        return weights._replace(
+            affine=(*weights.affine[:-1], (w * ratio, bias * ratio))
+        )
+
+    if model.critic == "direct":
+        return params._replace(feature=output_scale(params.feature, scale))
+    return params._replace(
+        value=output_scale(params.value, scale),
+        feature=output_scale(params.feature, scale**0.5),
+    )
 
 
 def flatten(tree):
@@ -250,6 +288,7 @@ def update_probe(model, opt, args, state, batch):
             args.gamma,
             args.mode,
             detach_value=args.detach_value,
+            regret_gap=args.regret_gap,
         )
 
     (_, metrics), grads = jax.value_and_grad(loss, has_aux=True)(state.params)
@@ -277,9 +316,18 @@ def differential(model, opt, args, state, memory):
     _, sub = jax.random.split(key)
 
     def parts(params):
-        _, full = rmrl.loss(model, params, batch, sub, args.gamma, args.mode)
+        _, full = rmrl.loss(
+            model, params, batch, sub, args.gamma, args.mode, regret_gap=args.regret_gap
+        )
         _, semi = rmrl.loss(
-            model, params, batch, sub, args.gamma, args.mode, detach_value=True
+            model,
+            params,
+            batch,
+            sub,
+            args.gamma,
+            args.mode,
+            detach_value=True,
+            regret_gap=args.regret_gap,
         )
         return (full["bellman_loss"], semi["bellman_loss"], full["actor_gap_loss"])
 
@@ -306,6 +354,8 @@ def summarize_probe(values, diffs, batch):
         "rms_regret": float(np.sqrt(np.mean(values["regret"] ** 2))),
         "mean_entropy": float(np.mean(values["entropy"])),
         "gap": float(np.mean(values["actor_gap"])),
+        "linear_regret": float(np.mean(values["policy_linear_regret"])),
+        "squared_regret": float(np.mean(values["policy_squared_regret"])),
     }
     if (~batch.bootstrap).any():
         result["terminal_rms_td"] = float(np.sqrt(np.mean(r[~batch.bootstrap] ** 2)))
@@ -338,6 +388,12 @@ def main():
     )
     cli.add_argument("--eval-seed", type=int, default=100000)
     cli.add_argument(
+        "--reward-scale",
+        type=float,
+        default=1.0,
+        help="change replay reward units and initial critic outputs together",
+    )
+    cli.add_argument(
         "--condition",
         action="store_true",
         help="probe the Bellman residual Jacobian at endpoints",
@@ -352,6 +408,10 @@ def main():
         cli.error("requires frozen replay, positive update and evaluation budgets")
     if args.eval_every % args.update_chunk:
         cli.error("evaluation interval must be divisible by the scan length")
+    if not np.isfinite(args.reward_scale) or args.reward_scale <= 0:
+        cli.error("reward scale must be finite and positive")
+    if args.reward_scale != 1 and args.from_trace:
+        cli.error("the reward-unit control uses fresh matched initializations")
     with ExitStack() as stack:
         eval_envs = [
             stack.enter_context(gym.make(args.env)) for _ in range(args.eval_episodes)
@@ -382,6 +442,8 @@ def main():
         cpu = jax.devices("cpu")[0]
         batches = [replay_io.load(p, args.env) for p in args.load_replay]
         data = replay.Batch(*(np.concatenate(cols) for cols in zip(*batches)))
+        if args.reward_scale != 1:
+            data = data._replace(reward=data.reward * np.float32(args.reward_scale))
         initial = np.zeros((args.envs, model.obs_dim), np.float32)
         memory = replay_io.seed(
             initial,
@@ -399,6 +461,7 @@ def main():
             args.update_chunk,
             args.mode,
             detach_value=args.detach_value,
+            regret_gap=args.regret_gap,
         )
         remainder = args.offline_updates % args.update_chunk
         run_tail = (
@@ -410,12 +473,16 @@ def main():
                 remainder,
                 args.mode,
                 detach_value=args.detach_value,
+                regret_gap=args.regret_gap,
             )
             if remainder
             else None
         )
         with jax.default_device(device):
             state = learner.init(model, opt, jax.random.key(args.seed))
+            if args.reward_scale != 1:
+                params = scale_initial_critic(model, state.params, args.reward_scale)
+                state = state._replace(params=params, optimizer=opt.init(params))
         if args.from_trace:
             state = restore(
                 state, args.from_trace, device, architecture=model.architecture
@@ -447,7 +514,9 @@ def main():
         device_probe = jax.device_put(probe, device)
         if args.trace:
             np.savez_compressed(args.output / "probe.npz", ids=ids, **probe._asdict())
-        inspect = jax.jit(lambda p, batch: probe_values(model, p, batch, args.gamma))
+        inspect = jax.jit(
+            lambda p, batch: evaluation_probe(model, p, batch, args.gamma)
+        )
         activations = jax.jit(partial(activation_probe, model))
         step_probe = jax.jit(partial(update_probe, model, opt, args))
         gram = jax.jit(partial(residual_gram, model, gamma=args.gamma))

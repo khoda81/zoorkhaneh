@@ -36,6 +36,7 @@ def main():
     parser.add_argument("--actor-weights", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--criterion", choices=("regret", "clone"), default="regret")
+    parser.add_argument("--regret-gap", choices=rmrl.REGRET_GAPS, default="squared")
     parser.add_argument("--updates", type=int, default=8192)
     parser.add_argument("--chunk", type=int, default=64)
     parser.add_argument("--batch-size", type=int, default=256)
@@ -100,16 +101,21 @@ def main():
         key = initial.key
         obs = jax.device_put(states, device)
         q = jax.jit(fixed.apply)(frozen, obs)
-        regrets_sq = (q.max(-1, keepdims=True) - q) ** 2
+        regrets = q.max(-1, keepdims=True) - q
+        regrets_sq = jnp.square(regrets)
+        cost = rmrl.regret_cost(regrets, args.regret_gap)
         labels = q.argmax(-1)
 
+    def expected(actor, x, cost):
+        prob = jax.nn.softmax(model.apply(actor[0], x))
+        return (prob * cost).sum(-1).mean()
+
     def objective(actor, x, cost, labels):
-        logits = model.apply(actor[0], x)
         if args.criterion == "clone":
             return optax.softmax_cross_entropy_with_integer_labels(
-                logits, labels
+                model.apply(actor[0], x), labels
             ).mean()
-        return (jax.nn.softmax(logits) * cost).sum(-1).mean()
+        return expected(actor, x, cost)
 
     @jax.jit
     def advance(actor, state, key, obs, cost, labels):
@@ -131,19 +137,43 @@ def main():
         return carry, metrics.mean(0)
 
     @jax.jit
-    def inspect(actor, obs, cost, labels):
+    def inspect(actor, state, obs, regret, regret_sq, cost, labels):
         logits = model.apply(actor[0], obs)
         lp = jax.nn.log_softmax(logits)
         prob = jnp.exp(lp)
         greed = logits.argmax(-1)
+        linear_grad = jax.grad(expected)(actor, obs, regret)
+        squared_grad = jax.grad(expected)(actor, obs, regret_sq)
+        linear_norm = optax.tree.norm(linear_grad)
+        squared_norm = optax.tree.norm(squared_grad)
+        linear_step, _ = opt.update(linear_grad, state, actor)
+        squared_step, _ = opt.update(squared_grad, state, actor)
+        linear_step_norm = optax.tree.norm(linear_step)
+        squared_step_norm = optax.tree.norm(squared_step)
+        grad_dot = optax.tree.vdot(linear_grad, squared_grad)
+        step_dot = optax.tree.vdot(linear_step, squared_step)
         return {
             "probe/exact_gap": (prob * cost).sum(-1).mean(),
+            "probe/linear_regret": (prob * regret).sum(-1).mean(),
+            "probe/squared_regret": (prob * regret_sq).sum(-1).mean(),
             "probe/cross_entropy": optax.softmax_cross_entropy_with_integer_labels(
                 logits, labels
             ).mean(),
             "probe/mean_entropy": -(prob * lp).sum(-1).mean(),
             "probe/action_disagreement": (greed != labels).mean(),
+            "probe/greedy_label_agreement": (greed == labels).mean(),
             "probe/greedy_right_fraction": (greed == 2).mean(),
+            "probe/mean_left_probability": prob[:, 0].mean(),
+            "probe/mean_coast_probability": prob[:, 1].mean(),
+            "probe/mean_right_probability": prob[:, 2].mean(),
+            "probe/linear_grad_norm": linear_norm,
+            "probe/squared_grad_norm": squared_norm,
+            "probe/linear_adam_step_norm": linear_step_norm,
+            "probe/squared_adam_step_norm": squared_step_norm,
+            "probe/gradient_cosine": grad_dot
+            / jnp.maximum(linear_norm * squared_norm, 1e-30),
+            "probe/adam_step_cosine": step_dot
+            / jnp.maximum(linear_step_norm * squared_step_norm, 1e-30),
             **activation_stats(model.architecture, actor[0], obs, "actor_0"),
         }, prob
 
@@ -174,6 +204,7 @@ def main():
             args.output / "fixed-grid.npz",
             obs=states,
             q=np.asarray(q),
+            regret=np.asarray(regrets),
             squared_regret=np.asarray(regrets_sq),
         )
         bar = stack.enter_context(
@@ -182,8 +213,14 @@ def main():
         warm_seconds = 0.0
         metrics = None
         for update in range(0, args.updates + 1, args.chunk):
-            if update % args.eval_every == 0 or update == args.updates:
-                result, prob = jax.device_get(inspect(actor, obs, regrets_sq, labels))
+            if update % args.eval_every == 0 or update in (
+                args.chunk,
+                2 * args.chunk,
+                args.updates,
+            ):
+                result, prob = jax.device_get(
+                    inspect(actor, state, obs, regrets, regrets_sq, cost, labels)
+                )
                 row = {"updates": update, **{k: float(v) for k, v in result.items()}}
                 row.update({f"eval/critic_{k}": v for k, v in critic_row.items()})
                 with jax.default_device(cpu):
@@ -218,9 +255,7 @@ def main():
             if update == args.updates:
                 break
             start = monotonic()
-            (actor, state, key), metrics = advance(
-                actor, state, key, obs, regrets_sq, labels
-            )
+            (actor, state, key), metrics = advance(actor, state, key, obs, cost, labels)
             jax.block_until_ready(metrics)
             if update:
                 warm_seconds += monotonic() - start
