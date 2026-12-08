@@ -11,6 +11,7 @@ import numpy as np
 import optax
 
 from . import collector, learner, replay, rmrl
+from .progress import TrainingProgress
 
 
 def train(args, log=print):
@@ -215,13 +216,14 @@ def main():
                 run.define_metric(axis)
                 for metric in metrics:
                     run.define_metric(metric, step_metric=axis)
-            def log(values):
-                run.log(values)
-                if "env_steps" in values or "eval/env_steps" in values:
-                    print(values, flush=True)
-            train(args, log)
+            with TrainingProgress(args) as progress:
+                def log(values):
+                    run.log(values)
+                    progress(values)
+                train(args, log)
     else:
-        train(args)
+        with TrainingProgress(args) as progress:
+            train(args, progress)
 
 
 if __name__ == "__main__":
