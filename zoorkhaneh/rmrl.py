@@ -101,26 +101,73 @@ def score_product(d1, d2, lp1, lp2):
     return d1 * d2 * jnp.exp(lp - jax.lax.stop_gradient(lp))
 
 
+def _select(values, a):
+    return jnp.take_along_axis(values, a[..., None], -1)[..., 0]
+
+
+def draw_pair(model, actor, obs, key):
+    """Two independent draws; preserve the reference per-draw PRNG streams."""
+    keys = random.split(key, 2)
+    if model.discrete:
+        lp = jax.nn.log_softmax(mlp(actor[0], obs))
+        a = jax.vmap(lambda k: random.categorical(k, lp, axis=-1))(keys)
+        a = a.astype(jnp.int32)
+        scores = jax.vmap(lambda x: _select(lp, x))(a)
+        return a[0], a[1], scores[0], scores[1]
+
+    # Each coordinate keeps the same keys as two separate draw() calls.
+    keys = jax.vmap(lambda k: random.split(k, model.action_dim))(keys)
+    coords, scores = [], []
+    for i, net in enumerate(actor):
+        kc, ku = jax.vmap(lambda k: random.split(k, 2))(keys[:, i]).swapaxes(0, 1)
+        if i == 0:
+            lp = jax.nn.log_softmax(mlp(net, obs))
+            lp = jnp.broadcast_to(lp, (2, *lp.shape))
+        else:
+            ss = jnp.broadcast_to(obs, (2, *obs.shape))
+            x = jnp.concatenate((ss, *coords), -1)
+            lp = jax.nn.log_softmax(mlp(net, x))
+        b = jax.vmap(lambda k, p: random.categorical(k, p, axis=-1))(kc, lp)
+        u = jax.vmap(lambda k: random.uniform(k, b.shape[1:], dtype=obs.dtype))(ku)
+        a = 2 * (b.astype(obs.dtype) + u) / model.bins - 1
+        coords.append(jax.lax.stop_gradient(a[..., None]))
+        scores.append(_select(lp, b))
+    a = jnp.concatenate(coords, -1)
+    lp = sum(scores) + model.action_dim * jnp.log(model.bins / 2)
+    return a[0], a[1], lp[0], lp[1]
+
+
+def continuous_distances(model, params, obs, actions):
+    """Evaluate the anchor once and batch all feature evaluations."""
+    mu = jnp.tanh(mlp(params.anchor, obs))
+    actions = jnp.stack((*actions, mu))
+    ss = jnp.broadcast_to(obs, (*actions.shape[:-1], obs.shape[-1]))
+    h = mlp(params.feature, jnp.concatenate((ss, actions), -1))
+    return jnp.square(h[:-1] - h[-1]).sum(-1)
+
+
 def loss(model, params, batch, key, gamma, mode="double"):
     """Joint full gradient of the Bellman residual + current-state gap."""
     s, a, r, bootstrap, sn = batch
-    v = mlp(params.value, s)[..., 0]
-    vn = mlp(params.value, sn)[..., 0]
-    e = r + gamma * jnp.where(bootstrap, vn, 0.) - v + distance(model, params, s, a)
-    if mode == "exact":
-        if not model.discrete:
-            raise ValueError("exact gap only supports discrete actions")
-        p = jax.nn.softmax(mlp(params.actor[0], s))
-        gap = jnp.square((p * all_distances(params, s)).sum(-1))
-    elif mode == "double":
-        k1, k2 = random.split(key)
-        b1, lp1 = draw(model, params.actor, s, k1)
-        b2, lp2 = draw(model, params.actor, s, k2)
-        d1 = distance(model, params, s, b1)
-        d2 = distance(model, params, s, b2)
-        gap = score_product(d1, d2, lp1, lp2)
+    v, vn = mlp(params.value, jnp.stack((s, sn)))[..., 0]
+    if model.discrete:
+        d = all_distances(params, s)
+        da = _select(d, a)
+        if mode == "exact":
+            p = jax.nn.softmax(mlp(params.actor[0], s))
+            gap = jnp.square((p * d).sum(-1))
+        elif mode == "double":
+            b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
+            gap = score_product(_select(d, b1), _select(d, b2), lp1, lp2)
+        else:
+            raise ValueError("unknown gap mode")
     else:
-        raise ValueError("unknown gap mode")
+        if mode != "double":
+            raise ValueError("continuous actions require double mode")
+        b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
+        da, d1, d2 = continuous_distances(model, params, s, (a, b1, b2))
+        gap = score_product(d1, d2, lp1, lp2)
+    e = r + gamma * jnp.where(bootstrap, vn, 0.) - v + da
     bellman = jnp.square(e).mean()
     actor_gap = gap.mean()
     total = bellman + actor_gap
