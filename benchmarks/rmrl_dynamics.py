@@ -79,11 +79,15 @@ def checkpoint_leaves(state):
 
 
 def restore(template, path, device):
-    leaves, structure = jax.tree.flatten(template)
+    raw_template = template._replace(key=jax.random.key_data(template.key))
+    leaves, structure = jax.tree.flatten(raw_template)
     with np.load(path, allow_pickle=False) as data:
-        leaves = [
-            jax.device_put(data[f"state_{i}"], device) for i in range(len(leaves))
-        ]
+        arrays = [data[f"state_{i}"] for i in range(len(leaves))]
+        if len(leaves) != sum(k.startswith("state_") for k in data.files) or any(
+            a.shape != x.shape or a.dtype != x.dtype for a, x in zip(arrays, leaves)
+        ):
+            raise ValueError("trace must use the same model and optimizer as this run")
+        leaves = [jax.device_put(a, device) for a in arrays]
     state = jax.tree.unflatten(structure, leaves)
     return state._replace(key=jax.random.wrap_key_data(state.key))
 
@@ -299,7 +303,7 @@ def main():
         )
         terminals = np.flatnonzero(~data.bootstrap)
         terminals = rng.choice(terminals, size=min(128, len(terminals)), replace=False)
-        if args.env == "MountainCar-v0" and len(data.reward) == 857:
+        if len(data.reward) <= 1024:
             ids = np.arange(len(data.reward))
         else:
             ids = np.unique(np.concatenate((ids, terminals)))
