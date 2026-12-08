@@ -16,7 +16,8 @@ extra. Python 3.13+. The CUDA 12 extra uses JAX's packaged CUDA libraries.
 The old Torch lockfile is removed; generate the new uv.lock with uv sync.
 For bounded continuous Box actions, e.g. Pendulum-v1, the actor is an
 autoregressive piecewise-uniform density in normalized [-1,1] coordinates.
-Default double sampling; --mode exact is discrete-only.
+Default double sampling (historical comparison); use --mode single for
+the one-sample objective. Both exact modes are discrete-only.
 
 ## Architecture
 
@@ -75,13 +76,30 @@ Q(s,a)=V(s)-D(s,a), with a zero-regret anchor. For continuous actions
 D=||h(s,a)-h(s,mu(s))||². For discrete actions D_a=(h_a-min_b h_b)².
 
 e = r + gamma * bootstrap * V(s_next) - V(s) + D(s,a)
-L = e² + E_pi(s)[D(s,b)]²
+Two distinct objectives, with sampled and exact estimators:
 
-In double mode two independent current-state actions estimate the
-squared expectation via D1*D2. A unit-valued score multiplier supplies
-the joint score gradient; both regrets and both value evaluations
-differentiate. No target networks, gradient clipping or actor weighting.
-Terminal and gamma=0 transitions still train the actor.
+| Mode | Per-transition objective | Actor samples |
+| --- | --- | --- |
+| double (default) | e² + (E_pi D)² | 2 |
+| exact | e² + (E_pi D)² | 0 (discrete) |
+| single | e² + E_pi[D²] | 1 |
+| single-exact | e² + E_pi[D²] | 0 (discrete) |
+
+Double uses independent D1*D2; single uses D². Both use a unit-valued
+score multiplier with stopped log probability in the subtractive term,
+so the expected first derivative includes the score and regret gradients.
+Sampled actions are held fixed; the critic, anchor and both value
+evaluations remain differentiable. Single is a different objective:
+it adds Var_pi(D) to double, not a lower-cost unbiased estimator of
+the original gradient. No target networks, gradient clipping or actor
+weighting. Terminal and gamma=0 transitions still train the actor.
+
+    uv run --no-sync zoorkhaneh --env Pendulum-v1 --mode single --steps 100000
+    uv run --no-sync zoorkhaneh --env CartPole-v1 --mode single-exact --steps 100000
+    uv run --no-sync python -m benchmarks.replay --device gpu --mode single
+
+The scoped tabular stationarity argument does not imply stability for
+the anchored neural parameterization, Adam, or changing replay.
 
 ## Tests and microbenchmarks
 

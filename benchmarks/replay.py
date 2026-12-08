@@ -17,6 +17,7 @@ def main():
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--chunk", type=int, default=32)
     p.add_argument("--iterations", type=int, default=100)
+    p.add_argument("--mode", choices=("double", "single"), default="double")
     args = p.parse_args()
     device = jax.devices(args.device)[0]
     with jax.default_device(device):
@@ -31,7 +32,7 @@ def main():
         model = rmrl.Model(33, 6, False)
         opt = optax.adam(.003)
         state = learner.init(model, opt, key)
-        update = learner.compile_updates(model, opt, .99, args.batch_size, 16, "double")
+        update = learner.compile_updates(model, opt, .99, args.batch_size, 16, args.mode)
         # Populate the ring before timing. Compilation excluded.
         for _ in range((args.capacity // args.lanes + args.chunk - 1) // args.chunk):
             memory = replay.append_many(memory, steps)

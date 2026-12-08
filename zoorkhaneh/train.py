@@ -28,8 +28,8 @@ def train(args, log=print):
         if not isinstance(space, gym.spaces.Box) or len(space.shape) != 1:
             raise ValueError("v1 supports flat Box observations")
         actions = collector.ActionSpace.from_env(envs[0])
-        if args.mode == "exact" and not actions.discrete:
-            raise ValueError("exact mode only supports discrete actions")
+        if args.mode in ("exact", "single-exact") and not actions.discrete:
+            raise ValueError("exact modes only support discrete actions")
         initial = np.stack([env.reset(seed=args.seed + i)[0]
                             for i, env in enumerate(envs)]).astype(np.float32)
         for i, env in enumerate(envs):
@@ -175,7 +175,7 @@ def parser():
     p.add_argument("--gamma", type=float, default=.99)
     p.add_argument("--lr", type=float, default=.003)
     p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
-    p.add_argument("--mode", choices=("double", "exact"), default="double")
+    p.add_argument("--mode", choices=("double", "exact", "single", "single-exact"), default="double")
     p.add_argument("--policy-bins", type=int, default=16)
     p.add_argument("--epsilon", type=float, default=.1)
     p.add_argument("--seed", type=int, default=0)

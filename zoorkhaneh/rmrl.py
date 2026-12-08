@@ -103,6 +103,11 @@ def score_product(d1, d2, lp1, lp2):
     return d1 * d2 * (1. + (lp - jax.lax.stop_gradient(lp)))
 
 
+def score_square(d, lp):
+    """Unbiased first derivative of E_pi[D**2], with one fixed action draw."""
+    return jnp.square(d) * (1. + (lp - jax.lax.stop_gradient(lp)))
+
+
 def _select(values, a):
     return jnp.take_along_axis(values, a[..., None], -1)[..., 0]
 
@@ -163,17 +168,28 @@ def loss(model, params, batch, key, gamma, mode="double"):
         if mode == "exact":
             p = jax.nn.softmax(mlp(params.actor[0], s))
             gap = jnp.square((p * d).sum(-1))
+        elif mode == "single-exact":
+            p = jax.nn.softmax(mlp(params.actor[0], s))
+            gap = (p * jnp.square(d)).sum(-1)
+        elif mode == "single":
+            b, lp = draw(model, params.actor, s, key)
+            gap = score_square(_select(d, b), lp)
         elif mode == "double":
             b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
             gap = score_product(_select(d, b1), _select(d, b2), lp1, lp2)
         else:
             raise ValueError("unknown gap mode")
     else:
-        if mode != "double":
-            raise ValueError("continuous actions require double mode")
-        b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
-        da, d1, d2 = continuous_distances(model, params, s, (a, b1, b2))
-        gap = score_product(d1, d2, lp1, lp2)
+        if mode == "single":
+            b, lp = draw(model, params.actor, s, key)
+            da, d = continuous_distances(model, params, s, (a, b))
+            gap = score_square(d, lp)
+        elif mode == "double":
+            b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
+            da, d1, d2 = continuous_distances(model, params, s, (a, b1, b2))
+            gap = score_product(d1, d2, lp1, lp2)
+        else:
+            raise ValueError("continuous actions require single or double mode")
     e = r + gamma * jnp.where(bootstrap, vn, 0.) - v + da
     bellman = jnp.square(e).mean()
     actor_gap = gap.mean()
