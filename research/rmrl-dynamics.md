@@ -1,5 +1,7 @@
 # RMRL learning dynamics on fixed replay
 
+The [neural architecture follow-up](rmrl-architecture.md) tests matched initialization, width, residual connections and normalization. It includes the fixed-critic cold and warm actor experiments, three-seed CartPole comparisons, and the broader replay screen.
+
 ## Scope and controls
 
 The experiments ran locally from `a8c180b5` using the existing JAX learner and replay ring. RMRL runs used $\gamma=0.99$, learning rate 0.003, batch size 256, two 64-unit hidden layers and 64 optimizer updates per scan. Adam and `single` were the defaults. The optimizer and action-expectation ablations changed one of those defaults at a time. Frozen runs used immutable archives and performed their allotted optimizer updates. Online, the learner's update count depended on collection and execution timing.
@@ -149,7 +151,7 @@ uv run --no-sync python -m benchmarks.rmrl_replay_facts \
   --round-trip cartpole.npz demo.npz trained.npz
 
 WANDB_MODE=offline uv run --no-sync python -m benchmarks.rmrl_dynamics \
-  --env CartPole-v1 --mode single --critic direct --detach-value \
+  --env CartPole-v1 --architecture tanh --mode single --critic direct --detach-value \
   --load-replay cartpole.npz --offline-updates 100000 --capacity 131072 \
   --batch-size 256 --update-chunk 64 --eval-every 2048 --eval-episodes 10 \
   --trace --wandb --output artifacts/rmrl-dynamics/recheck-cart-detached
