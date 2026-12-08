@@ -68,6 +68,21 @@ Loaded transitions count toward learner warmup, not the online environment
 step budget or collector warmup. Demonstrations are ordinary replay and can
 be overwritten. Archives are not model/optimizer/RNG checkpoints.
 
+## Frozen replay training
+
+    uv run --no-sync zoorkhaneh --env MountainCar-v0 --mode single --load-replay demo.npz --offline-updates 100000 --capacity 4096 --batch-size 256 --update-chunk 64 --wandb
+
+`--offline-updates N` requires a nonempty replay archive and disables the
+collector entirely. Replay is fixed, sampled with replacement; online warmup
+and the environment step budget do not apply. The final scan is shortened
+if needed to stop at exactly N optimizer updates. `--eval-every` now counts
+completed optimizer updates, not environment steps. Evaluation still runs on
+independent environments and does not insert transitions. The progress bar
+and W&B training/evaluation axes count updates; online environment steps stay
+zero. The same learner, objective, optimizer, replay and evaluator are used
+in both modes. Model checkpointing and interprocess communication remain
+future work.
+
 ## Replay representation
 
 Three payload arrays: obs, act, cumulative reward. One uint8 edge array:

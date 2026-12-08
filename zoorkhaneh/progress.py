@@ -6,8 +6,12 @@ class TrainingProgress:
     def __init__(self, args, *, file=None):
         # The collector finishes full vector steps, rounding the target up.
         total = ((args.steps + args.envs - 1) // args.envs) * args.envs
+        offline_updates = getattr(args, "offline_updates", None)
+        self.offline = offline_updates is not None
+        if self.offline:
+            total = offline_updates
         self.env = args.env
-        self.bar = tqdm(total=total, desc=args.env, unit="step",
+        self.bar = tqdm(total=total, desc=args.env, unit="update" if self.offline else "step",
                         dynamic_ncols=True, file=file)
         self.stats = {}
         self.eval_version = -1
@@ -18,9 +22,9 @@ class TrainingProgress:
     def __exit__(self, *exc):
         self.bar.close()
 
-    def advance(self, env_steps):
-        """Advance on accepted experience; tqdm controls redraw frequency."""
-        target = min(self.bar.total, int(env_steps))
+    def advance(self, count):
+        """Advance on accepted experience or completed offline updates."""
+        target = min(self.bar.total, int(count))
         if target > self.bar.n:
             self.bar.update(target - self.bar.n)
 
@@ -40,12 +44,14 @@ class TrainingProgress:
             self.stats["return"] = f'{values["eval/sample_mean_return"]:.1f}'
             self.stats["greedy"] = f'{values["eval/actor_mean_return"]:.1f}'
         self.bar.set_postfix(self.stats, refresh=False)
-        target = min(self.bar.total, int(values.get("env_steps", self.bar.n)))
+        axis = "updates" if self.offline else "env_steps"
+        eval_axis = "eval/actor_version" if self.offline else "eval/env_steps"
+        target = min(self.bar.total, int(values.get(axis, self.bar.n)))
         if max(self.bar.n, target) == self.bar.total:
-            final = ("eval/env_steps" in values and
-                     values["eval/env_steps"] >= self.bar.total)
+            final = eval_axis in values and values[eval_axis] >= self.bar.total
             if final:
                 self.bar.set_description_str(self.env + " evaluated", refresh=False)
             elif "env_steps" in values:
-                self.bar.set_description_str(self.env + " collected", refresh=False)
+                self.bar.set_description_str(self.env + (" trained" if self.offline else " collected"),
+                                             refresh=False)
         self.advance(target)

@@ -16,6 +16,9 @@ from .progress import TrainingProgress
 
 
 def train(args, log=print, *, progress_update=None):
+    offline = args.offline_updates is not None
+    if offline and (args.offline_updates < 1 or not args.load_replay):
+        raise ValueError("offline training requires a positive update budget and --load-replay")
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     envs = []
@@ -24,7 +27,7 @@ def train(args, log=print, *, progress_update=None):
     thread = None
     workers = ThreadPoolExecutor(max_workers=2)
     try:
-        for i in range(args.envs):
+        for i in range(1 if offline else args.envs):
             envs.append(gym.make(args.env))
         space = envs[0].observation_space
         if not isinstance(space, gym.spaces.Box) or len(space.shape) != 1:
@@ -32,10 +35,14 @@ def train(args, log=print, *, progress_update=None):
         actions = collector.ActionSpace.from_env(envs[0])
         if args.mode in ("exact", "single-exact") and not actions.discrete:
             raise ValueError("exact modes only support discrete actions")
-        initial = np.stack([env.reset(seed=args.seed + i)[0]
-                            for i, env in enumerate(envs)]).astype(np.float32)
-        for i, env in enumerate(envs):
-            env.action_space.seed(args.seed + i)
+        if offline:
+            # Unlinked live heads are unused in frozen replay. No rollouts or resets.
+            initial = np.zeros((args.envs, *space.shape), np.float32)
+        else:
+            initial = np.stack([env.reset(seed=args.seed + i)[0]
+                                for i, env in enumerate(envs)]).astype(np.float32)
+            for i, env in enumerate(envs):
+                env.action_space.seed(args.seed + i)
         model = rmrl.Model(space.shape[0], actions.dim, actions.discrete,
                            tuple(args.hidden), args.policy_bins)
         optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
@@ -56,7 +63,14 @@ def train(args, log=print, *, progress_update=None):
             del batches, batch
         update = learner.compile_updates(model, optimizer, args.gamma, args.batch_size,
                                          args.update_chunk, args.mode, detach_value=args.detach_value)
-        mailbox = collector.Mailbox((0, collector.cpu_snapshot(state.params.actor, cpu)))
+        if offline:
+            tail = args.offline_updates % args.update_chunk
+            update_tail = (learner.compile_updates(
+                model, optimizer, args.gamma, args.batch_size, tail, args.mode,
+                detach_value=args.detach_value) if tail else None)
+            mailbox = None
+        else:
+            mailbox = collector.Mailbox((0, collector.cpu_snapshot(state.params.actor, cpu)))
 
         def run_collector():
             try:
@@ -69,7 +83,14 @@ def train(args, log=print, *, progress_update=None):
             finally:
                 done.set()
 
-        thread = Thread(target=run_collector, name="collector")
+        def evaluate_snapshot(actor, v, steps):
+            result = collector.evaluate(args.env, model, actions, actor, cpu,
+                                        args.eval_episodes, 100000 + args.seed * 100)
+            return dict(result, **{"eval/env_steps": steps, "eval/actor_version": v})
+
+        def evaluate_device_snapshot(actor, v):
+            return evaluate_snapshot(collector.cpu_snapshot(actor, cpu), v, 0)
+
         start = last_log = last_publish = monotonic()
         accepted = updates = submitted = 0
         terminated = truncated = 0
@@ -79,14 +100,16 @@ def train(args, log=print, *, progress_update=None):
         next_eval = args.eval_every
         metrics = {}
         behavior_version = 0
-        thread.start()
+        if not offline:
+            thread = Thread(target=run_collector, name="collector")
+            thread.start()
         while True:
             if not failures.empty():
                 raise failures.get()
             # Bounded collection queue and bounded dispatch: no runaway
             # command backlog, no ratio linking updates to data collection.
             received = False
-            for _ in range(2):
+            for _ in range(0 if offline else 2):
                 try:
                     behavior_version, chunk = incoming.get_nowait()
                 except Empty:
@@ -104,23 +127,32 @@ def train(args, log=print, *, progress_update=None):
             if evaluation is not None and evaluation.done():
                 log(evaluation.result())
                 evaluation = None
-            if done.is_set() and incoming.empty() and not received:
+            if offline:
+                if submitted >= args.offline_updates:
+                    break
+            elif done.is_set() and incoming.empty() and not received:
                 break
-            if accepted + preloaded < max(args.warmup, args.batch_size):
+            if not offline and accepted + preloaded < max(args.warmup, args.batch_size):
                 # Before warmup, block only the otherwise-idle learner.
                 if not received:
                     done.wait(.002)
                 continue
             # >=3 nodes/lane guarantees at least one valid edge after steps.
-            state, scan_metrics = update(state, memory)
-            submitted += args.update_chunk
+            count = args.update_chunk
+            if offline:
+                count = min(count, args.offline_updates - submitted)
+            run = update if count == args.update_chunk else update_tail
+            state, scan_metrics = run(state, memory)
+            submitted += count
             completed = scans.submit(submitted, state, scan_metrics)
             if completed is None:
                 # Prime the pipeline; do not synchronize the first scan.
                 continue
             updates, ready_state, metrics = completed
+            if offline and progress_update is not None:
+                progress_update(updates)
             now = monotonic()
-            if now - last_publish >= args.publish_seconds and pending is None:
+            if not offline and now - last_publish >= args.publish_seconds and pending is None:
                 actor = ready_state.params.actor  # immutable, completed scan
                 jax.tree.map(lambda x: x.copy_to_host_async(), actor)
                 version = updates
@@ -128,15 +160,17 @@ def train(args, log=print, *, progress_update=None):
                     lambda actor, v: (v, collector.cpu_snapshot(actor, cpu)),
                     actor, version)
                 last_publish = now
-            if (args.eval_every and args.eval_episodes and accepted >= next_eval
+            progress = updates if offline else accepted
+            if (args.eval_every and args.eval_episodes and progress >= next_eval
                     and evaluation is None):
-                v, actor = mailbox.get()
-                def evaluate_snapshot(actor, v, steps):
-                    result = collector.evaluate(args.env, model, actions, actor, cpu,
-                                                args.eval_episodes, 100000 + args.seed * 100)
-                    return dict(result, **{"eval/env_steps": steps, "eval/actor_version": v})
-                evaluation = workers.submit(evaluate_snapshot, actor, v, accepted)
-                next_eval = (accepted // args.eval_every + 1) * args.eval_every
+                if offline:
+                    actor = ready_state.params.actor
+                    jax.tree.map(lambda x: x.copy_to_host_async(), actor)
+                    evaluation = workers.submit(evaluate_device_snapshot, actor, updates)
+                else:
+                    v, actor = mailbox.get()
+                    evaluation = workers.submit(evaluate_snapshot, actor, v, accepted)
+                next_eval = (progress // args.eval_every + 1) * args.eval_every
             while not events.empty():
                 step, v, ret, length, term, trunc = events.get()
                 log({"rollout/env_steps": step, "rollout/actor_version": v,
@@ -147,19 +181,22 @@ def train(args, log=print, *, progress_update=None):
                 if not all(np.isfinite(v) for v in values.values()):
                     raise FloatingPointError("nonfinite training metrics")
                 elapsed = now - start
-                log(dict(values, env_steps=accepted, updates=updates, wall_time_s=elapsed,
-                         **{"collection/terminated": terminated,
-                            "collection/truncated": truncated},
-                         replay_size=int(memory.index.size), replay_preloaded=preloaded,
-                         transitions_per_s=accepted / elapsed, updates_per_s=updates / elapsed,
-                         samples_per_transition=updates * args.batch_size / max(accepted, 1),
-                         collector_version=behavior_version, published_version=mailbox.get()[0]))
+                values.update(env_steps=accepted, updates=updates, wall_time_s=elapsed,
+                              **{"collection/terminated": terminated,
+                                 "collection/truncated": truncated},
+                              replay_size=int(memory.index.size), replay_preloaded=preloaded,
+                              transitions_per_s=accepted / elapsed, updates_per_s=updates / elapsed)
+                if not offline:
+                    values.update(samples_per_transition=updates * args.batch_size / max(accepted, 1),
+                                  collector_version=behavior_version, published_version=mailbox.get()[0])
+                log(values)
                 last_log = now
         if not failures.empty():
             raise failures.get()
         # Account for the last submitted scan before final metrics/evaluation.
         for updates, _, metrics in scans.drain():
-            pass
+            if offline and progress_update is not None:
+                progress_update(updates)
         jax.block_until_ready(memory)
         while not events.empty():
             step, v, ret, length, term, trunc = events.get()
@@ -202,6 +239,8 @@ def parser():
     p.add_argument("--envs", type=int, default=8)
     p.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
     p.add_argument("--steps", type=int, default=1_000_000)
+    p.add_argument("--offline-updates", type=int,
+                   help="train for exactly this many updates on frozen --load-replay (no collection)")
     p.add_argument("--capacity", type=int, default=1_000_000)
     p.add_argument("--load-replay", action="append", default=[],
                    help="preload a transition archive; repeat to combine files")
@@ -222,7 +261,8 @@ def parser():
     p.add_argument("--update-chunk", type=int, default=16)
     p.add_argument("--publish-seconds", type=float, default=1.)
     p.add_argument("--log-seconds", type=float, default=2.)
-    p.add_argument("--eval-every", type=int, default=5000)
+    p.add_argument("--eval-every", type=int, default=5000,
+                   help="evaluation interval in environment steps (online) or updates (offline)")
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--wandb", action="store_true")
     p.add_argument("--wandb-project", default="zoorkhaneh")
@@ -242,14 +282,18 @@ def main():
             or not all(np.isfinite(x) and x > 0 for x in
                        (args.lr, args.publish_seconds, args.log_seconds))):
         p.error("invalid configuration")
+    if args.offline_updates is not None and (args.offline_updates < 1 or not args.load_replay):
+        p.error("--offline-updates requires a positive budget and --load-replay")
     if args.wandb:
         import wandb
         with wandb.init(project=args.wandb_project, name=args.wandb_name,
                         config=vars(args)) as run:
+            offline = args.offline_updates is not None
             for axis, metrics in [
-                ("env_steps", ["train/*", "collection/*", "transitions_per_s", "updates_per_s"]),
+                ("updates" if offline else "env_steps",
+                 ["train/*", "collection/*", "transitions_per_s", "updates_per_s"]),
                 ("rollout/env_steps", ["rollout/*"]),
-                ("eval/env_steps", ["eval/*"]),
+                ("eval/actor_version" if offline else "eval/env_steps", ["eval/*"]),
             ]:
                 run.define_metric(axis)
                 for metric in metrics:

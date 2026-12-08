@@ -91,3 +91,52 @@ def test_preload_and_save_replay(tmp_path):
     assert result["replay_size"] == 24
     assert result["updates"] > 0
     assert len(replay_io.load(output, "CartPole-v1").reward) == 24
+
+
+def test_frozen_training(tmp_path, monkeypatch):
+    import numpy as np
+
+    from zoorkhaneh import collector, replay, replay_io
+
+    path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
+    # Deliberately smaller than both the batch and the online warmup.
+    b = replay.Batch(np.zeros((3, 4), np.float32), np.zeros(3, np.int32),
+                     np.ones(3, np.float32), np.array([True, True, False]),
+                     np.zeros((3, 4), np.float32))
+    replay_io.save(path, b, "CartPole-v1")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("frozen replay must not collect or insert transitions")
+
+    monkeypatch.setattr(collector, "collect", forbidden)
+    monkeypatch.setattr(replay, "append_many", forbidden)
+    monkeypatch.setattr(collector, "evaluate", lambda *a: {"eval/sample_mean_return": 1.,
+                                                          "eval/actor_mean_return": 2.})
+    args = parser().parse_args(["--device", "cpu", "--envs", "2",
+                                "--offline-updates", "5", "--capacity", "32",
+                                "--batch-size", "8", "--update-chunk", "2",
+                                "--hidden", "8", "--mode", "single",
+                                "--eval-every", "2", "--eval-episodes", "1",
+                                "--load-replay", str(path), "--save-replay", str(output)])
+    records, progress = [], []
+    result = train(args, records.append, progress_update=progress.append)
+    assert result["env_steps"] == 0
+    assert result["updates"] == 5  # two full scans, then one update
+    assert result["replay_size"] == result["replay_preloaded"] == 3
+    assert progress == [2, 4, 5]
+    assert np.isfinite(result["train/loss"])
+    evaluations = [r for r in records if "eval/actor_version" in r]
+    assert evaluations[0]["eval/actor_version"] == 2
+    assert evaluations[-1]["eval/actor_version"] == 5
+    assert all(r["eval/env_steps"] == 0 for r in evaluations)
+    assert not any("rollout/env_steps" in r for r in records)
+    for actual, expected in zip(replay_io.load(output, "CartPole-v1"), b):
+        np.testing.assert_array_equal(actual, expected)
+
+
+def test_frozen_requires_replay():
+    import pytest
+
+    args = parser().parse_args(["--offline-updates", "10"])
+    with pytest.raises(ValueError, match="requires.*--load-replay"):
+        train(args)

@@ -53,3 +53,23 @@ def test_advance_counts_every_chunk_without_forcing_redraw(monkeypatch):
         progress({"env_steps": 100, "updates": 128})
         assert progress.bar.n == 100
         assert redraws == []
+
+
+def test_offline_progress_uses_updates():
+    args = SimpleNamespace(env="CartPole-v1", steps=100, envs=4, offline_updates=5)
+    output = StringIO()
+    with TrainingProgress(args, file=output) as progress:
+        assert progress.bar.total == 5
+        assert progress.bar.unit == "update"
+        progress.advance(2)
+        progress({"env_steps": 0, "updates": 2})
+        progress({"eval/env_steps": 0, "eval/actor_version": 2,
+                  "eval/sample_mean_return": 10., "eval/actor_mean_return": 12.})
+        assert progress.bar.n == 2
+        progress.advance(5)
+        progress({"env_steps": 0, "updates": 5})
+        assert progress.bar.desc.endswith("trained")
+        progress({"eval/env_steps": 0, "eval/actor_version": 5,
+                  "eval/sample_mean_return": 11., "eval/actor_mean_return": 13.})
+        assert progress.bar.n == 5
+        assert progress.bar.desc.endswith("evaluated")
