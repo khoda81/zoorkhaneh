@@ -3,61 +3,29 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "general-q"
-version = "0.1.0"
-description = "Opinionated reinforcement learning implementations for research"
+name = "zoorkhaneh"
+version = "0.2.0"
+description = "JAX-native asynchronous reinforcement learning research runtime"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "axiom" }]
-dependencies = [
-    "gymnasium>=1.0,<2",
-    "numpy>=2,<3",
-    "torch>=2.8,<3",
-    "tqdm>=4.66,<5",
-]
-
-[project.urls]
-Repository = "https://github.com/khoda81/zoorkhaneh"
+dependencies = ["jax>=0.5,<1", "optax>=0.2.4,<1", "numpy>=2,<3", "gymnasium>=1,<2"]
 
 [project.optional-dependencies]
-cpu = ["torch>=2.8,<3"]
-cuda = ["torch>=2.8,<3"]
-example = ["gymnasium[box2d]>=1.0,<2", "lovely-tensors", "wandb"]
+cuda = ["jax[cuda12]>=0.5,<1"]
+lunar = ["gymnasium[box2d]>=1,<2"]
+wandb = ["wandb"]
+
+[project.scripts]
+zoorkhaneh = "zoorkhaneh.train:main"
 
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
 
-[tool.uv]
-conflicts = [[{ extra = "cpu" }, { extra = "cuda" }]]
-
-[tool.uv.sources]
-torch = [
-    { index = "pytorch-cpu", extra = "cpu" },
-    { index = "pytorch-cuda", extra = "cuda" },
-]
-
-[[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
-explicit = true
-
-[[tool.uv.index]]
-name = "pytorch-cuda"
-url = "https://download.pytorch.org/whl/cu128"
-explicit = true
-
 [tool.setuptools.packages.find]
-include = ["general_q*"]
-
-[tool.setuptools.package-data]
-"general_q.agents" = ["names.txt"]
+include = ["zoorkhaneh*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = ["--strict-markers", "--tb=short"]
-
-[tool.ruff]
-target-version = "py313"
-line-length = 80

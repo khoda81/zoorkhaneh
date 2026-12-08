@@ -1,7 +1,5 @@
 name: build
-
 on: [push, pull_request]
-
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -10,5 +8,5 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
-      - run: uv sync --extra cpu
-      - run: uv run --extra cpu --no-sync pytest -q
+      - run: uv sync
+      - run: uv run --no-sync pytest -q

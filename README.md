@@ -1,135 +1,96 @@
-# Zoorkhaneh / general-q
+# Zoorkhaneh — JAX async research runtime
 
-An experimental Python toolkit for reinforcement-learning agents and training loops.
+First JAX-native implementation of current-state split anchored RMRL and
+an independent asynchronous collector/learner. The old Torch implementation
+is retained on the replay branch and in Git history, not carried as a
+second backend.
 
-The repository is named **Zoorkhaneh**; the Python package is still published/imported as `general_q`. The code includes agent abstractions, DQN, Gymnasium integration, evaluation/training helpers, serialization utilities, and experiment logging support.
+## Run
 
-> **Status:** alpha / research code. This is a personal experimentation library rather than a stable general-purpose RL framework.
+    uv sync --extra cuda --extra lunar --extra wandb
+    uv run --extra cuda --extra lunar --extra wandb pytest -q
+    uv run --extra cuda --extra lunar --extra wandb zoorkhaneh --env LunarLander-v3 --envs 8 --gamma .99 --lr .003 --wandb
 
-## Example
+CPU-only: omit the cuda extra and set --device cpu. CartPole needs no lunar
+extra. Python 3.13+. The CUDA 12 extra uses JAX's packaged CUDA libraries.
+The old Torch lockfile is removed; generate the new uv.lock with uv sync.
+For bounded continuous Box actions, e.g. Pendulum-v1, the actor is an
+autoregressive piecewise-uniform density in normalized [-1,1] coordinates.
+Default double sampling; --mode exact is discrete-only.
 
-The included [`example.py`](./example.py) shows a complete Gymnasium training setup:
+## Architecture
 
-```python
-import gymnasium
+A collector thread owns independent CPU environments, batches CPU actor
+inference and emits owned, time-major experience chunks into a bounded queue.
+The learner owns the accelerator replay and parameters, inserts chunks,
+and repeatedly runs a JIT-compiled scan of sampling and optimizer steps.
+No fixed update-to-data ratio. A readiness check at each update chunk
+bounds outstanding work and lets insertion, publication and logging
+make progress. The collector can continue on an older immutable actor.
+When a publication is due, the learner initiates async host copies;
+a publisher thread converts the completed snapshot to CPU device arrays.
+The mailbox only retains the latest snapshot. No critic is sent to collectors.
+No explicit pinned-memory or separate transfer-stream guarantee in v1;
+JAX controls transfers. Actual overlap is a profiling question.
 
-from general_q.agents import DQN
-from general_q.utils import evaluate
+Environment steps, learner updates and elapsed wall time are separate
+counters. Queue backpressure bounds host memory. Collection stops at the
+requested steps rounded up to a multiple of envs; accepted chunks are
+drained before stopping. Evaluation uses independent CPU environments and
+published actor versions, with a final evaluation of the latest actor.
+Evaluation and publication run in separate executor slots. --eval-episodes
+0 disables evaluation. Optional W&B logs training losses, gradient norms,
+throughput, version counters, episode returns and evaluation scores.
 
-env = gymnasium.make("LunarLander-v3")
-agent = DQN(
-    action_space=env.action_space,
-    observation_space=env.observation_space,
-)
+## Replay representation
 
-evaluate(env, agent, steps=100_000, train=True)
-```
+Three payload arrays: obs, act, cumulative reward. One uint8 edge array:
+0 unlinked, 2 terminal, 3 linked with bootstrap. Low bit controls
+bootstrapping, second bit controls sampling. Truncations use 3 and then a
+separate reset node, just like terminal transitions except for bootstrap.
+The arrays are shaped (capacity/envs, envs, ...). Capacity counts nodes,
+not transitions, and must be divisible by the number of lanes with at
+least three nodes per lane. Per-lane head, scalar extent and sampleable
+count are device scalars/arrays, not per-transition index arrays.
 
-See the full example for custom Q-networks, checkpointing, learning-rate scheduling, and Weights & Biases logging.
+Insertion writes the action to the source, the next observation and
+cumulative reward to the destination, and optionally a reset node with
+zero reward. Overwrite invalidates the outgoing edge of an evicted node.
+The real terminal observation is never replaced with an auto-reset
+observation. Immediate reward is the difference of adjacent cumulative
+rewards. Float32 cumulative cancellation is possible in long episodes.
 
-## Development
+Sampling is uniform with replacement by fixed-shape rejection of
+unlinked candidates on-device. No dynamic-size nonzero, sorting, CPU
+index or duplicated successor observation. Empty replay is a precondition
+violation; the runtime waits for warmup before dispatch. Low occupancy
+and very uneven lane progression can reduce rejection efficiency.
+append_many donates the replay buffers; the learner has exclusive
+ownership of the returned handle. No explicit frontier is needed:
+JAX dependencies order transfers, insertion and sampling.
 
-Python 3.13+ and uv. Choose the CPU or CUDA extra (mutually exclusive):
+## Algorithm
 
-```bash
-uv sync --extra cuda
-uv run --extra cuda --no-sync pytest -q
-```
+Q(s,a)=V(s)-D(s,a), with a zero-regret anchor. For continuous actions
+D=||h(s,a)-h(s,mu(s))||². For discrete actions D_a=(h_a-min_b h_b)².
 
-For CPU-only installations, replace `cuda` with `cpu`. CUDA uses the
-PyTorch cu128 wheel index, matching Jirak. The first sync generates
-`uv.lock` if it is absent; commit the generated lockfile. Subsequent
-syncs can use `--locked`. The legacy example needs the optional
-`example` extra (Box2D, Weights & Biases and lovely-tensors).
+e = r + gamma * bootstrap * V(s_next) - V(s) + D(s,a)
+L = e² + E_pi(s)[D(s,b)]²
 
-## License
+In double mode two independent current-state actions estimate the
+squared expectation via D1*D2. A unit-valued score multiplier supplies
+the joint score gradient; both regrets and both value evaluations
+differentiate. No target networks, gradient clipping or actor weighting.
+Terminal and gamma=0 transitions still train the actor.
 
-MIT — see [`LICENSE`](./LICENSE).
+## Tests and microbenchmarks
 
+    uv run pytest -q
+    uv run --extra cuda python -m benchmarks.replay --device gpu
 
-## Linked replay
-
-`ReplayMemory` now separates CPU trajectory topology (`ReplayIndex`) from
-payload storage (`TorchReplayStorage`). Payload arrays and the reverse index have shape `(rows, lanes, ...)`;
-each lane is an independent ring. Capacity counts records (including reset observations), not transitions.
-Capacity must be divisible by the number of lanes, with at least two records
-per lane. `len(replay)` counts sampleable transitions.
-
-Call `append_initial` after reset, and `append_transition(action, reward,
-is_terminal, truncated, next_observation)` after a step. For vector
-environments, pass `lanes=N` at construction, batch the arguments, and use
-`lanes=indices` for reset subsets. Terminal/truncation flags must be on CPU;
-terminal observations must be provided before resetting. The stored
-`is_terminal` controls bootstrapping independently from the structural
-link mask (derived from the sparse reverse index). Truncation closes a
-lane but is not retained in the payload. `append_step` records a full
-vector step and optionally the compact batch of reset observations for
-closed lanes in ascending lane order. Its post-action observations must
-include the actual final observations, not the reset observations. Sample without replacement by default, or pass
-`replace=True` for TD3-style replay. `sample` returns the existing MapStorage
-format, with an `observation` field and `new_observation` at the destination.
-
-The Torch backend transfers sample indices through a bounded pool of pinned
-host buffers on CUDA. It assumes a single owning thread and CUDA stream
-for writes and sampling; cross-stream mutation needs explicit coordination.
-The CPU index is independent of the payload backend. A different backend
-can implement `write(indices, values)`, `gather(indices)`, and `to(device)`
-and be injected via `storage_class(space, shape, device)`. Batched writes
-use (row, lane) coordinates; samples use (source_row, destination_row, lane).
-The dense sampling pool uses NumPy flat IDs, with a 2D sparse reverse
-index. Both use int32 when capacity fits, and no separate link array is kept.
-
-This changes the replay format; old pickled ReplayMemory objects are not
-migrated. DQN is updated to use the new sampling API. A separate tensor-native TD3 learner is available below.
-
-After syncing the CUDA environment:
-
-    uv run --extra cuda --no-sync pytest -q tests/test_replay.py
-    uv run --extra cuda --no-sync python -m benchmarks.replay --device cuda
-    uv run --extra cuda --no-sync python -m benchmarks.replay --device cpu
-
-The benchmark compares the old scan/permutation approach to the new CPU
-sparse-set index plus payload gather, and measures vectorized index
-maintenance separately. It does not measure asynchronous optimizer overlap
-or full collection throughput.
-
-
-## TD3
-
-The learner owns the actor, two critics, their targets, Adam optimizers,
-and delayed-update counter. It does not own replay, an environment,
-exploration or logging. Inputs are already on its device. Both the actor
-output and critic action input use normalized [-1, 1] coordinates.
-For environments with other action bounds, scale actions before stepping
-the environment and record the normalized actions in replay (with a
-normalized replay action space).
-
-```python
-from general_q.agents import TD3, TransitionBatch
-
-learner = TD3(33, 6, device="cuda", gamma=1)
-# replay contains normalized actions and lives on the same device
-batch = TransitionBatch.from_replay(replay.sample(256, replace=True))
-metrics = learner.update(batch)  # detached device tensors
-action = learner.act(observations)  # normalized, no host transfer
-```
-
-The default network is a ReLU MLP (400, 300) with a tanh actor.
-CUDA uses fused Adam by default; CPU uses ordinary Adam. The actor and
-target networks update every two critic updates. Truncated transitions
-bootstrap. The default discount is 0.99; specify gamma=1 for TERM.
-Callers must supply float32 inputs, bool terminal flags and correctly
-normalized actions; there are no per-minibatch host-side value checks.
-Metrics are not converted to scalars inside the learner.
-Save `learner.state_dict()` and reconstruct the same architecture and
-hyperparameters before restoring; environment, replay and RNG state
-are not part of this checkpoint.
-
-    uv run --extra cuda --no-sync pytest -q
-    uv run --extra cuda --no-sync python -m benchmarks.td3 --device cuda
-
-Optional SB3 numerical reference test (SB3 is not a runtime dependency):
-
-    uv run --extra cuda --with stable-baselines3==2.9.2 pytest -q tests/test_td3.py
-
-This is a learner, not yet a managed training adapter for Jirak.
+The benchmark times warmed-up insertion, sampling and fused updates
+separately. It is not an end-to-end rollout/learning overlap benchmark.
+CPU smoke test covers the threaded scheduler. This first version does
+not port TD3/DQN, support GPU simulators, multiprocessing environment
+lanes, CPU-backed replay, checkpoints/resume, or raw gradient snapshots.
+No finite-step neural AROSE or variable-replay stability claim is made.

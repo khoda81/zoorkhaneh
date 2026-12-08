@@ -1,0 +1,228 @@
+"""Asynchronous CPU collection and device-resident split RMRL learning."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from queue import Empty, Queue, SimpleQueue
+from threading import Event, Thread
+from time import monotonic
+
+import gymnasium as gym
+import jax
+import numpy as np
+import optax
+
+from . import collector, learner, replay, rmrl
+
+
+def train(args, log=print):
+    cpu = jax.devices("cpu")[0]
+    device = jax.devices(args.device)[0]
+    envs = []
+    stop, done = Event(), Event()
+    incoming, events, failures = Queue(maxsize=2), SimpleQueue(), SimpleQueue()
+    thread = None
+    workers = ThreadPoolExecutor(max_workers=2)
+    try:
+        for i in range(args.envs):
+            envs.append(gym.make(args.env))
+        space = envs[0].observation_space
+        if not isinstance(space, gym.spaces.Box) or len(space.shape) != 1:
+            raise ValueError("v1 supports flat Box observations")
+        actions = collector.ActionSpace.from_env(envs[0])
+        if args.mode == "exact" and not actions.discrete:
+            raise ValueError("exact mode only supports discrete actions")
+        initial = np.stack([env.reset(seed=args.seed + i)[0]
+                            for i, env in enumerate(envs)]).astype(np.float32)
+        for i, env in enumerate(envs):
+            env.action_space.seed(args.seed + i)
+        model = rmrl.Model(space.shape[0], actions.dim, actions.discrete,
+                           tuple(args.hidden), args.policy_bins)
+        optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
+        with jax.default_device(device):
+            state = learner.init(model, optimizer, jax.random.key(args.seed))
+            memory = replay.init(jax.device_put(initial, device), args.capacity,
+                                 () if actions.discrete else (actions.dim,),
+                                 np.int32 if actions.discrete else np.float32)
+        update = learner.compile_updates(model, optimizer, args.gamma, args.batch_size,
+                                         args.update_chunk, args.mode)
+        mailbox = collector.Mailbox((0, collector.cpu_snapshot(state.params.actor, cpu)))
+
+        def run_collector():
+            try:
+                collector.collect(envs, initial, actions, model, mailbox, incoming,
+                                  stop, steps=args.steps, warmup=args.warmup,
+                                  epsilon=args.epsilon, chunk=args.collect_chunk,
+                                  seed=args.seed, cpu=cpu, events=events)
+            except BaseException as exc:
+                failures.put(exc)
+            finally:
+                done.set()
+
+        thread = Thread(target=run_collector, name="collector")
+        start = last_log = last_publish = monotonic()
+        accepted = updates = 0
+        version = 0
+        pending = evaluation = None
+        next_eval = args.eval_every
+        metrics = {}
+        thread.start()
+        while True:
+            if not failures.empty():
+                raise failures.get()
+            # Bounded collection queue and bounded dispatch: no runaway
+            # command backlog, no ratio linking updates to data collection.
+            received = False
+            for _ in range(2):
+                try:
+                    behavior_version, chunk = incoming.get_nowait()
+                except Empty:
+                    break
+                memory = replay.append_many(memory, jax.device_put(chunk, device))
+                accepted += int(chunk.reward.size)
+                received = True
+            if pending is not None and pending.done():
+                mailbox.publish(pending.result())
+                pending = None
+            if evaluation is not None and evaluation.done():
+                log(evaluation.result())
+                evaluation = None
+            if done.is_set() and incoming.empty() and not received:
+                break
+            if accepted < max(args.warmup, args.batch_size):
+                # Before warmup, block only the otherwise-idle learner.
+                if not received:
+                    done.wait(.002)
+                continue
+            # >=3 nodes/lane guarantees at least one valid edge after steps.
+            state, metrics = update(state, memory)
+            jax.block_until_ready(state)
+            updates += args.update_chunk
+            now = monotonic()
+            if now - last_publish >= args.publish_seconds and pending is None:
+                actor = state.params.actor  # immutable, learner state not donated
+                jax.tree.map(lambda x: x.copy_to_host_async(), actor)
+                version = updates
+                pending = workers.submit(
+                    lambda actor, v: (v, collector.cpu_snapshot(actor, cpu)),
+                    actor, version)
+                last_publish = now
+            if (args.eval_every and args.eval_episodes and accepted >= next_eval
+                    and evaluation is None):
+                v, actor = mailbox.get()
+                def evaluate_snapshot(actor, v, steps):
+                    result = collector.evaluate(args.env, model, actions, actor, cpu,
+                                                args.eval_episodes, 100000 + args.seed * 100)
+                    return dict(result, **{"eval/env_steps": steps, "eval/actor_version": v})
+                evaluation = workers.submit(evaluate_snapshot, actor, v, accepted)
+                next_eval = (accepted // args.eval_every + 1) * args.eval_every
+            while not events.empty():
+                step, v, ret, length = events.get()
+                log({"rollout/env_steps": step, "rollout/actor_version": v,
+                     "rollout/episode_return": ret, "rollout/episode_length": length})
+            if now - last_log >= args.log_seconds:
+                values = {f"train/{k}": float(v) for k, v in metrics.items()}
+                if not all(np.isfinite(v) for v in values.values()):
+                    raise FloatingPointError("nonfinite training metrics")
+                elapsed = now - start
+                log(dict(values, env_steps=accepted, updates=updates, wall_time_s=elapsed,
+                         replay_size=int(memory.index.size),
+                         transitions_per_s=accepted / elapsed, updates_per_s=updates / elapsed,
+                         samples_per_transition=updates * args.batch_size / accepted,
+                         collector_version=behavior_version, published_version=mailbox.get()[0]))
+                last_log = now
+        if not failures.empty():
+            raise failures.get()
+        jax.block_until_ready(memory)
+        while not events.empty():
+            step, v, ret, length = events.get()
+            log({"rollout/env_steps": step, "rollout/actor_version": v,
+                 "rollout/episode_return": ret, "rollout/episode_length": length})
+        if pending is not None:
+            mailbox.publish(pending.result())
+        if evaluation is not None:
+            log(evaluation.result())
+        elapsed = monotonic() - start
+        result = dict(env_steps=accepted, updates=updates, wall_time_s=elapsed,
+                      replay_size=int(memory.index.size),
+                      transitions_per_s=accepted / max(elapsed, 1e-9),
+                      updates_per_s=updates / max(elapsed, 1e-9))
+        result.update({f"train/{k}": float(v) for k, v in metrics.items()})
+        log(result)
+        if args.eval_episodes:
+            actor = collector.cpu_snapshot(state.params.actor, cpu)
+            log(dict(collector.evaluate(args.env, model, actions, actor, cpu,
+                                        args.eval_episodes, 100000 + args.seed * 100),
+                     **{"eval/env_steps": accepted, "eval/actor_version": updates}))
+        return result
+    finally:
+        stop.set()
+        if thread is not None:
+            thread.join()
+        workers.shutdown(wait=True, cancel_futures=True)
+        for env in envs:
+            env.close()
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--env", default="CartPole-v1")
+    p.add_argument("--envs", type=int, default=8)
+    p.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
+    p.add_argument("--steps", type=int, default=1_000_000)
+    p.add_argument("--capacity", type=int, default=1_000_000)
+    p.add_argument("--batch-size", type=int, default=128)
+    p.add_argument("--warmup", type=int, default=1024)
+    p.add_argument("--hidden", type=int, nargs="+", default=[64, 64])
+    p.add_argument("--gamma", type=float, default=.99)
+    p.add_argument("--lr", type=float, default=.003)
+    p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
+    p.add_argument("--mode", choices=("double", "exact"), default="double")
+    p.add_argument("--policy-bins", type=int, default=16)
+    p.add_argument("--epsilon", type=float, default=.1)
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--collect-chunk", type=int, default=32)
+    p.add_argument("--update-chunk", type=int, default=16)
+    p.add_argument("--publish-seconds", type=float, default=1.)
+    p.add_argument("--log-seconds", type=float, default=2.)
+    p.add_argument("--eval-every", type=int, default=5000)
+    p.add_argument("--eval-episodes", type=int, default=10)
+    p.add_argument("--wandb", action="store_true")
+    p.add_argument("--wandb-project", default="zoorkhaneh")
+    p.add_argument("--wandb-name")
+    return p
+
+
+def main():
+    p = parser()
+    args = p.parse_args()
+    if (min(args.envs, args.steps, args.capacity, args.batch_size, *args.hidden,
+            args.collect_chunk, args.update_chunk) < 1
+            or args.capacity % args.envs or args.capacity // args.envs < 3
+            or args.capacity >= 2**31 or args.warmup < 0 or args.policy_bins < 2
+            or args.eval_every < 0 or args.eval_episodes < 0
+            or not 0 <= args.gamma <= 1 or not 0 <= args.epsilon <= 1
+            or not all(np.isfinite(x) and x > 0 for x in
+                       (args.lr, args.publish_seconds, args.log_seconds))):
+        p.error("invalid configuration")
+    if args.wandb:
+        import wandb
+        with wandb.init(project=args.wandb_project, name=args.wandb_name,
+                        config=vars(args)) as run:
+            for axis, metrics in [
+                ("env_steps", ["train/*", "transitions_per_s", "updates_per_s"]),
+                ("rollout/env_steps", ["rollout/*"]),
+                ("eval/env_steps", ["eval/*"]),
+            ]:
+                run.define_metric(axis)
+                for metric in metrics:
+                    run.define_metric(metric, step_metric=axis)
+            def log(values):
+                run.log(values)
+                if "env_steps" in values or "eval/env_steps" in values:
+                    print(values, flush=True)
+            train(args, log)
+    else:
+        train(args)
+
+
+if __name__ == "__main__":
+    main()
