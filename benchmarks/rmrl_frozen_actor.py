@@ -20,6 +20,7 @@ from benchmarks.rmrl_dynamics import (
     logger,
     parameter_count,
     restore,
+    validate_checkpoint_architecture,
 )
 from zoorkhaneh import collector, learner, replay_io, rmrl
 from zoorkhaneh.train import add_network_arguments, network_configuration
@@ -78,10 +79,13 @@ def main():
     fixed = rmrl.Model(2, 3, True, critic="direct", architecture="tanh")
     with jax.default_device(device):
         template = learner.init(fixed, opt, jax.random.key(0))
-        frozen = restore(template, args.critic_trace, device).params.feature
+        frozen = restore(
+            template, args.critic_trace, device, architecture=fixed.architecture
+        ).params.feature
         initial = learner.init(model, opt, jax.random.key(args.seed))
         actor = initial.params.actor
         if args.actor_weights:
+            validate_checkpoint_architecture(args.actor_weights, model.architecture)
             leaves, structure = jax.tree.flatten(actor)
             with np.load(args.actor_weights, allow_pickle=False) as file:
                 arrays = [file[f"arr_{i}"] for i in range(len(file.files))]

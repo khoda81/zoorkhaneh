@@ -79,7 +79,19 @@ def checkpoint_leaves(state):
     return {f"state_{i}": leaf for i, leaf in enumerate(jax.tree.leaves(state))}
 
 
-def restore(template, path, device):
+def validate_checkpoint_architecture(path, architecture):
+    config = Path(path).with_name("config.json")
+    if config.is_file():
+        recorded = json.loads(config.read_text()).get("architecture", "tanh")
+        if recorded != architecture:
+            raise ValueError(
+                f"checkpoint architecture is {recorded}, expected {architecture}"
+            )
+
+
+def restore(template, path, device, *, architecture=None):
+    if architecture is not None:
+        validate_checkpoint_architecture(path, architecture)
     raw_template = template._replace(key=jax.random.key_data(template.key))
     leaves, structure = jax.tree.flatten(raw_template)
     with np.load(path, allow_pickle=False) as data:
@@ -405,7 +417,9 @@ def main():
         with jax.default_device(device):
             state = learner.init(model, opt, jax.random.key(args.seed))
         if args.from_trace:
-            state = restore(state, args.from_trace, device)
+            state = restore(
+                state, args.from_trace, device, architecture=model.architecture
+            )
             if args.reset_optimizer:
                 state = state._replace(optimizer=opt.init(state.params))
         config = {
