@@ -1,0 +1,230 @@
+"""Compare actor architectures against a fixed MountainCar grid critic."""
+
+import argparse
+import json
+from contextlib import ExitStack
+from functools import partial
+from pathlib import Path
+from time import monotonic
+
+import gymnasium as gym
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+from tqdm.auto import tqdm
+
+from benchmarks.rmrl_dynamics import (
+    activation_stats,
+    evaluation,
+    logger,
+    parameter_count,
+    restore,
+)
+from zoorkhaneh import collector, learner, replay_io, rmrl
+from zoorkhaneh.train import add_network_arguments, network_configuration
+
+ENV_ID = "MountainCar-v0"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    add_network_arguments(parser)
+    parser.add_argument("--grid", type=Path, required=True)
+    parser.add_argument("--critic-trace", type=Path, required=True)
+    parser.add_argument("--actor-weights", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--criterion", choices=("regret", "clone"), default="regret")
+    parser.add_argument("--updates", type=int, default=8192)
+    parser.add_argument("--chunk", type=int, default=64)
+    parser.add_argument("--batch-size", type=int, default=256)
+    parser.add_argument("--eval-every", type=int, default=512)
+    parser.add_argument("--eval-episodes", type=int, default=20)
+    parser.add_argument("--eval-seed", type=int, default=100000)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--lr", type=float, default=0.003)
+    parser.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
+    parser.add_argument("--wandb", action="store_true")
+    args = parser.parse_args()
+    if (
+        min(
+            args.updates,
+            args.chunk,
+            args.eval_every,
+            args.eval_episodes,
+            args.batch_size,
+        )
+        < 1
+    ):
+        parser.error("budgets must be positive")
+    if args.updates % args.chunk or args.eval_every % args.chunk:
+        parser.error("budgets must divide into full chunks")
+    if not np.isfinite(args.lr) or args.lr <= 0:
+        parser.error("learning rate must be finite and positive")
+
+    data = replay_io.load(args.grid, ENV_ID)
+    states, source, multiplicity = np.unique(
+        data.obs, axis=0, return_inverse=True, return_counts=True
+    )
+    unique_actions = np.unique(np.stack((source, data.act), axis=-1), axis=0)
+    if not (multiplicity == 3).all() or len(unique_actions) != len(data.act):
+        raise ValueError(
+            "requires an equal-weight grid with all three actions at every state"
+        )
+    cpu = jax.devices("cpu")[0]
+    device = jax.devices(args.device)[0]
+    opt = optax.adam(args.lr)
+    model = rmrl.Model(2, 3, True, critic="direct", **network_configuration(args))
+    fixed = rmrl.Model(2, 3, True, critic="direct", architecture="tanh")
+    with jax.default_device(device):
+        template = learner.init(fixed, opt, jax.random.key(0))
+        frozen = restore(template, args.critic_trace, device).params.feature
+        initial = learner.init(model, opt, jax.random.key(args.seed))
+        actor = initial.params.actor
+        if args.actor_weights:
+            leaves, structure = jax.tree.flatten(actor)
+            with np.load(args.actor_weights, allow_pickle=False) as file:
+                arrays = [file[f"arr_{i}"] for i in range(len(file.files))]
+            if len(arrays) != len(leaves) or any(
+                x.shape != y.shape or x.dtype != y.dtype for x, y in zip(arrays, leaves)
+            ):
+                raise ValueError(
+                    "actor checkpoint must match the requested architecture"
+                )
+            actor = jax.tree.unflatten(structure, jax.device_put(arrays, device))
+        state = opt.init(actor)
+        key = initial.key
+        obs = jax.device_put(states, device)
+        q = jax.jit(fixed.apply)(frozen, obs)
+        regrets_sq = (q.max(-1, keepdims=True) - q) ** 2
+        labels = q.argmax(-1)
+
+    def objective(actor, x, cost, labels):
+        logits = model.apply(actor[0], x)
+        if args.criterion == "clone":
+            return optax.softmax_cross_entropy_with_integer_labels(
+                logits, labels
+            ).mean()
+        return (jax.nn.softmax(logits) * cost).sum(-1).mean()
+
+    @jax.jit
+    def advance(actor, state, key, obs, cost, labels):
+        def step(carry, _):
+            actor, state, key = carry
+            key, sample = jax.random.split(key)
+            ids = jax.random.randint(sample, (args.batch_size,), 0, len(obs))
+            loss, grad = jax.value_and_grad(objective)(
+                actor, obs[ids], cost[ids], labels[ids]
+            )
+            delta, state = opt.update(grad, state, actor)
+            return (optax.apply_updates(actor, delta), state, key), jnp.stack(
+                (loss, optax.tree.norm(grad), optax.tree.norm(delta))
+            )
+
+        carry, metrics = jax.lax.scan(
+            step, (actor, state, key), None, length=args.chunk
+        )
+        return carry, metrics.mean(0)
+
+    @jax.jit
+    def inspect(actor, obs, cost, labels):
+        logits = model.apply(actor[0], obs)
+        lp = jax.nn.log_softmax(logits)
+        prob = jnp.exp(lp)
+        greed = logits.argmax(-1)
+        return {
+            "probe/exact_gap": (prob * cost).sum(-1).mean(),
+            "probe/cross_entropy": optax.softmax_cross_entropy_with_integer_labels(
+                logits, labels
+            ).mean(),
+            "probe/mean_entropy": -(prob * lp).sum(-1).mean(),
+            "probe/action_disagreement": (greed != labels).mean(),
+            "probe/greedy_right_fraction": (greed == 2).mean(),
+            **activation_stats(model.architecture, actor[0], obs, "actor_0"),
+        }, prob
+
+    sample = jax.jit(lambda p, s, k: rmrl.draw(model, p, s, k)[0])
+    greed = jax.jit(lambda p, s, k: rmrl.greedy(model, p, s))
+    fixed_greedy = jax.jit(lambda p, s, k: fixed.apply(p, s).argmax(-1))
+    with ExitStack() as stack:
+        config = {
+            **vars(args),
+            "actor_parameters": parameter_count(actor),
+            "critic_parameters": parameter_count(frozen),
+        }
+        log = logger(
+            stack, args.output, json.loads(json.dumps(config, default=str)), args.wandb
+        )
+        envs = [
+            stack.enter_context(gym.make(ENV_ID)) for _ in range(args.eval_episodes)
+        ]
+        space = collector.ActionSpace.from_env(envs[0])
+        with jax.default_device(cpu):
+            critic_row = evaluation(
+                envs,
+                space,
+                partial(fixed_greedy, collector.cpu_snapshot(frozen, cpu)),
+                args.eval_seed,
+            )
+        np.savez_compressed(
+            args.output / "fixed-grid.npz",
+            obs=states,
+            q=np.asarray(q),
+            squared_regret=np.asarray(regrets_sq),
+        )
+        bar = stack.enter_context(
+            tqdm(total=args.updates, desc=args.output.name, unit="update")
+        )
+        warm_seconds = 0.0
+        metrics = None
+        for update in range(0, args.updates + 1, args.chunk):
+            if update % args.eval_every == 0 or update == args.updates:
+                result, prob = jax.device_get(inspect(actor, obs, regrets_sq, labels))
+                row = {"updates": update, **{k: float(v) for k, v in result.items()}}
+                row.update({f"eval/critic_{k}": v for k, v in critic_row.items()})
+                with jax.default_device(cpu):
+                    snapshot = collector.cpu_snapshot(actor, cpu)
+                    for label, fn in (("sample", sample), ("actor", greed)):
+                        score = evaluation(
+                            envs, space, partial(fn, snapshot), args.eval_seed
+                        )
+                        row.update({f"eval/{label}_{k}": v for k, v in score.items()})
+                if metrics is not None:
+                    row.update(
+                        zip(
+                            (
+                                "train/loss",
+                                "train/actor_grad_norm",
+                                "train/actor_step_norm",
+                            ),
+                            map(float, metrics),
+                        )
+                    )
+                if warm_seconds:
+                    row["train/warm_updates_per_s"] = (
+                        update - args.chunk
+                    ) / warm_seconds
+                np.savez_compressed(args.output / f"policy-{update:06}.npz", prob=prob)
+                log(row)
+                bar.set_postfix(
+                    gap=f"{row['probe/exact_gap']:.2g}",
+                    score=f"{row['eval/sample_mean_return']:.1f}",
+                    refresh=False,
+                )
+            if update == args.updates:
+                break
+            start = monotonic()
+            (actor, state, key), metrics = advance(
+                actor, state, key, obs, regrets_sq, labels
+            )
+            jax.block_until_ready(metrics)
+            if update:
+                warm_seconds += monotonic() - start
+            bar.update(args.chunk)
+        np.savez_compressed(
+            args.output / "weights.npz", *jax.device_get(jax.tree.leaves(actor))
+        )
+
+
+if __name__ == "__main__":
+    main()
