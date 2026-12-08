@@ -98,7 +98,9 @@ def distance(model, params, obs, act):
 
 def score_product(d1, d2, lp1, lp2):
     lp = lp1 + lp2
-    return d1 * d2 * jnp.exp(lp - jax.lax.stop_gradient(lp))
+    # Unit-valued linear surrogate: identical value and first derivative
+    # to exp(lp - stop_gradient(lp)), but NOT the same higher derivatives.
+    return d1 * d2 * (1. + (lp - jax.lax.stop_gradient(lp)))
 
 
 def _select(values, a):
