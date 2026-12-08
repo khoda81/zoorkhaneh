@@ -44,7 +44,7 @@ def train(args, log=print, *, progress_update=None):
             for i, env in enumerate(envs):
                 env.action_space.seed(args.seed + i)
         model = rmrl.Model(space.shape[0], actions.dim, actions.discrete,
-                           tuple(args.hidden), args.policy_bins)
+                           tuple(args.hidden), args.policy_bins, critic=args.critic)
         optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         with jax.default_device(device):
             state = learner.init(model, optimizer, jax.random.key(args.seed))
@@ -252,6 +252,8 @@ def parser():
     p.add_argument("--lr", type=float, default=.003)
     p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
     p.add_argument("--mode", choices=("double", "exact", "single", "single-exact"), default="double")
+    p.add_argument("--critic", choices=("anchored", "direct"), default="anchored",
+                   help="direct Q head (discrete only) or anchored V-D critic")
     p.add_argument("--detach-value", action="store_true",
                    help="stop the gradient through successor V only")
     p.add_argument("--policy-bins", type=int, default=16)

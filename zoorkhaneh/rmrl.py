@@ -14,6 +14,7 @@ class Model:
     discrete: bool
     hidden: tuple[int, ...] = (64, 64)
     bins: int = 16
+    critic: str = "anchored"
 
 
 class Params(NamedTuple):
@@ -38,6 +39,10 @@ def mlp(net, x):
 
 
 def init(model, key):
+    if model.critic not in ("anchored", "direct"):
+        raise ValueError("unknown critic")
+    if model.critic == "direct" and not model.discrete:
+        raise ValueError("direct Q critic requires discrete actions")
     k1, k2, k3, k4 = random.split(key, 4)
     h = model.hidden
     if model.discrete:
@@ -49,7 +54,8 @@ def init(model, key):
                       for i, k in enumerate(random.split(k1, model.action_dim)))
         feature = _mlp_init(k3, (model.obs_dim + model.action_dim, *h, h[-1]))
         anchor = _mlp_init(k4, (model.obs_dim, *h, model.action_dim))
-    return Params(actor, _mlp_init(k2, (model.obs_dim, *h, 1)), feature, anchor)
+    value = () if model.critic == "direct" else _mlp_init(k2, (model.obs_dim, *h, 1))
+    return Params(actor, value, feature, anchor)
 
 
 def draw(model, actor, obs, key):
@@ -81,14 +87,16 @@ def greedy(model, actor, obs):
     return jnp.concatenate(coords, -1)
 
 
-def all_distances(params, obs):
+def all_distances(params, obs, *, critic="anchored"):
     h = mlp(params.feature, obs)
+    if critic == "direct":
+        return h.max(-1, keepdims=True) - h
     return jnp.square(h - h.min(-1, keepdims=True))
 
 
 def distance(model, params, obs, act):
     if model.discrete:
-        return jnp.take_along_axis(all_distances(params, obs),
+        return jnp.take_along_axis(all_distances(params, obs, critic=model.critic),
                                    act[..., None], -1)[..., 0]
     mu = jnp.tanh(mlp(params.anchor, obs))
     ha = mlp(params.feature, jnp.concatenate((obs, act), -1))
@@ -161,12 +169,19 @@ def score_square(d, lp):
 def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False):
     """Bellman residual + current-state gap; optional successor semi-gradient."""
     s, a, r, bootstrap, sn = batch
-    v, vn = mlp(params.value, jnp.stack((s, sn)))[..., 0]
+    if model.critic == "direct":
+        q, qn = mlp(params.feature, jnp.stack((s, sn)))
+        vn = qn.max(-1)
+        d = q.max(-1, keepdims=True) - q
+        current_q = _select(q, a)
+    else:
+        v, vn = mlp(params.value, jnp.stack((s, sn)))[..., 0]
     if detach_value:
         vn = jax.lax.stop_gradient(vn)
     if model.discrete:
-        d = all_distances(params, s)
-        da = _select(d, a)
+        if model.critic != "direct":
+            d = all_distances(params, s)
+            da = _select(d, a)
         if mode == "exact":
             p = jax.nn.softmax(mlp(params.actor[0], s))
             gap = jnp.square((p * d).sum(-1))
@@ -192,7 +207,8 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False)
             gap = score_product(d1, d2, lp1, lp2)
         else:
             raise ValueError("continuous actions require single or double mode")
-    e = r + gamma * jnp.where(bootstrap, vn, 0.) - v + da
+    target = r + gamma * jnp.where(bootstrap, vn, 0.)
+    e = target - current_q if model.critic == "direct" else target - v + da
     bellman = jnp.square(e).mean()
     actor_gap = gap.mean()
     total = bellman + actor_gap
