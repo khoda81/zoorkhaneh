@@ -266,6 +266,9 @@ box2d = [
     { name = "pygame-ce" },
     { name = "swig", marker = "python_full_version >= '3.14'" },
 ]
+classic-control = [
+    { name = "pygame-ce" },
+]
 
 [[package]]
 name = "h11"
@@ -1345,6 +1348,9 @@ dependencies = [
 cuda = [
     { name = "jax", extra = ["cuda12"] },
 ]
+human = [
+    { name = "gymnasium", extra = ["classic-control"] },
+]
 lunar = [
     { name = "gymnasium", extra = ["box2d"] },
 ]
@@ -1362,6 +1368,7 @@ dev = [
 requires-dist = [
     { name = "gymnasium", specifier = ">=1,<2" },
     { name = "gymnasium", extras = ["box2d"], marker = "extra == 'lunar'", specifier = ">=1,<2" },
+    { name = "gymnasium", extras = ["classic-control"], marker = "extra == 'human'", specifier = ">=1,<2" },
     { name = "jax", specifier = ">=0.5,<1" },
     { name = "jax", extras = ["cuda12"], marker = "extra == 'cuda'", specifier = ">=0.5,<1" },
     { name = "numpy", specifier = ">=2,<3" },
@@ -1369,7 +1376,7 @@ requires-dist = [
     { name = "tqdm", specifier = ">=4.66,<5" },
     { name = "wandb", marker = "extra == 'wandb'" },
 ]
-provides-extras = ["cuda", "lunar", "wandb"]
+provides-extras = ["cuda", "lunar", "human", "wandb"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -15,6 +15,7 @@ dependencies = ["jax>=0.5,<1", "optax>=0.2.4,<1", "numpy>=2,<3", "gymnasium>=1,<
 [project.optional-dependencies]
 cuda = ["jax[cuda12]>=0.5,<1"]
 lunar = ["gymnasium[box2d]>=1,<2"]
+human = ["gymnasium[classic-control]>=1,<2"]
 wandb = ["wandb"]
 
 [project.scripts]

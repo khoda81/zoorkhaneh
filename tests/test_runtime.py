@@ -59,3 +59,35 @@ def test_collector_preserves_both_end_flags():
     assert sum(int(c.terminated.sum()) for c in chunks) == sum(e[4] for e in episodes) == 6
     assert sum(int(c.truncated.sum()) for c in chunks) == sum(e[5] for e in episodes) == 6
     assert sum(e[4] and e[5] for e in episodes) == 3
+
+
+def test_preload_and_save_replay(tmp_path):
+    import gymnasium as gym
+    import numpy as np
+
+    from zoorkhaneh import replay, replay_io
+
+    path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
+    env = gym.make("CartPole-v1")
+    rows = []
+    try:
+        s, _ = env.reset(seed=42)
+        for _ in range(16):
+            sn, r, term, trunc, _ = env.step(0)
+            rows.append((s, np.int32(0), np.float32(r), np.bool_(not term), sn))
+            s = env.reset()[0] if term or trunc else sn
+    finally:
+        env.close()
+    b = replay.Batch(*(np.stack(xs) for xs in zip(*rows)))
+    replay_io.save(path, b, "CartPole-v1")
+    args = parser().parse_args(["--device", "cpu", "--envs", "2", "--steps", "8",
+                                "--capacity", "128", "--batch-size", "8", "--warmup", "16",
+                                "--collect-chunk", "2", "--update-chunk", "2", "--hidden", "8",
+                                "--eval-episodes", "0", "--load-replay", str(path),
+                                "--save-replay", str(output)])
+    result = train(args, lambda _: None)
+    assert result["env_steps"] == 8
+    assert result["replay_preloaded"] == 16
+    assert result["replay_size"] == 24
+    assert result["updates"] > 0
+    assert len(replay_io.load(output, "CartPole-v1").reward) == 24

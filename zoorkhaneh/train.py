@@ -10,7 +10,7 @@ import jax
 import numpy as np
 import optax
 
-from . import collector, learner, replay, rmrl
+from . import collector, learner, replay, replay_io, rmrl
 from .dispatch import ScanPipeline
 from .progress import TrainingProgress
 
@@ -41,9 +41,19 @@ def train(args, log=print, *, progress_update=None):
         optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         with jax.default_device(device):
             state = learner.init(model, optimizer, jax.random.key(args.seed))
-            memory = replay.init(jax.device_put(initial, device), args.capacity,
-                                 () if actions.discrete else (actions.dim,),
-                                 np.int32 if actions.discrete else np.float32)
+            if not args.load_replay:
+                memory = replay.init(jax.device_put(initial, device), args.capacity,
+                                     () if actions.discrete else (actions.dim,),
+                                     np.int32 if actions.discrete else np.float32)
+        preloaded = 0
+        if args.load_replay:
+            batches = [replay_io.load(path, args.env) for path in args.load_replay]
+            batch = replay.Batch(*(np.concatenate(xs) for xs in zip(*batches)))
+            memory = replay_io.seed(initial, args.capacity, batch,
+                                    action_dim=actions.dim, discrete=actions.discrete,
+                                    device=device)
+            preloaded = len(batch.reward)
+            del batches, batch
         update = learner.compile_updates(model, optimizer, args.gamma, args.batch_size,
                                          args.update_chunk, args.mode, detach_value=args.detach_value)
         mailbox = collector.Mailbox((0, collector.cpu_snapshot(state.params.actor, cpu)))
@@ -68,6 +78,7 @@ def train(args, log=print, *, progress_update=None):
         pending = evaluation = None
         next_eval = args.eval_every
         metrics = {}
+        behavior_version = 0
         thread.start()
         while True:
             if not failures.empty():
@@ -95,7 +106,7 @@ def train(args, log=print, *, progress_update=None):
                 evaluation = None
             if done.is_set() and incoming.empty() and not received:
                 break
-            if accepted < max(args.warmup, args.batch_size):
+            if accepted + preloaded < max(args.warmup, args.batch_size):
                 # Before warmup, block only the otherwise-idle learner.
                 if not received:
                     done.wait(.002)
@@ -139,9 +150,9 @@ def train(args, log=print, *, progress_update=None):
                 log(dict(values, env_steps=accepted, updates=updates, wall_time_s=elapsed,
                          **{"collection/terminated": terminated,
                             "collection/truncated": truncated},
-                         replay_size=int(memory.index.size),
+                         replay_size=int(memory.index.size), replay_preloaded=preloaded,
                          transitions_per_s=accepted / elapsed, updates_per_s=updates / elapsed,
-                         samples_per_transition=updates * args.batch_size / accepted,
+                         samples_per_transition=updates * args.batch_size / max(accepted, 1),
                          collector_version=behavior_version, published_version=mailbox.get()[0]))
                 last_log = now
         if not failures.empty():
@@ -161,7 +172,7 @@ def train(args, log=print, *, progress_update=None):
             log(evaluation.result())
         elapsed = monotonic() - start
         result = dict(env_steps=accepted, updates=updates, wall_time_s=elapsed,
-                      replay_size=int(memory.index.size),
+                      replay_size=int(memory.index.size), replay_preloaded=preloaded,
                       transitions_per_s=accepted / max(elapsed, 1e-9),
                       updates_per_s=updates / max(elapsed, 1e-9))
         result.update({"collection/terminated": terminated,
@@ -173,6 +184,8 @@ def train(args, log=print, *, progress_update=None):
             log(dict(collector.evaluate(args.env, model, actions, actor, cpu,
                                         args.eval_episodes, 100000 + args.seed * 100),
                      **{"eval/env_steps": accepted, "eval/actor_version": updates}))
+        if args.save_replay:
+            replay_io.save(args.save_replay, replay_io.export(memory), args.env)
         return result
     finally:
         stop.set()
@@ -190,6 +203,9 @@ def parser():
     p.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
     p.add_argument("--steps", type=int, default=1_000_000)
     p.add_argument("--capacity", type=int, default=1_000_000)
+    p.add_argument("--load-replay", action="append", default=[],
+                   help="preload a transition archive; repeat to combine files")
+    p.add_argument("--save-replay", help="save the final replay as an NPZ archive")
     p.add_argument("--batch-size", type=int, default=128)
     p.add_argument("--warmup", type=int, default=1024)
     p.add_argument("--hidden", type=int, nargs="+", default=[64, 64])

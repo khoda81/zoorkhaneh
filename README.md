@@ -45,6 +45,29 @@ Evaluation and publication run in separate executor slots. --eval-episodes
 0 disables evaluation. Optional W&B logs training losses, gradient norms,
 throughput, version counters, episode returns and evaluation scores.
 
+## Human demonstrations and replay archives
+
+    uv sync --extra cuda --extra lunar --extra wandb --extra human
+    uv run --no-sync -m zoorkhaneh.record --env MountainCar-v0 --output demo.npz
+    uv run --no-sync zoorkhaneh --env MountainCar-v0 --mode single --load-replay demo.npz
+
+Use A/D to move, and W for the lander's main engine. Close the window to
+save all recorded transitions, including unsuccessful and partial episodes.
+Built-in controls cover CartPole, MountainCar (both), Acrobot, Pendulum and
+LunarLander (both); other environments can provide native-action key mappings
+with `--keys` and `--noop` (JSON). `--fps` can slow down gameplay.
+
+`--load-replay` is repeatable; `--save-replay path.npz` exports the final
+buffer. The compressed, versioned NPZ contains the environment ID, observations,
+normalized actions, rewards, bootstrap masks and actual next observations.
+It is portable across devices, lane counts and capacities, provided the new
+ring has room for every imported edge, its endpoints and fresh live heads.
+The existing cumulative-reward float32 rounding still applies. Truncation
+bootstraps; original episode-boundary metadata is not a replay field.
+Loaded transitions count toward learner warmup, not the online environment
+step budget or collector warmup. Demonstrations are ordinary replay and can
+be overwritten. Archives are not model/optimizer/RNG checkpoints.
+
 ## Replay representation
 
 Three payload arrays: obs, act, cumulative reward. One uint8 edge array:
