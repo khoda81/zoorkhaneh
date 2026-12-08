@@ -37,11 +37,13 @@ def train(args, log=print, *, progress_update=None):
             raise ValueError("exact modes only support discrete actions")
         if args.regret_gap == "linear" and args.mode not in ("single", "single-exact"):
             raise ValueError("linear regret requires single or single-exact mode")
+        if args.policy == "simplex-transfer" and not actions.discrete:
+            raise ValueError("simplex-transfer requires discrete actions")
         if args.policy != "softmax" and (
-            not actions.discrete or args.mode != "single-exact"
+            args.mode != ("single-exact" if actions.discrete else "single")
             or args.regret_gap != "squared" or args.detach_value
         ):
-            raise ValueError("simplex policies require discrete single-exact, squared regret and full gradients")
+            raise ValueError("simplex policies require single-exact (discrete) or single (continuous), squared regret and full gradients")
         if offline:
             # Unlinked live heads are unused in frozen replay. No rollouts or resets.
             initial = np.zeros((args.envs, *space.shape), np.float32)
@@ -283,7 +285,7 @@ def parser():
     p.add_argument("--detach-value", action="store_true",
                    help="stop the gradient through successor V only")
     p.add_argument("--policy", choices=simplex.POLICIES, default="softmax",
-                   help="experimental discrete projected probability field, with/without replay transfer")
+                   help="experimental projected probability field; transfer is discrete only")
     p.add_argument("--policy-bins", type=int, default=16)
     p.add_argument("--epsilon", type=float, default=.1)
     p.add_argument("--seed", type=int, default=0)

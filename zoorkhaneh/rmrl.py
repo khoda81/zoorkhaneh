@@ -27,8 +27,8 @@ class Model:
     def __post_init__(self):
         if self.policy not in simplex.POLICIES:
             raise ValueError("unknown policy")
-        if self.policy != "softmax" and not self.discrete:
-            raise ValueError("simplex policies require discrete actions")
+        if self.policy == "simplex-transfer" and not self.discrete:
+            raise ValueError("simplex-transfer requires discrete actions")
         if self.architecture not in networks.ARCHITECTURES or self.initializer not in networks.INITIALIZERS:
             raise ValueError("unknown architecture or initializer")
         if any(width < 1 for width in self.hidden) or self.feature_dim < 1:
@@ -77,6 +77,13 @@ def policy_probabilities(model, actor, obs):
     return jax.nn.softmax(scores) if model.policy == "softmax" else simplex.project(scores)
 
 
+def _log_masses(scores, policy):
+    if policy == "softmax":
+        return jax.nn.log_softmax(scores)
+    p = simplex.project(scores)
+    return jnp.where(p > 0, jnp.log(jnp.where(p > 0, p, 1)), -jnp.inf)
+
+
 def draw(model, actor, obs, key):
     """Fixed action sample and differentiable joint log mass/density."""
     if model.discrete:
@@ -90,7 +97,7 @@ def draw(model, actor, obs, key):
     coords, scores = [], []
     for net, k in zip(actor, random.split(key, model.action_dim)):
         kc, ku = random.split(k)
-        lp = jax.nn.log_softmax(model.apply(net, jnp.concatenate((obs, *coords), -1)))
+        lp = _log_masses(model.apply(net, jnp.concatenate((obs, *coords), -1)), model.policy)
         b = random.categorical(kc, lp, axis=-1)
         u = random.uniform(ku, b.shape, dtype=obs.dtype)
         a = 2 * (b.astype(obs.dtype) + u) / model.bins - 1
@@ -153,7 +160,7 @@ def _select(values, a):
 def draw_pair(model, actor, obs, key):
     """Two independent draws; preserve the reference per-draw PRNG streams."""
     if model.policy != "softmax":
-        raise ValueError("simplex policies use exact action expectations")
+        raise ValueError("simplex policies do not support double sampling mode")
     keys = random.split(key, 2)
     if model.discrete:
         lp = jax.nn.log_softmax(model.apply(actor[0], obs))
@@ -198,6 +205,65 @@ def continuous_distances(model, params, obs, actions):
     return jnp.square(h[:-1] - h[-1]).sum(-1)
 
 
+def counterfactual_actions(model, actor, obs, prefix, key):
+    """One conditional rollout per coordinate and bin, shape (dim,bins,B,dim).
+
+    Branch i preserves the sampled prefix before i, forces its i-th bin with
+    uniform within-bin jitter, and resamples all later coordinates conditioned
+    on that intervention. The actor is evaluated only on already-branched
+    prefixes. Unintervened prefixes are copied exactly, not independently drawn.
+    """
+    dim, bins = model.action_dim, model.bins
+    batch = obs.shape[0]
+    coords = []
+    for i, (net, k) in enumerate(zip(actor, random.split(key, dim))):
+        kc, ku, kf = random.split(k, 3)
+        if i:
+            ss = jnp.broadcast_to(obs, (i, bins, *obs.shape))
+            x = jnp.concatenate((ss, *(c[:i] for c in coords)), -1)
+            lp = _log_masses(model.apply(net, x), model.policy)
+            chosen = random.categorical(kc, lp, axis=-1)
+            u = random.uniform(ku, (i, bins, batch), dtype=obs.dtype)
+            suffix = 2 * (chosen.astype(obs.dtype) + u) / bins - 1
+        else:
+            suffix = jnp.empty((0, bins, batch), obs.dtype)
+        u = random.uniform(kf, (bins, batch), dtype=obs.dtype)
+        forced = 2 * (jnp.arange(bins, dtype=obs.dtype)[:, None] + u) / bins - 1
+        future = jnp.broadcast_to(prefix[:, i], (dim-i-1, bins, batch))
+        coords.append(jnp.concatenate((suffix, forced[None], future), 0)[..., None])
+    return jax.lax.stop_gradient(jnp.concatenate(coords, -1))
+
+
+def continuous_simplex_correction(model, params, obs, prefix, key):
+    """Raw-score surrogate for conditional projected expected squared regret.
+
+    Conditional costs are estimated by one rollout per bin (including bins
+    with zero policy mass). Projection is applied to the sampled cost vector.
+    Hence the expected field is generally not the exact population projection.
+    Only sampled prefixes receive updates; this is not a continuous AROSE proof.
+    """
+    fixed = jax.tree.map(jax.lax.stop_gradient, params)
+    actions = counterfactual_actions(model, fixed.actor, obs, prefix, key)
+    mu = jnp.tanh(model.apply(fixed.anchor, obs))
+    w, bias = fixed.feature.affine[0]
+    state_part = obs @ w[:model.obs_dim] + bias
+    action_weights = w[model.obs_dim:]
+    anchor = networks.forward(fixed.feature, None, model.architecture,
+                              first_affine=state_part + mu @ action_weights)
+    h = networks.forward(fixed.feature, None, model.architecture,
+                         first_affine=state_part + actions @ action_weights)
+    costs = jnp.square(jnp.square(h - anchor).sum(-1))  # (dim,bins,B)
+    correction = jnp.zeros(obs.shape[0], obs.dtype)
+    for i, net in enumerate(params.actor):
+        x = jnp.concatenate((obs, prefix[:, :i]), -1)
+        scores = model.apply(net, x)
+        p = simplex.project(jax.lax.stop_gradient(scores))
+        velocity = simplex.tangent(p, -costs[i].T)
+        correction += ((scores - jax.lax.stop_gradient(scores))
+                       * -jax.lax.stop_gradient(velocity)).sum(-1)
+    return correction
+
+
 def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
          regret_gap="squared"):
     """Bellman residual + current-state gap; optional successor semi-gradient."""
@@ -205,8 +271,11 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
         raise ValueError(f"unknown regret gap: {regret_gap}")
     if regret_gap == "linear" and mode not in ("single", "single-exact"):
         raise ValueError("linear regret requires single or single-exact mode")
-    if model.policy != "softmax" and (mode != "single-exact" or regret_gap != "squared" or detach_value):
-        raise ValueError("simplex policies require single-exact, squared regret and full successor gradients")
+    if model.policy != "softmax" and (
+        mode != ("single-exact" if model.discrete else "single")
+        or regret_gap != "squared" or detach_value
+    ):
+        raise ValueError("simplex policies require single-exact (discrete) or single (continuous), squared regret and full successor gradients")
     s, a, r, bootstrap, sn = batch
     if model.critic == "direct":
         q, qn = model.apply(params.feature, jnp.stack((s, sn)))
@@ -242,9 +311,16 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
             raise ValueError("unknown gap mode")
     else:
         if mode == "single":
-            b, lp = draw(model, params.actor, s, key)
-            da, db = continuous_distances(model, params, s, (a, b))
-            gap = score_cost(regret_cost(db, regret_gap), lp)
+            if model.policy == "simplex":
+                draw_key, counterfactual_key = random.split(key)
+                b, _ = draw(model, params.actor, s, draw_key)
+                da, db = continuous_distances(model, params, s, (a, b))
+                gap = db**2 + continuous_simplex_correction(
+                    model, params, s, b, counterfactual_key)
+            else:
+                b, lp = draw(model, params.actor, s, key)
+                da, db = continuous_distances(model, params, s, (a, b))
+                gap = score_cost(regret_cost(db, regret_gap), lp)
         elif mode == "double":
             b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
             da, d1, d2 = continuous_distances(model, params, s, (a, b1, b2))
