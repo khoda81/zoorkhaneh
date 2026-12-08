@@ -143,8 +143,13 @@ def continuous_distances(model, params, obs, actions):
     """Evaluate the anchor once and batch all feature evaluations."""
     mu = jnp.tanh(mlp(params.anchor, obs))
     actions = jnp.stack((*actions, mu))
-    ss = jnp.broadcast_to(obs, (*actions.shape[:-1], obs.shape[-1]))
-    h = mlp(params.feature, jnp.concatenate((ss, actions), -1))
+    # Factor the first affine layer across shared state and varying actions.
+    # This changes floating-point summation order, not the mathematical map.
+    (w, bias), *rest = params.feature
+    state_part = obs @ w[:model.obs_dim] + bias
+    action_part = actions @ w[model.obs_dim:]
+    hidden = state_part + action_part
+    h = mlp(rest, jnp.tanh(hidden)) if rest else hidden
     return jnp.square(h[:-1] - h[-1]).sum(-1)
 
 
