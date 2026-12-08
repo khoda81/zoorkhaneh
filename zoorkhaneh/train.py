@@ -10,7 +10,7 @@ import jax
 import numpy as np
 import optax
 
-from . import collector, learner, networks, replay, replay_io, rmrl
+from . import collector, learner, networks, replay, replay_io, rmrl, simplex
 from .dispatch import ScanPipeline
 from .progress import TrainingProgress
 
@@ -37,6 +37,11 @@ def train(args, log=print, *, progress_update=None):
             raise ValueError("exact modes only support discrete actions")
         if args.regret_gap == "linear" and args.mode not in ("single", "single-exact"):
             raise ValueError("linear regret requires single or single-exact mode")
+        if args.policy != "softmax" and (
+            not actions.discrete or args.mode != "single-exact"
+            or args.regret_gap != "squared" or args.detach_value
+        ):
+            raise ValueError("simplex policies require discrete single-exact, squared regret and full gradients")
         if offline:
             # Unlinked live heads are unused in frozen replay. No rollouts or resets.
             initial = np.zeros((args.envs, *space.shape), np.float32)
@@ -46,7 +51,8 @@ def train(args, log=print, *, progress_update=None):
             for i, env in enumerate(envs):
                 env.action_space.seed(args.seed + i)
         model = rmrl.Model(space.shape[0], actions.dim, actions.discrete,
-                           bins=args.policy_bins, critic=args.critic, **network_configuration(args))
+                           bins=args.policy_bins, critic=args.critic, policy=args.policy,
+                           **network_configuration(args))
         optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         with jax.default_device(device):
             state = learner.init(model, optimizer, jax.random.key(args.seed))
@@ -276,6 +282,8 @@ def parser():
                    help="direct Q head (discrete only) or anchored V-D critic")
     p.add_argument("--detach-value", action="store_true",
                    help="stop the gradient through successor V only")
+    p.add_argument("--policy", choices=simplex.POLICIES, default="softmax",
+                   help="experimental discrete projected probability field, with/without replay transfer")
     p.add_argument("--policy-bins", type=int, default=16)
     p.add_argument("--epsilon", type=float, default=.1)
     p.add_argument("--seed", type=int, default=0)

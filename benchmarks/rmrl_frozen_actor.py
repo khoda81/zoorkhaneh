@@ -22,7 +22,7 @@ from benchmarks.rmrl_dynamics import (
     restore,
     validate_checkpoint_architecture,
 )
-from zoorkhaneh import collector, learner, replay_io, rmrl
+from zoorkhaneh import collector, learner, replay_io, rmrl, simplex
 from zoorkhaneh.train import add_network_arguments, network_configuration
 
 ENV_ID = "MountainCar-v0"
@@ -65,6 +65,7 @@ def main():
     parser.add_argument("--actor-weights", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--criterion", choices=("regret", "clone"), default="regret")
+    parser.add_argument("--policy", choices=simplex.POLICIES, default="softmax")
     parser.add_argument("--regret-gap", choices=rmrl.REGRET_GAPS, default="squared")
     parser.add_argument(
         "--state-normalize",
@@ -110,6 +111,12 @@ def main():
     ):
         parser.error("interventions are separate experiments on linear regret")
 
+    if args.policy != "softmax" and (
+        args.criterion != "regret" or args.regret_gap != "squared"
+        or args.state_normalize or args.actor_optimizer != "adam" or args.actor_weights
+    ):
+        parser.error("simplex benchmark is a cold-start squared-regret comparison with Adam")
+
     data = replay_io.load(args.grid, ENV_ID)
     states, source, multiplicity = np.unique(
         data.obs, axis=0, return_inverse=True, return_counts=True
@@ -122,7 +129,8 @@ def main():
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     opt = optax.adam(args.lr)
-    model = rmrl.Model(2, 3, True, critic="direct", **network_configuration(args))
+    model = rmrl.Model(2, 3, True, critic="direct", policy=args.policy,
+                       **network_configuration(args))
     fixed = rmrl.Model(2, 3, True, critic="direct", architecture="tanh")
     with jax.default_device(device):
         template = learner.init(fixed, opt, jax.random.key(0))
@@ -157,7 +165,7 @@ def main():
         labels = q.argmax(-1)
 
     def expected(actor, x, cost):
-        prob = jax.nn.softmax(model.apply(actor[0], x))
+        prob = rmrl.policy_probabilities(model, actor, x)
         return (prob * cost).sum(-1).mean()
 
     def objective(actor, x, cost, labels):
@@ -165,6 +173,12 @@ def main():
             return optax.softmax_cross_entropy_with_integer_labels(
                 model.apply(actor[0], x), labels
             ).mean()
+        if args.policy != "softmax":
+            # Every state in this grid has each action once: exact conditional replay.
+            scores = model.apply(actor[0], x)
+            rho = jnp.full_like(cost, 1 / model.action_dim)
+            return simplex.gap_surrogate(scores, jnp.sqrt(cost), rho,
+                                         transfer=args.policy == "simplex-transfer").mean()
         return expected(actor, x, cost)
 
     def batch(key, obs, cost, labels):
@@ -210,9 +224,17 @@ def main():
     @jax.jit
     def inspect(actor, state, obs, regret, regret_sq, cost, labels):
         logits = model.apply(actor[0], obs)
-        lp = jax.nn.log_softmax(logits)
-        prob = jnp.exp(lp)
-        greed = logits.argmax(-1)
+        if args.policy == "softmax":
+            lp = jax.nn.log_softmax(logits)
+            prob = jnp.exp(lp)
+            ce = optax.softmax_cross_entropy_with_integer_labels(logits, labels).mean()
+        else:
+            prob = simplex.project(logits)
+            lp = jnp.log(jnp.where(prob > 0, prob, 1))
+            # A zero mass has infinite CE; report a finite, explicitly clipped diagnostic.
+            chosen = jnp.take_along_axis(prob, labels[:, None], -1)[:, 0]
+            ce = -jnp.log(jnp.maximum(chosen, jnp.finfo(prob.dtype).tiny)).mean()
+        greed = prob.argmax(-1)
         linear_grad = jax.grad(expected)(actor, obs, regret)
         squared_grad = jax.grad(expected)(actor, obs, regret_sq)
         linear_norm = optax.tree.norm(linear_grad)
@@ -227,9 +249,7 @@ def main():
             "probe/exact_gap": (prob * cost).sum(-1).mean(),
             "probe/linear_regret": (prob * regret).sum(-1).mean(),
             "probe/squared_regret": (prob * regret_sq).sum(-1).mean(),
-            "probe/cross_entropy": optax.softmax_cross_entropy_with_integer_labels(
-                logits, labels
-            ).mean(),
+            ("probe/cross_entropy" if args.policy == "softmax" else "probe/cross_entropy_clipped"): ce,
             "probe/mean_entropy": -(prob * lp).sum(-1).mean(),
             "probe/action_disagreement": (greed != labels).mean(),
             "probe/greedy_label_agreement": (greed == labels).mean(),

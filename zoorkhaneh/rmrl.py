@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from . import networks
+from . import networks, simplex
 
 REGRET_GAPS = ("squared", "linear")
 
@@ -22,8 +22,13 @@ class Model:
     architecture: str = "silu"
     initializer: str = "native"
     feature_dim: int = 64
+    policy: str = "softmax"
 
     def __post_init__(self):
+        if self.policy not in simplex.POLICIES:
+            raise ValueError("unknown policy")
+        if self.policy != "softmax" and not self.discrete:
+            raise ValueError("simplex policies require discrete actions")
         if self.architecture not in networks.ARCHITECTURES or self.initializer not in networks.INITIALIZERS:
             raise ValueError("unknown architecture or initializer")
         if any(width < 1 for width in self.hidden) or self.feature_dim < 1:
@@ -64,10 +69,22 @@ def init(model, key):
     return Params(actor, value, feature, anchor)
 
 
+def policy_probabilities(model, actor, obs):
+    """Categorical masses for discrete policies (including exact zeros)."""
+    if not model.discrete:
+        raise ValueError("policy_probabilities requires discrete actions")
+    scores = model.apply(actor[0], obs)
+    return jax.nn.softmax(scores) if model.policy == "softmax" else simplex.project(scores)
+
+
 def draw(model, actor, obs, key):
     """Fixed action sample and differentiable joint log mass/density."""
     if model.discrete:
-        lp = jax.nn.log_softmax(model.apply(actor[0], obs))
+        if model.policy == "softmax":
+            lp = jax.nn.log_softmax(model.apply(actor[0], obs))
+        else:
+            p = policy_probabilities(model, actor, obs)
+            lp = jnp.where(p > 0, jnp.log(jnp.where(p > 0, p, 1)), -jnp.inf)
         a = random.categorical(key, lp, axis=-1).astype(jnp.int32)
         return a, jnp.take_along_axis(lp, a[..., None], -1)[..., 0]
     coords, scores = [], []
@@ -135,6 +152,8 @@ def _select(values, a):
 
 def draw_pair(model, actor, obs, key):
     """Two independent draws; preserve the reference per-draw PRNG streams."""
+    if model.policy != "softmax":
+        raise ValueError("simplex policies use exact action expectations")
     keys = random.split(key, 2)
     if model.discrete:
         lp = jax.nn.log_softmax(model.apply(actor[0], obs))
@@ -186,6 +205,8 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
         raise ValueError(f"unknown regret gap: {regret_gap}")
     if regret_gap == "linear" and mode not in ("single", "single-exact"):
         raise ValueError("linear regret requires single or single-exact mode")
+    if model.policy != "softmax" and (mode != "single-exact" or regret_gap != "squared" or detach_value):
+        raise ValueError("simplex policies require single-exact, squared regret and full successor gradients")
     s, a, r, bootstrap, sn = batch
     if model.critic == "direct":
         q, qn = model.apply(params.feature, jnp.stack((s, sn)))
@@ -204,8 +225,13 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
             p = jax.nn.softmax(model.apply(params.actor[0], s))
             gap = jnp.square((p * d).sum(-1))
         elif mode == "single-exact":
-            p = jax.nn.softmax(model.apply(params.actor[0], s))
-            gap = (p * regret_cost(d, regret_gap)).sum(-1)
+            if model.policy == "softmax":
+                p = jax.nn.softmax(model.apply(params.actor[0], s))
+                gap = (p * regret_cost(d, regret_gap)).sum(-1)
+            else:
+                scores = model.apply(params.actor[0], s)
+                rho = simplex.empirical_replay_prob(s, a, model.action_dim, d.dtype)
+                gap = simplex.gap_surrogate(scores, d, rho, transfer=model.policy == "simplex-transfer")
         elif mode == "single":
             b, lp = draw(model, params.actor, s, key)
             gap = score_cost(regret_cost(_select(d, b), regret_gap), lp)
