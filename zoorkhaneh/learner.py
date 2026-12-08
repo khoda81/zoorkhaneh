@@ -22,7 +22,7 @@ def init(model, optimizer, key):
 
 
 def compile_updates(model, optimizer, gamma, batch_size, chunk_size, mode, *,
-                    detach_value=False):
+                    detach_value=False, regret_gap="squared"):
     """Keep replay resident, fuse sampling/gradients/optimizer into a scan.
 
     No donation of learner state: an immutable actor snapshot may still be
@@ -30,7 +30,7 @@ def compile_updates(model, optimizer, gamma, batch_size, chunk_size, mode, *,
     """
     def objective(params, batch, key):
         return rmrl.loss(model, params, batch, key, gamma, mode,
-                         detach_value=detach_value)
+                         detach_value=detach_value, regret_gap=regret_gap)
 
     def update(state, memory):
         key, batch = replay.sample(memory, state.key, batch_size)

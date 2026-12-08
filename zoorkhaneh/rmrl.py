@@ -8,6 +8,8 @@ from jax import random
 
 from . import networks
 
+REGRET_GAPS = ("squared", "linear")
+
 
 @dataclass(frozen=True)
 class Model:
@@ -108,11 +110,23 @@ def distance(model, params, obs, act):
     return jnp.square(ha - hm).sum(-1)
 
 
-def score_product(d1, d2, lp1, lp2):
-    lp = lp1 + lp2
+def score_cost(cost, lp):
+    """Differentiate the sampled cost and the probability of its fixed draw."""
     # Unit-valued linear surrogate: identical value and first derivative
     # to exp(lp - stop_gradient(lp)), but NOT the same higher derivatives.
-    return d1 * d2 * (1. + (lp - jax.lax.stop_gradient(lp)))
+    return cost * (1. + (lp - jax.lax.stop_gradient(lp)))
+
+
+def score_product(d1, d2, lp1, lp2):
+    return score_cost(d1 * d2, lp1 + lp2)
+
+
+def regret_cost(regret, gap):
+    if gap == "linear":
+        return regret
+    if gap == "squared":
+        return jnp.square(regret)
+    raise ValueError(f"unknown regret gap: {gap}")
 
 
 def _select(values, a):
@@ -165,13 +179,13 @@ def continuous_distances(model, params, obs, actions):
     return jnp.square(h[:-1] - h[-1]).sum(-1)
 
 
-def score_square(d, lp):
-    """Unbiased first derivative of E_pi[D**2] for a fixed sampled action."""
-    return jnp.square(d) * (1. + (lp - jax.lax.stop_gradient(lp)))
-
-
-def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False):
+def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
+         regret_gap="squared"):
     """Bellman residual + current-state gap; optional successor semi-gradient."""
+    if regret_gap not in REGRET_GAPS:
+        raise ValueError(f"unknown regret gap: {regret_gap}")
+    if regret_gap == "linear" and mode not in ("single", "single-exact"):
+        raise ValueError("linear regret requires single or single-exact mode")
     s, a, r, bootstrap, sn = batch
     if model.critic == "direct":
         q, qn = model.apply(params.feature, jnp.stack((s, sn)))
@@ -191,10 +205,10 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False)
             gap = jnp.square((p * d).sum(-1))
         elif mode == "single-exact":
             p = jax.nn.softmax(model.apply(params.actor[0], s))
-            gap = (p * jnp.square(d)).sum(-1)
+            gap = (p * regret_cost(d, regret_gap)).sum(-1)
         elif mode == "single":
             b, lp = draw(model, params.actor, s, key)
-            gap = score_square(_select(d, b), lp)
+            gap = score_cost(regret_cost(_select(d, b), regret_gap), lp)
         elif mode == "double":
             b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
             gap = score_product(_select(d, b1), _select(d, b2), lp1, lp2)
@@ -204,7 +218,7 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False)
         if mode == "single":
             b, lp = draw(model, params.actor, s, key)
             da, db = continuous_distances(model, params, s, (a, b))
-            gap = score_square(db, lp)
+            gap = score_cost(regret_cost(db, regret_gap), lp)
         elif mode == "double":
             b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
             da, d1, d2 = continuous_distances(model, params, s, (a, b1, b2))

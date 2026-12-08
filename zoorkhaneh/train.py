@@ -35,6 +35,8 @@ def train(args, log=print, *, progress_update=None):
         actions = collector.ActionSpace.from_env(envs[0])
         if args.mode in ("exact", "single-exact") and not actions.discrete:
             raise ValueError("exact modes only support discrete actions")
+        if args.regret_gap == "linear" and args.mode not in ("single", "single-exact"):
+            raise ValueError("linear regret requires single or single-exact mode")
         if offline:
             # Unlinked live heads are unused in frozen replay. No rollouts or resets.
             initial = np.zeros((args.envs, *space.shape), np.float32)
@@ -62,12 +64,13 @@ def train(args, log=print, *, progress_update=None):
             preloaded = len(batch.reward)
             del batches, batch
         update = learner.compile_updates(model, optimizer, args.gamma, args.batch_size,
-                                         args.update_chunk, args.mode, detach_value=args.detach_value)
+                                         args.update_chunk, args.mode, detach_value=args.detach_value,
+                                         regret_gap=args.regret_gap)
         if offline:
             tail = args.offline_updates % args.update_chunk
             update_tail = (learner.compile_updates(
                 model, optimizer, args.gamma, args.batch_size, tail, args.mode,
-                detach_value=args.detach_value) if tail else None)
+                detach_value=args.detach_value, regret_gap=args.regret_gap) if tail else None)
             mailbox = None
         else:
             mailbox = collector.Mailbox((0, collector.cpu_snapshot(state.params.actor, cpu)))
@@ -267,6 +270,8 @@ def parser():
     p.add_argument("--lr", type=float, default=.003)
     p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
     p.add_argument("--mode", choices=("double", "exact", "single", "single-exact"), default="double")
+    p.add_argument("--regret-gap", choices=rmrl.REGRET_GAPS, default="squared",
+                   help="power of the regret inside the single or single-exact policy expectation")
     p.add_argument("--critic", choices=("anchored", "direct"), default="anchored",
                    help="direct Q head (discrete only) or anchored V-D critic")
     p.add_argument("--detach-value", action="store_true",

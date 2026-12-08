@@ -18,6 +18,11 @@ For bounded continuous Box actions, e.g. Pendulum-v1, the actor is an
 autoregressive piecewise-uniform density in normalized [-1,1] coordinates.
 Default double sampling; --mode exact is discrete-only.
 
+Use `--mode single --regret-gap linear` for the one-draw estimator of expected
+regret, or `--mode single-exact --regret-gap linear` to enumerate discrete
+actions. The default regret cost in those modes is squared regret. The
+`double` and `exact` modes retain the square of expected regret.
+
 The default hidden network is a two-layer SiLU MLP. Use `--architecture tanh`
 for the original initialization and activations, or `--architecture resnet`
 and `--architecture pre-ln-resnet` for constant-width residual networks. For
