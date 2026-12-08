@@ -26,6 +26,35 @@ from zoorkhaneh import collector, learner, replay_io, rmrl
 from zoorkhaneh.train import add_network_arguments, network_configuration
 
 ENV_ID = "MountainCar-v0"
+FISHER_DAMPING = 1e-3
+
+
+def categorical_fisher(logits_fn, actor):
+    logits, push = jax.linearize(logits_fn, actor)
+    pull = jax.linear_transpose(push, actor)
+    prob = jax.nn.softmax(logits)
+
+    def product(vector):
+        delta = push(vector)
+        centered = delta - (prob * delta).sum(-1, keepdims=True)
+        return pull(prob * centered / len(logits))[0]
+
+    return product
+
+
+def policy_direction(fisher, grad, optimizer):
+    if optimizer == "sgd":
+        return grad, jnp.nan
+
+    def damped(vector):
+        return jax.tree.map(lambda a, b: a + FISHER_DAMPING * b, fisher(vector), vector)
+
+    direction, _ = jax.scipy.sparse.linalg.cg(damped, grad, tol=1e-4, maxiter=40)
+    residual = jax.tree.map(lambda a, b: a - b, damped(direction), grad)
+    relative_error = optax.tree.norm(residual) / jnp.maximum(
+        optax.tree.norm(grad), 1e-30
+    )
+    return direction, relative_error
 
 
 def main():
@@ -37,6 +66,17 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--criterion", choices=("regret", "clone"), default="regret")
     parser.add_argument("--regret-gap", choices=rmrl.REGRET_GAPS, default="squared")
+    parser.add_argument(
+        "--state-normalize",
+        action="store_true",
+        help="divide regret by each state's maximum",
+    )
+    parser.add_argument(
+        "--actor-optimizer",
+        choices=("adam", "sgd", "natural"),
+        default="adam",
+        help="SGD and natural gradient match the first Adam step's Fisher length",
+    )
     parser.add_argument("--updates", type=int, default=8192)
     parser.add_argument("--chunk", type=int, default=64)
     parser.add_argument("--batch-size", type=int, default=256)
@@ -63,6 +103,12 @@ def main():
         parser.error("budgets must divide into full chunks")
     if not np.isfinite(args.lr) or args.lr <= 0:
         parser.error("learning rate must be finite and positive")
+    if (args.state_normalize or args.actor_optimizer != "adam") and (
+        args.criterion != "regret"
+        or args.regret_gap != "linear"
+        or (args.state_normalize and args.actor_optimizer != "adam")
+    ):
+        parser.error("interventions are separate experiments on linear regret")
 
     data = replay_io.load(args.grid, ENV_ID)
     states, source, multiplicity = np.unique(
@@ -103,7 +149,11 @@ def main():
         q = jax.jit(fixed.apply)(frozen, obs)
         regrets = q.max(-1, keepdims=True) - q
         regrets_sq = jnp.square(regrets)
-        cost = rmrl.regret_cost(regrets, args.regret_gap)
+        training_regrets = regrets
+        if args.state_normalize:
+            span = regrets.max(-1, keepdims=True)
+            training_regrets = regrets / jnp.where(0 < span, span, 1)
+        cost = rmrl.regret_cost(training_regrets, args.regret_gap)
         labels = q.argmax(-1)
 
     def expected(actor, x, cost):
@@ -117,18 +167,39 @@ def main():
             ).mean()
         return expected(actor, x, cost)
 
+    def batch(key, obs, cost, labels):
+        key, sample = jax.random.split(key)
+        ids = jax.random.randint(sample, (args.batch_size,), 0, len(obs))
+        return key, obs[ids], cost[ids], labels[ids]
+
     @jax.jit
-    def advance(actor, state, key, obs, cost, labels):
+    def match_first_step(actor, state, key, obs, cost, labels):
+        _, x, c, y = batch(key, obs, cost, labels)
+        grad = jax.grad(objective)(actor, x, c, y)
+        adam_step, _ = opt.update(grad, state, actor)
+        fisher = categorical_fisher(lambda p: model.apply(p[0], x), actor)
+        direction, solve_error = policy_direction(fisher, grad, args.actor_optimizer)
+        adam_length = jnp.sqrt(optax.tree.vdot(adam_step, fisher(adam_step)))
+        direction_length = jnp.sqrt(optax.tree.vdot(direction, fisher(direction)))
+        return adam_length / direction_length, adam_length, solve_error
+
+    @jax.jit
+    def advance(actor, state, key, obs, cost, labels, step_size):
         def step(carry, _):
             actor, state, key = carry
-            key, sample = jax.random.split(key)
-            ids = jax.random.randint(sample, (args.batch_size,), 0, len(obs))
-            loss, grad = jax.value_and_grad(objective)(
-                actor, obs[ids], cost[ids], labels[ids]
-            )
-            delta, state = opt.update(grad, state, actor)
+            key, x, c, y = batch(key, obs, cost, labels)
+            loss, grad = jax.value_and_grad(objective)(actor, x, c, y)
+            solve_error = jnp.nan
+            if args.actor_optimizer == "adam":
+                delta, state = opt.update(grad, state, actor)
+            else:
+                fisher = categorical_fisher(lambda p: model.apply(p[0], x), actor)
+                direction, solve_error = policy_direction(
+                    fisher, grad, args.actor_optimizer
+                )
+                delta = jax.tree.map(lambda v: -step_size * v, direction)
             return (optax.apply_updates(actor, delta), state, key), jnp.stack(
-                (loss, optax.tree.norm(grad), optax.tree.norm(delta))
+                (loss, optax.tree.norm(grad), optax.tree.norm(delta), solve_error)
             )
 
         carry, metrics = jax.lax.scan(
@@ -180,11 +251,26 @@ def main():
     sample = jax.jit(lambda p, s, k: rmrl.draw(model, p, s, k)[0])
     greed = jax.jit(lambda p, s, k: rmrl.greedy(model, p, s))
     fixed_greedy = jax.jit(lambda p, s, k: fixed.apply(p, s).argmax(-1))
+    step_size = args.lr
+    calibration = {}
+    if args.actor_optimizer != "adam":
+        step_size, length, error = map(
+            float, match_first_step(actor, state, key, obs, cost, labels)
+        )
+        if not np.isfinite(step_size) or step_size <= 0:
+            raise ValueError("first-batch Fisher lengths must be finite and positive")
+        calibration["initial_fisher_step_length"] = length
+        if args.actor_optimizer == "natural":
+            calibration.update(
+                fisher_damping=FISHER_DAMPING, initial_fisher_solve_error=error
+            )
     with ExitStack() as stack:
         config = {
             **vars(args),
             "actor_parameters": parameter_count(actor),
             "critic_parameters": parameter_count(frozen),
+            "actor_step_size": step_size,
+            **calibration,
         }
         log = logger(
             stack, args.output, json.loads(json.dumps(config, default=str)), args.wandb
@@ -238,9 +324,11 @@ def main():
                                 "train/actor_grad_norm",
                                 "train/actor_step_norm",
                             ),
-                            map(float, metrics),
+                            map(float, metrics[:3]),
                         )
                     )
+                    if args.actor_optimizer == "natural":
+                        row["train/relative_fisher_solve_error"] = float(metrics[3])
                 if warm_seconds:
                     row["train/warm_updates_per_s"] = (
                         update - args.chunk
@@ -255,7 +343,9 @@ def main():
             if update == args.updates:
                 break
             start = monotonic()
-            (actor, state, key), metrics = advance(actor, state, key, obs, cost, labels)
+            (actor, state, key), metrics = advance(
+                actor, state, key, obs, cost, labels, step_size
+            )
             jax.block_until_ready(metrics)
             if update:
                 warm_seconds += monotonic() - start
