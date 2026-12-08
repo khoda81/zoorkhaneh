@@ -158,13 +158,19 @@ def continuous_distances(model, params, obs, actions):
     return jnp.square(h[:-1] - h[-1]).sum(-1)
 
 
-def loss(model, params, batch, key, gamma, mode="double"):
-    """Joint full gradient of the Bellman residual + current-state gap."""
+def loss(model, params, batch, key, gamma, mode="double", *, detach_regret=False):
+    """Full Bellman residual gradient; optionally stop critic feedback from gap.
+
+    detach_regret is a static ablation flag. It leaves the forward loss and
+    actor gradient unchanged, but restricts critic learning to the residual.
+    """
+    sg = jax.lax.stop_gradient if detach_regret else lambda x: x
     s, a, r, bootstrap, sn = batch
     v, vn = mlp(params.value, jnp.stack((s, sn)))[..., 0]
     if model.discrete:
         d = all_distances(params, s)
         da = _select(d, a)
+        d = sg(d)
         if mode == "exact":
             p = jax.nn.softmax(mlp(params.actor[0], s))
             gap = jnp.square((p * d).sum(-1))
@@ -183,11 +189,11 @@ def loss(model, params, batch, key, gamma, mode="double"):
         if mode == "single":
             b, lp = draw(model, params.actor, s, key)
             da, d = continuous_distances(model, params, s, (a, b))
-            gap = score_square(d, lp)
+            gap = score_square(sg(d), lp)
         elif mode == "double":
             b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
             da, d1, d2 = continuous_distances(model, params, s, (a, b1, b2))
-            gap = score_product(d1, d2, lp1, lp2)
+            gap = score_product(sg(d1), sg(d2), lp1, lp2)
         else:
             raise ValueError("continuous actions require single or double mode")
     e = r + gamma * jnp.where(bootstrap, vn, 0.) - v + da

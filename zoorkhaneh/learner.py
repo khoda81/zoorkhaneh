@@ -21,14 +21,16 @@ def init(model, optimizer, key):
     return State(params, optimizer.init(params), ku)
 
 
-def compile_updates(model, optimizer, gamma, batch_size, chunk_size, mode):
+def compile_updates(model, optimizer, gamma, batch_size, chunk_size, mode,
+                    *, detach_regret=False):
     """Keep replay resident, fuse sampling/gradients/optimizer into a scan.
 
     No donation of learner state: an immutable actor snapshot may still be
     read asynchronously by the publisher. Replay donation is on insertion.
     """
     def objective(params, batch, key):
-        return rmrl.loss(model, params, batch, key, gamma, mode)
+        return rmrl.loss(model, params, batch, key, gamma, mode,
+                         detach_regret=detach_regret)
 
     def update(state, memory):
         key, batch = replay.sample(memory, state.key, batch_size)

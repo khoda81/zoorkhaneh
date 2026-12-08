@@ -98,8 +98,20 @@ weighting. Terminal and gamma=0 transitions still train the actor.
     uv run --no-sync zoorkhaneh --env CartPole-v1 --mode single-exact --steps 100000
     uv run --no-sync python -m benchmarks.replay --device gpu --mode single
 
-The scoped tabular stationarity argument does not imply stability for
-the anchored neural parameterization, Adam, or changing replay.
+Add --detach-regret to any mode to remove only the gradient from the
+policy gap into the critic. The Bellman residual is still differentiated
+through both value evaluations, the replayed action regret, and its
+anchor. Forward loss values and the actor's first derivative are unchanged
+at matched parameters and sampled actions. Coupling remains enabled by
+default. The detached update is a triangular actor/critic field rather
+than the full gradient of the displayed scalar loss.
+
+    uv run --no-sync zoorkhaneh --env Pendulum-v1 --mode single --detach-regret --steps 100000
+    uv run --no-sync python -m benchmarks.replay --device gpu --mode single --detach-regret
+
+Tabular stability arguments require independent directly optimized Q and
+simplex policies, deterministic transitions and discount < 1. They do
+not establish neural, finite-step, or Adam stability.
 
 ## Tests and microbenchmarks
 

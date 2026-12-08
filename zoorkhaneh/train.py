@@ -43,7 +43,8 @@ def train(args, log=print):
                                  () if actions.discrete else (actions.dim,),
                                  np.int32 if actions.discrete else np.float32)
         update = learner.compile_updates(model, optimizer, args.gamma, args.batch_size,
-                                         args.update_chunk, args.mode)
+                                         args.update_chunk, args.mode,
+                                         detach_regret=args.detach_regret)
         mailbox = collector.Mailbox((0, collector.cpu_snapshot(state.params.actor, cpu)))
 
         def run_collector():
@@ -176,6 +177,8 @@ def parser():
     p.add_argument("--lr", type=float, default=.003)
     p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
     p.add_argument("--mode", choices=("double", "exact", "single", "single-exact"), default="double")
+    p.add_argument("--detach-regret", action="store_true",
+                   help="Stop critic gradients from actor regret only")
     p.add_argument("--policy-bins", type=int, default=16)
     p.add_argument("--epsilon", type=float, default=.1)
     p.add_argument("--seed", type=int, default=0)
