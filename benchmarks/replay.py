@@ -18,7 +18,16 @@ def main():
     p.add_argument("--chunk", type=int, default=32)
     p.add_argument("--iterations", type=int, default=100)
     p.add_argument("--mode", choices=("double", "single"), default="double")
+    p.add_argument("--update-chunk", type=int, default=16)
+    p.add_argument("--learner-updates", type=int, default=None,
+                   help="total timed updates; default iterations * update-chunk")
     args = p.parse_args()
+    if args.update_chunk <= 0 or args.iterations <= 0:
+        p.error("update-chunk and iterations must be positive")
+    total_updates = (args.iterations * args.update_chunk
+                     if args.learner_updates is None else args.learner_updates)
+    if total_updates <= 0 or total_updates % args.update_chunk:
+        p.error("learner-updates must be positive and divisible by update-chunk")
     device = jax.devices(args.device)[0]
     with jax.default_device(device):
         s = jnp.zeros((args.lanes, 33), jnp.float32)
@@ -32,7 +41,7 @@ def main():
         model = rmrl.Model(33, 6, False)
         opt = optax.adam(.003)
         state = learner.init(model, opt, key)
-        update = learner.compile_updates(model, opt, .99, args.batch_size, 16, args.mode)
+        update = learner.compile_updates(model, opt, .99, args.batch_size, args.update_chunk, args.mode)
         # Populate the ring before timing. Compilation excluded.
         for _ in range((args.capacity // args.lanes + args.chunk - 1) // args.chunk):
             memory = replay.append_many(memory, steps)
@@ -52,13 +61,20 @@ def main():
             key, batches = draws(key, memory)
         jax.block_until_ready((key, batches))
         print("sample batches/s", args.iterations*16/(perf_counter()-start))
-        state, metrics = update(state, memory)
-        jax.block_until_ready(state)
+        # Warm up the selected executable, then restore identical initial
+        # optimizer/PRNG state for every scan length before the timed run.
+        warm_state, warm_metrics = update(state, memory)
+        jax.block_until_ready((warm_state, warm_metrics))
+        del warm_state, warm_metrics
         start = perf_counter()
-        for _ in range(args.iterations):
+        for _ in range(total_updates // args.update_chunk):
             state, metrics = update(state, memory)
-        jax.block_until_ready(state)
-        print("learner updates/s", args.iterations*16/(perf_counter()-start))
+        jax.block_until_ready((state, metrics))
+        elapsed = perf_counter() - start
+        print("update chunk", args.update_chunk)
+        print("learner updates", total_updates)
+        print("learner updates/s", total_updates / elapsed)
+        print("learner samples/s", total_updates * args.batch_size / elapsed)
 
 
 if __name__ == "__main__":
