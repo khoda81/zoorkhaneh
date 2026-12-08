@@ -31,3 +31,25 @@ def test_progress_and_eval_do_not_change_metrics():
         assert progress.stats["return"] == "500.0"
     assert "500.0" in output.getvalue()
     assert "evaluated" in output.getvalue()
+
+
+def test_advance_counts_every_chunk_without_forcing_redraw(monkeypatch):
+    args = SimpleNamespace(env="CartPole-v1", steps=100, envs=4)
+    with TrainingProgress(args, file=StringIO()) as progress:
+        # Prevent tqdm's own redraw during this test. The counter should
+        # still advance on every accepted chunk, with no forced refresh.
+        progress.bar.mininterval = float("inf")
+        redraws = []
+        monkeypatch.setattr(progress.bar, "refresh", lambda *a, **k: redraws.append(1))
+        for count in (4, 8, 12, 16):
+            progress.advance(count)
+            assert progress.bar.n == count
+        progress({"env_steps": 12, "updates": 64})
+        progress({"eval/env_steps": 8, "eval/actor_version": 64,
+                  "eval/sample_mean_return": 10., "eval/actor_mean_return": 12.})
+        assert progress.bar.n == 16
+        assert progress.stats["return"] == "10.0"
+        progress.advance(100)
+        progress({"env_steps": 100, "updates": 128})
+        assert progress.bar.n == 100
+        assert redraws == []

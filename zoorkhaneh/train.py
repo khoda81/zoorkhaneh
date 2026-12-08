@@ -15,7 +15,7 @@ from .dispatch import ScanPipeline
 from .progress import TrainingProgress
 
 
-def train(args, log=print):
+def train(args, log=print, *, progress_update=None):
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     envs = []
@@ -82,6 +82,8 @@ def train(args, log=print):
                 memory = replay.append_many(memory, jax.device_put(chunk, device))
                 accepted += int(chunk.reward.size)
                 received = True
+            if received and progress_update is not None:
+                progress_update(accepted)
             if pending is not None and pending.done():
                 mailbox.publish(pending.result())
                 pending = None
@@ -229,10 +231,10 @@ def main():
                 def log(values):
                     run.log(values)
                     progress(values)
-                train(args, log)
+                train(args, log, progress_update=progress.advance)
     else:
         with TrainingProgress(args) as progress:
-            train(args, progress)
+            train(args, progress, progress_update=progress.advance)
 
 
 if __name__ == "__main__":

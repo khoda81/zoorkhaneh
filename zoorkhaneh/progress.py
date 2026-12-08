@@ -18,6 +18,12 @@ class TrainingProgress:
     def __exit__(self, *exc):
         self.bar.close()
 
+    def advance(self, env_steps):
+        """Advance on accepted experience; tqdm controls redraw frequency."""
+        target = min(self.bar.total, int(env_steps))
+        if target > self.bar.n:
+            self.bar.update(target - self.bar.n)
+
     def __call__(self, values):
         # Episode records are for W&B, not terminal output.
         if "env_steps" not in values and "eval/env_steps" not in values:
@@ -34,14 +40,12 @@ class TrainingProgress:
             self.stats["return"] = f'{values["eval/sample_mean_return"]:.1f}'
             self.stats["greedy"] = f'{values["eval/actor_mean_return"]:.1f}'
         self.bar.set_postfix(self.stats, refresh=False)
-        if "env_steps" in values:
-            target = min(self.bar.total, int(values["env_steps"]))
-            self.bar.update(max(0, target - self.bar.n))
-        if self.bar.n == self.bar.total:
+        target = min(self.bar.total, int(values.get("env_steps", self.bar.n)))
+        if max(self.bar.n, target) == self.bar.total:
             final = ("eval/env_steps" in values and
                      values["eval/env_steps"] >= self.bar.total)
             if final:
                 self.bar.set_description_str(self.env + " evaluated", refresh=False)
             elif "env_steps" in values:
                 self.bar.set_description_str(self.env + " collected", refresh=False)
-        self.bar.refresh()
+        self.advance(target)
