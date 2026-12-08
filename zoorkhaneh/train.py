@@ -11,6 +11,7 @@ import numpy as np
 import optax
 
 from . import collector, learner, replay, rmrl
+from .dispatch import ScanPipeline
 from .progress import TrainingProgress
 
 
@@ -60,7 +61,8 @@ def train(args, log=print):
 
         thread = Thread(target=run_collector, name="collector")
         start = last_log = last_publish = monotonic()
-        accepted = updates = 0
+        accepted = updates = submitted = 0
+        scans = ScanPipeline()
         version = 0
         pending = evaluation = None
         next_eval = args.eval_every
@@ -94,12 +96,16 @@ def train(args, log=print):
                     done.wait(.002)
                 continue
             # >=3 nodes/lane guarantees at least one valid edge after steps.
-            state, metrics = update(state, memory)
-            jax.block_until_ready(state)
-            updates += args.update_chunk
+            state, scan_metrics = update(state, memory)
+            submitted += args.update_chunk
+            completed = scans.submit(submitted, state, scan_metrics)
+            if completed is None:
+                # Prime the pipeline; do not synchronize the first scan.
+                continue
+            updates, ready_state, metrics = completed
             now = monotonic()
             if now - last_publish >= args.publish_seconds and pending is None:
-                actor = state.params.actor  # immutable, learner state not donated
+                actor = ready_state.params.actor  # immutable, completed scan
                 jax.tree.map(lambda x: x.copy_to_host_async(), actor)
                 version = updates
                 pending = workers.submit(
@@ -132,6 +138,9 @@ def train(args, log=print):
                 last_log = now
         if not failures.empty():
             raise failures.get()
+        # Account for the last submitted scan before final metrics/evaluation.
+        for updates, _, metrics in scans.drain():
+            pass
         jax.block_until_ready(memory)
         while not events.empty():
             step, v, ret, length = events.get()

@@ -34,7 +34,10 @@ No explicit pinned-memory or separate transfer-stream guarantee in v1;
 JAX controls transfers. Actual overlap is a profiling question.
 
 Environment steps, learner updates and elapsed wall time are separate
-counters. Queue backpressure bounds host memory. Collection stops at the
+counters. Queue backpressure bounds host memory. The learner keeps at most
+two scans in flight, waiting for the older one after submitting the next.
+Training metrics and actor publication use completed scans; shutdown drains
+the outstanding scan. Collection stops at the
 requested steps rounded up to a multiple of envs; accepted chunks are
 drained before stopping. Evaluation uses independent CPU environments and
 published actor versions, with a final evaluation of the latest actor.
