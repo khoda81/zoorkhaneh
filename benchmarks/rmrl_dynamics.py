@@ -12,9 +12,9 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from zoorkhaneh import collector, learner, replay, replay_io, rmrl
+from zoorkhaneh import collector, learner, networks, replay, replay_io, rmrl
 from zoorkhaneh.progress import TrainingProgress
-from zoorkhaneh.train import parser
+from zoorkhaneh.train import network_configuration, parser
 
 
 def evaluation(envs, actions, policy, seed):
@@ -63,6 +63,7 @@ def logger(stack, path, config, use_wandb):
         run.define_metric("eval/*", step_metric="updates")
         run.define_metric("train/*", step_metric="updates")
         run.define_metric("probe/*", step_metric="updates")
+        run.define_metric("activation/*", step_metric="updates")
 
     def log(row):
         history.write(json.dumps(row, allow_nan=False) + "\n")
@@ -95,8 +96,8 @@ def restore(template, path, device):
 def probe_values(model, params, batch, gamma):
     s, a, r, mask, sn = batch
     if model.discrete:
-        regret = rmrl.all_distances(params, s, critic=model.critic)
-        log_prob = jax.nn.log_softmax(rmrl.mlp(params.actor[0], s))
+        regret = rmrl.all_distances(model, params, s)
+        log_prob = jax.nn.log_softmax(model.apply(params.actor[0], s))
         prob = jnp.exp(log_prob)
         entropy = -(prob * log_prob).sum(-1)
         anchor = regret.argmin(-1)
@@ -108,12 +109,12 @@ def probe_values(model, params, batch, gamma):
             model, params, s, (a, actor_action)
         )
         regret = jnp.stack((selected, policy_regret), -1)
-        anchor = jnp.tanh(rmrl.mlp(params.anchor, s))
+        anchor = jnp.tanh(model.apply(params.anchor, s))
         # Conditional probabilities at the preceding greedy coordinates.
         log_prob = jnp.stack(
             [
                 jax.nn.log_softmax(
-                    rmrl.mlp(net, jnp.concatenate((s, actor_action[:, :i]), axis=-1))
+                    model.apply(net, jnp.concatenate((s, actor_action[:, :i]), axis=-1))
                 )
                 for i, net in enumerate(params.actor)
             ],
@@ -123,11 +124,11 @@ def probe_values(model, params, batch, gamma):
         entropy = -(prob * log_prob).sum(-1)
         actor_gap = policy_regret**2
     if model.critic == "direct":
-        q = rmrl.mlp(params.feature, s)
+        q = model.apply(params.feature, s)
         v = q.max(-1)
-        vn = rmrl.mlp(params.feature, sn).max(-1)
+        vn = model.apply(params.feature, sn).max(-1)
     else:
-        v, vn = rmrl.mlp(params.value, jnp.stack((s, sn)))[..., 0]
+        v, vn = model.apply(params.value, jnp.stack((s, sn)))[..., 0]
         q = v[:, None] - regret
     residual = r + gamma * jnp.where(mask, vn, 0.0) - v + selected
     return {
@@ -145,6 +146,117 @@ def probe_values(model, params, batch, gamma):
 
 def flatten(tree):
     return jnp.concatenate([x.ravel() for x in jax.tree.leaves(tree)])
+
+
+def parameter_count(tree):
+    return sum(x.size for x in jax.tree.leaves(tree))
+
+
+def activation_stats(architecture, net, obs, name):
+    out, layers = networks.forward(net, obs, architecture, record=True)
+    stats = {
+        f"activation/{name}/output_rms": jnp.sqrt(jnp.mean(out**2)),
+        f"activation/{name}/output_absmax": jnp.max(jnp.abs(out)),
+    }
+    for i, (pre, activation, stream) in enumerate(layers):
+        if architecture == "tanh":
+            slope = 1 - activation**2
+        else:
+            sigmoid = jax.nn.sigmoid(pre)
+            slope = sigmoid * (1 + pre * (1 - sigmoid))
+        prefix = f"activation/{name}/{i + 1}"
+        stats.update(
+            {
+                f"{prefix}/pre_rms": jnp.sqrt(jnp.mean(pre**2)),
+                f"{prefix}/pre_absmax": jnp.max(jnp.abs(pre)),
+                f"{prefix}/state_rms": jnp.sqrt(jnp.mean(stream**2)),
+                f"{prefix}/low_slope_fraction": jnp.mean(jnp.abs(slope) < 0.05),
+            }
+        )
+    return stats
+
+
+def activation_probe(model, params, batch):
+    stats = {}
+    obs = batch.obs
+    actions = rmrl.greedy(model, params.actor, obs)
+    for i, net in enumerate(params.actor):
+        inputs = (
+            obs if model.discrete else jnp.concatenate((obs, actions[:, :i]), axis=-1)
+        )
+        stats.update(activation_stats(model.architecture, net, inputs, f"actor_{i}"))
+    inputs = obs if model.discrete else jnp.concatenate((obs, batch.act), axis=-1)
+    stats.update(
+        activation_stats(model.architecture, params.feature, inputs, "feature")
+    )
+    if params.value:
+        stats.update(activation_stats(model.architecture, params.value, obs, "value"))
+    if params.anchor:
+        stats.update(activation_stats(model.architecture, params.anchor, obs, "anchor"))
+    return stats
+
+
+def residual_gram(model, params, batch, gamma):
+    """Row Gram matrix of full successor Bellman derivatives on the same small batch."""
+
+    def residual(critic):
+        return probe_values(model, rmrl.Params(params.actor, *critic), batch, gamma)[
+            "residual"
+        ]
+
+    value, pullback = jax.vjp(residual, params[1:])
+    _, pushforward = jax.linearize(residual, params[1:])
+    return jax.lax.map(
+        lambda row: pushforward(pullback(row)[0]),
+        jnp.eye(value.size, dtype=value.dtype),
+    )
+
+
+def spectrum(gram):
+    eigenvalues = np.linalg.eigvalsh((gram + gram.T) * 0.5)
+    largest = float(eigenvalues[-1])
+    resolved = eigenvalues[1e-6 * largest < eigenvalues]
+    return {
+        "probe/residual_gram_max": largest,
+        "probe/residual_gram_rank": len(resolved),
+        "probe/residual_gram_condition": largest / float(resolved[0])
+        if len(resolved)
+        else 0.0,
+    }
+
+
+def update_probe(model, opt, args, state, batch):
+    """Measure the proposed step on a fixed replay probe without updating Adam."""
+    _, key = jax.random.split(state.key)
+
+    def loss(params):
+        return rmrl.loss(
+            model,
+            params,
+            batch,
+            key,
+            args.gamma,
+            args.mode,
+            detach_value=args.detach_value,
+        )
+
+    (_, metrics), grads = jax.value_and_grad(loss, has_aux=True)(state.params)
+    delta, _ = opt.update(grads, state.optimizer, state.params)
+    result = {f"probe/{k}": v for k, v in metrics.items()}
+    for name, p, g, d in (
+        ("actor", state.params.actor, grads.actor, delta.actor),
+        ("critic", state.params[1:], grads[1:], delta[1:]),
+    ):
+        gnorm, dnorm = optax.tree.norm(g), optax.tree.norm(d)
+        result.update(
+            {
+                f"probe/{name}_grad_norm": gnorm,
+                f"probe/{name}_step_norm": dnorm,
+                f"probe/{name}_relative_step": dnorm
+                / jnp.maximum(optax.tree.norm(p), 1e-12),
+            }
+        )
+    return result
 
 
 def differential(model, opt, args, state, memory):
@@ -213,6 +325,11 @@ def main():
         help="hold one parameter block fixed in a fork",
     )
     cli.add_argument("--eval-seed", type=int, default=100000)
+    cli.add_argument(
+        "--condition",
+        action="store_true",
+        help="probe the Bellman residual Jacobian at endpoints",
+    )
     args = cli.parse_args()
     if not (
         args.load_replay
@@ -233,9 +350,9 @@ def main():
             env.observation_space.shape[0],
             actions.dim,
             actions.discrete,
-            tuple(args.hidden),
-            args.policy_bins,
+            bins=args.policy_bins,
             critic=args.critic,
+            **network_configuration(args),
         )
         opt = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         if args.freeze:
@@ -291,10 +408,15 @@ def main():
             state = restore(state, args.from_trace, device)
             if args.reset_optimizer:
                 state = state._replace(optimizer=opt.init(state.params))
+        config = {
+            **vars(args),
+            "actor_parameters": parameter_count(state.params.actor),
+            "critic_parameters": parameter_count(state.params[1:]),
+        }
         log = logger(
             stack,
             args.output,
-            json.loads(json.dumps(vars(args), default=str)),
+            json.loads(json.dumps(config, default=str)),
             args.wandb,
         )
         rng = np.random.default_rng(20261208)
@@ -312,6 +434,9 @@ def main():
         if args.trace:
             np.savez_compressed(args.output / "probe.npz", ids=ids, **probe._asdict())
         inspect = jax.jit(lambda p, batch: probe_values(model, p, batch, args.gamma))
+        activations = jax.jit(partial(activation_probe, model))
+        step_probe = jax.jit(partial(update_probe, model, opt, args))
+        gram = jax.jit(partial(residual_gram, model, gamma=args.gamma))
         gradients = (
             jax.jit(lambda s, mem: differential(model, opt, args, s, mem))
             if args.trace
@@ -321,13 +446,16 @@ def main():
         actor = jax.jit(lambda p, s, k: rmrl.greedy(model, p.actor, s))
         critic = jax.jit(
             lambda p, s, k: (
-                rmrl.all_distances(p, s, critic=model.critic).argmin(-1)
+                rmrl.all_distances(model, p, s).argmin(-1)
                 if model.discrete
-                else jnp.tanh(rmrl.mlp(p.anchor, s))
+                else jnp.tanh(model.apply(p.anchor, s))
             )
         )
         with TrainingProgress(args) as progress:
             last_log = start = monotonic()
+            learner_s = 0.0
+            warmed_s = 0.0
+            warmed_updates = 0
             update = 0
             metrics = {}
             while True:
@@ -365,6 +493,19 @@ def main():
                             for k, v in summarize_probe(values, diffs, probe).items()
                         }
                     )
+                    observations = activations(state.params, device_probe)
+                    step = step_probe(state, device_probe)
+                    row.update(
+                        {
+                            k: float(v)
+                            for k, v in jax.device_get({**observations, **step}).items()
+                        }
+                    )
+                    if args.condition and update in (0, args.offline_updates):
+                        small = jax.tree.map(lambda x: x[:32], device_probe)
+                        matrix = np.asarray(gram(state.params, small))
+                        row.update(spectrum(matrix))
+                        np.save(args.output / f"residual-gram-{update:06}.npy", matrix)
                     if args.trace:
                         np.savez_compressed(
                             args.output / f"trace-{update:06}.npz",
@@ -372,15 +513,26 @@ def main():
                             **diffs,
                             **jax.device_get(checkpoint_leaves(state)),
                         )
+                    elif update == args.offline_updates:
+                        np.savez_compressed(
+                            args.output / "final-state.npz",
+                            **jax.device_get(checkpoint_leaves(state)),
+                        )
                     log(row)
                     progress(row)
                 if update == args.offline_updates:
                     break
                 count = min(args.update_chunk, args.offline_updates - update)
+                started = monotonic()
                 state, metrics = (
                     run_chunk if count == args.update_chunk else run_tail
                 )(state, memory)
                 jax.block_until_ready(metrics)
+                elapsed = monotonic() - started
+                learner_s += elapsed
+                if update and count == args.update_chunk:
+                    warmed_s += elapsed
+                    warmed_updates += count
                 update += count
                 progress.advance(update)
                 now = monotonic()
@@ -389,6 +541,10 @@ def main():
                         "updates": update,
                         "env_steps": 0,
                         "updates_per_s": update / (now - start),
+                        "train/learner_seconds": learner_s,
+                        "train/warm_updates_per_s": warmed_updates / warmed_s
+                        if warmed_updates
+                        else 0.0,
                         **{f"train/{k}": float(v) for k, v in metrics.items()},
                     }
                     log(row)

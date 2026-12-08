@@ -17,14 +17,14 @@ def test_direct_critic_reference(mode, detach):
                          jnp.array([True, False]), -s)
     key = jax.random.key(1)
     def ref(p):
-        q = rmrl.mlp(p.feature, s)
-        vn = rmrl.mlp(p.feature, -s).max(-1)
+        q = m.apply(p.feature, s)
+        vn = m.apply(p.feature, -s).max(-1)
         if detach:
             vn = jax.lax.stop_gradient(vn)
         d = q.max(-1, keepdims=True) - q
         e = batch.reward + .99 * jnp.where(batch.bootstrap, vn, 0.) - q[jnp.arange(2), batch.act]
         if mode in ('exact', 'single-exact'):
-            probs = jax.nn.softmax(rmrl.mlp(p.actor[0], s))
+            probs = jax.nn.softmax(m.apply(p.actor[0], s))
             gap = (probs * d).sum(-1)**2 if mode == 'exact' else (probs * d**2).sum(-1)
         elif mode == 'single':
             a, lp = rmrl.draw(m, p.actor, s, key)
@@ -48,7 +48,7 @@ def test_direct_critic_can_escape_equal_q():
     s = jnp.zeros((1, 2))
     batch = replay.Batch(s, jnp.array([0]), jnp.ones(1), jnp.array([False]), s)
     grad = jax.grad(lambda p: rmrl.loss(m, p, batch, jax.random.key(1), .99, 'single-exact')[0])(p)
-    np.testing.assert_allclose(grad.feature[-1][1], [-2., 0.])
+    np.testing.assert_allclose(grad.feature.affine[-1][1], [-2., 0.])
 
 
 def test_direct_continuous_rejected():

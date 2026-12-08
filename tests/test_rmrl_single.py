@@ -17,13 +17,13 @@ def test_single_expected_joint_gradient(monkeypatch, gamma, bootstrap):
                      jnp.array([bootstrap]), -s)
     k = jax.random.key(1)
     # Freeze the outer sampling probabilities, differentiate each surrogate.
-    probs = jax.nn.softmax(rmrl.mlp(p.actor[0], s))[0]
+    probs = jax.nn.softmax(model.apply(p.actor[0], s))[0]
     expected = jax.value_and_grad(lambda x: rmrl.loss(
         model, x, b, k, gamma, "single-exact")[0])(p)
     vals, grads = [], []
     for a in range(model.action_dim):
         def fixed_draw(model, actor, obs, key, a=a):
-            lp = jax.nn.log_softmax(rmrl.mlp(actor[0], obs))
+            lp = jax.nn.log_softmax(model.apply(actor[0], obs))
             return jnp.full(obs.shape[:-1], a, jnp.int32), lp[..., a]
         monkeypatch.setattr(rmrl, "draw", fixed_draw)
         v, g = jax.value_and_grad(lambda x: rmrl.loss(
@@ -45,8 +45,8 @@ def test_continuous_single_reference(dim):
     b = replay.Batch(s, jnp.zeros((7, dim)), jnp.ones(7),
                      jnp.arange(7) % 2 == 0, -s)
     def reference(p):
-        v = rmrl.mlp(p.value, s)[..., 0]
-        vn = rmrl.mlp(p.value, -s)[..., 0]
+        v = model.apply(p.value, s)[..., 0]
+        vn = model.apply(p.value, -s)[..., 0]
         a, lp = rmrl.draw(model, p.actor, s, k)
         d = rmrl.distance(model, p, s, a)
         e = b.reward + .99 * jnp.where(b.bootstrap, vn, 0.) - v

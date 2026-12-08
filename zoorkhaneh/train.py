@@ -10,7 +10,7 @@ import jax
 import numpy as np
 import optax
 
-from . import collector, learner, replay, replay_io, rmrl
+from . import collector, learner, networks, replay, replay_io, rmrl
 from .dispatch import ScanPipeline
 from .progress import TrainingProgress
 
@@ -44,7 +44,7 @@ def train(args, log=print, *, progress_update=None):
             for i, env in enumerate(envs):
                 env.action_space.seed(args.seed + i)
         model = rmrl.Model(space.shape[0], actions.dim, actions.discrete,
-                           tuple(args.hidden), args.policy_bins, critic=args.critic)
+                           bins=args.policy_bins, critic=args.critic, **network_configuration(args))
         optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         with jax.default_device(device):
             state = learner.init(model, optimizer, jax.random.key(args.seed))
@@ -233,6 +233,21 @@ def train(args, log=print, *, progress_update=None):
             env.close()
 
 
+def add_network_arguments(parser):
+    parser.add_argument("--architecture", choices=networks.ARCHITECTURES, default="silu",
+                        help="hidden network shared by the actor and critic heads")
+    parser.add_argument("--hidden", type=int, nargs="+", default=[64, 64])
+    parser.add_argument("--initializer", choices=networks.INITIALIZERS, default="native",
+                        help="legacy uses the tanh baseline's affine initializer for any architecture")
+    parser.add_argument("--feature-dim", type=int, default=64,
+                        help="continuous regret embedding width, independent of hidden widths")
+
+
+def network_configuration(args):
+    return {"hidden": tuple(args.hidden), "architecture": args.architecture,
+            "initializer": args.initializer, "feature_dim": args.feature_dim}
+
+
 def parser():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--env", default="CartPole-v1")
@@ -247,7 +262,7 @@ def parser():
     p.add_argument("--save-replay", help="save the final replay as an NPZ archive")
     p.add_argument("--batch-size", type=int, default=128)
     p.add_argument("--warmup", type=int, default=1024)
-    p.add_argument("--hidden", type=int, nargs="+", default=[64, 64])
+    add_network_arguments(p)
     p.add_argument("--gamma", type=float, default=.99)
     p.add_argument("--lr", type=float, default=.003)
     p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
@@ -276,7 +291,7 @@ def main():
     p = parser()
     args = p.parse_args()
     if (min(args.envs, args.steps, args.capacity, args.batch_size, *args.hidden,
-            args.collect_chunk, args.update_chunk) < 1
+            args.collect_chunk, args.update_chunk, args.feature_dim) < 1
             or args.capacity % args.envs or args.capacity // args.envs < 3
             or args.capacity >= 2**31 or args.warmup < 0 or args.policy_bins < 2
             or args.eval_every < 0 or args.eval_episodes < 0

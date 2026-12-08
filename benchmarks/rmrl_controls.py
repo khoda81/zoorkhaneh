@@ -16,6 +16,7 @@ from tqdm.auto import tqdm
 from benchmarks.rmrl_dynamics import evaluation, logger
 from zoorkhaneh import collector, replay, replay_io, rmrl
 from zoorkhaneh.record import normalize
+from zoorkhaneh.train import add_network_arguments, network_configuration
 
 
 def controller(env):
@@ -118,14 +119,14 @@ def collect(args):
 
 def imitation_loss(model, actor, obs, act):
     if model.discrete:
-        logits = rmrl.mlp(actor[0], obs)
+        logits = model.apply(actor[0], obs)
         return optax.softmax_cross_entropy_with_integer_labels(logits, act).mean()
     loss = 0.0
     labels = jnp.minimum(
         ((act + 1) * (model.bins / 2)).astype(jnp.int32), model.bins - 1
     )
     for i, net in enumerate(actor):
-        logits = rmrl.mlp(net, jnp.concatenate((obs, act[:, :i]), axis=-1))
+        logits = model.apply(net, jnp.concatenate((obs, act[:, :i]), axis=-1))
         loss += optax.softmax_cross_entropy_with_integer_labels(
             logits, labels[:, i]
         ).mean()
@@ -167,7 +168,10 @@ def train(args):
         ]
         actions = collector.ActionSpace.from_env(envs[0])
         model = rmrl.Model(
-            envs[0].observation_space.shape[0], actions.dim, actions.discrete
+            envs[0].observation_space.shape[0],
+            actions.dim,
+            actions.discrete,
+            **network_configuration(args),
         )
         cpu = jax.devices("cpu")[0]
         device = jax.devices(args.device)[0]
@@ -199,8 +203,10 @@ def train(args):
         def loss(params, target, b):
             if args.method == "bc":
                 return imitation_loss(model, params, b.obs, b.act)
-            next_v = rmrl.mlp(target, b.next_obs).max(-1)
-            q = jnp.take_along_axis(rmrl.mlp(params, b.obs), b.act[:, None], -1)[:, 0]
+            next_v = model.apply(target, b.next_obs).max(-1)
+            q = jnp.take_along_axis(model.apply(params, b.obs), b.act[:, None], -1)[
+                :, 0
+            ]
             td_target = b.reward + args.gamma * jnp.where(b.bootstrap, next_v, 0.0)
             return optax.huber_loss(q, td_target).mean()
 
@@ -225,7 +231,7 @@ def train(args):
             lambda p, s, k: (
                 rmrl.greedy(model, p, s)
                 if args.method == "bc"
-                else rmrl.mlp(p, s).argmax(-1)
+                else model.apply(p, s).argmax(-1)
             )
         )
         log = logger(
@@ -280,6 +286,7 @@ def main():
     grid.add_argument("--output", type=Path, required=True)
     for name in ("bc", "dqn"):
         fit = subs.add_parser(name)
+        add_network_arguments(fit)
         fit.add_argument("--replay", type=Path, action="append", required=True)
         fit.add_argument("--updates", type=int, default=4096 if name == "bc" else 32768)
         fit.add_argument("--chunk", type=int, default=64)

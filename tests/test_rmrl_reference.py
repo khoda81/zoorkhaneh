@@ -15,14 +15,14 @@ def reference_score_product(d1, d2, lp1, lp2):
 def reference_loss(model, params, batch, key, gamma, mode="double"):
     """Joint full gradient of the Bellman residual + current-state gap."""
     s, a, r, bootstrap, sn = batch
-    v = rmrl.mlp(params.value, s)[..., 0]
-    vn = rmrl.mlp(params.value, sn)[..., 0]
+    v = model.apply(params.value, s)[..., 0]
+    vn = model.apply(params.value, sn)[..., 0]
     e = r + gamma * jnp.where(bootstrap, vn, 0.) - v + rmrl.distance(model, params, s, a)
     if mode == "exact":
         if not model.discrete:
             raise ValueError("exact gap only supports discrete actions")
-        p = jax.nn.softmax(rmrl.mlp(params.actor[0], s))
-        gap = jnp.square((p * rmrl.all_distances(params, s)).sum(-1))
+        p = jax.nn.softmax(model.apply(params.actor[0], s))
+        gap = jnp.square((p * rmrl.all_distances(model, params, s)).sum(-1))
     elif mode == "double":
         k1, k2 = jax.random.split(key)
         b1, lp1 = rmrl.draw(model, params.actor, s, k1)

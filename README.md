@@ -18,6 +18,15 @@ For bounded continuous Box actions, e.g. Pendulum-v1, the actor is an
 autoregressive piecewise-uniform density in normalized [-1,1] coordinates.
 Default double sampling; --mode exact is discrete-only.
 
+The default hidden network is a two-layer SiLU MLP. Use `--architecture tanh`
+for the original initialization and activations, or `--architecture resnet`
+and `--architecture pre-ln-resnet` for constant-width residual networks. For
+example, `--architecture pre-ln-resnet --hidden 256 256 256 256` uses one stem
+and three residual branches. `--initializer legacy` pairs SiLU with the original
+affine initialization. Continuous regret embeddings default to 64 features.
+For an older continuous run that changed the final hidden width, pass that
+width as `--feature-dim` to reproduce its embedding size.
+
 ## Architecture
 
 A collector thread owns independent CPU environments, batches CPU actor

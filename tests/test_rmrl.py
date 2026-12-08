@@ -45,7 +45,7 @@ def test_continuous_anchor_and_updates():
     opt = optax.adam(.003)
     state = learner.init(model, opt, jax.random.key(42))
     s = jnp.ones((2, 3))
-    mu = jnp.tanh(rmrl.mlp(state.params.anchor, s))
+    mu = jnp.tanh(model.apply(state.params.anchor, s))
     np.testing.assert_allclose(rmrl.distance(model, state.params, s, mu), 0.)
     memory = replay.init(s, 12, (2,))
     memory = replay.append(memory, replay.Step(jnp.zeros((2, 2)), jnp.ones(2),

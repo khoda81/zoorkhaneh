@@ -1,0 +1,45 @@
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from zoorkhaneh import networks, rmrl
+
+
+@pytest.mark.parametrize("architecture", networks.ARCHITECTURES)
+def test_batched_continuous_regret_matches_individual_calls(architecture):
+    model = rmrl.Model(3, 2, False, (8, 8), architecture=architecture, feature_dim=5)
+    params = rmrl.init(model, jax.random.key(42))
+    obs = jax.random.normal(jax.random.key(8), (4, 3))
+    act = jax.random.uniform(jax.random.key(9), (4, 2), minval=-1, maxval=1)
+    anchor = jnp.tanh(model.apply(params.anchor, obs))
+
+    def batched(p):
+        distances = rmrl.continuous_distances(model, p, obs, (act, anchor))
+        return distances[0].sum(), distances
+
+    (_, distances), grads = jax.jit(jax.value_and_grad(batched, has_aux=True))(params)
+    np.testing.assert_allclose(
+        distances[0], rmrl.distance(model, params, obs, act), atol=1e-6
+    )
+    np.testing.assert_allclose(distances[1], 0, atol=1e-7)
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(grads))
+    assert params.feature.affine[-1][1].shape == (5,)
+
+
+def test_tanh_network_reuses_original_initializer_and_forward():
+    key = jax.random.key(7)
+    sizes = (3, 8, 8, 2)
+    params = networks.init(key, sizes, "tanh", "native")
+    x = jnp.ones((2, 3))
+    expected = x
+    for i, subkey in enumerate(jax.random.split(key, len(sizes) - 1)):
+        n_in, n_out = sizes[i : i + 2]
+        w = jax.random.uniform(
+            subkey, (n_in, n_out), minval=-(n_in**-0.5), maxval=n_in**-0.5
+        )
+        np.testing.assert_array_equal(w, params.affine[i][0])
+        expected = expected @ w
+        if i < len(sizes) - 2:
+            expected = jnp.tanh(expected)
+    np.testing.assert_array_equal(expected, networks.forward(params, x, "tanh"))

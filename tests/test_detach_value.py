@@ -28,8 +28,8 @@ def test_detach_value(discrete, gamma, bootstrap):
                     jax.tree.leaves((gs.actor, gs.feature, gs.anchor))):
         np.testing.assert_allclose(x, y, rtol=1e-6, atol=1e-7)
 
-    v = rmrl.mlp(p.value, s)[..., 0]
-    vn, pullback = jax.vjp(lambda net: rmrl.mlp(net, -s)[..., 0], p.value)
+    v = model.apply(p.value, s)[..., 0]
+    vn, pullback = jax.vjp(lambda net: model.apply(net, -s)[..., 0], p.value)
     e = b.reward + gamma * jnp.where(b.bootstrap, vn, 0.) - v
     e += rmrl.distance(model, p, s, a)
     correction, = pullback(2 * gamma * b.bootstrap * e / e.size)
