@@ -203,6 +203,11 @@ def main():
         "--from-trace", type=Path, help="branch from a saved learner state"
     )
     cli.add_argument("--reset-optimizer", action="store_true")
+    cli.add_argument(
+        "--freeze",
+        choices=("actor", "critic"),
+        help="hold one parameter block fixed in a fork",
+    )
     cli.add_argument("--eval-seed", type=int, default=100000)
     args = cli.parse_args()
     if not (
@@ -229,6 +234,17 @@ def main():
             critic=args.critic,
         )
         opt = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
+        if args.freeze:
+            base = opt
+
+            def freeze_step(grads, state, params):
+                delta, state = base.update(grads, state, params)
+                zeros = jax.tree.map(jnp.zeros_like, delta)
+                if args.freeze == "actor":
+                    return delta._replace(actor=zeros.actor), state
+                return zeros._replace(actor=delta.actor), state
+
+            opt = optax.GradientTransformation(base.init, freeze_step)
         device = jax.devices(args.device)[0]
         cpu = jax.devices("cpu")[0]
         batches = [replay_io.load(p, args.env) for p in args.load_replay]
