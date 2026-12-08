@@ -45,7 +45,7 @@ def train(args, log=print, *, progress_update=None):
                                  () if actions.discrete else (actions.dim,),
                                  np.int32 if actions.discrete else np.float32)
         update = learner.compile_updates(model, optimizer, args.gamma, args.batch_size,
-                                         args.update_chunk, args.mode)
+                                         args.update_chunk, args.mode, detach_value=args.detach_value)
         mailbox = collector.Mailbox((0, collector.cpu_snapshot(state.params.actor, cpu)))
 
         def run_collector():
@@ -62,6 +62,7 @@ def train(args, log=print, *, progress_update=None):
         thread = Thread(target=run_collector, name="collector")
         start = last_log = last_publish = monotonic()
         accepted = updates = submitted = 0
+        terminated = truncated = 0
         scans = ScanPipeline()
         version = 0
         pending = evaluation = None
@@ -81,6 +82,8 @@ def train(args, log=print, *, progress_update=None):
                     break
                 memory = replay.append_many(memory, jax.device_put(chunk, device))
                 accepted += int(chunk.reward.size)
+                terminated += int(np.count_nonzero(chunk.terminated))
+                truncated += int(np.count_nonzero(chunk.truncated))
                 received = True
             if received and progress_update is not None:
                 progress_update(accepted)
@@ -124,15 +127,18 @@ def train(args, log=print, *, progress_update=None):
                 evaluation = workers.submit(evaluate_snapshot, actor, v, accepted)
                 next_eval = (accepted // args.eval_every + 1) * args.eval_every
             while not events.empty():
-                step, v, ret, length = events.get()
+                step, v, ret, length, term, trunc = events.get()
                 log({"rollout/env_steps": step, "rollout/actor_version": v,
-                     "rollout/episode_return": ret, "rollout/episode_length": length})
+                     "rollout/episode_return": ret, "rollout/episode_length": length,
+                     "rollout/terminated": term, "rollout/truncated": trunc})
             if now - last_log >= args.log_seconds:
                 values = {f"train/{k}": float(v) for k, v in metrics.items()}
                 if not all(np.isfinite(v) for v in values.values()):
                     raise FloatingPointError("nonfinite training metrics")
                 elapsed = now - start
                 log(dict(values, env_steps=accepted, updates=updates, wall_time_s=elapsed,
+                         **{"collection/terminated": terminated,
+                            "collection/truncated": truncated},
                          replay_size=int(memory.index.size),
                          transitions_per_s=accepted / elapsed, updates_per_s=updates / elapsed,
                          samples_per_transition=updates * args.batch_size / accepted,
@@ -145,9 +151,10 @@ def train(args, log=print, *, progress_update=None):
             pass
         jax.block_until_ready(memory)
         while not events.empty():
-            step, v, ret, length = events.get()
+            step, v, ret, length, term, trunc = events.get()
             log({"rollout/env_steps": step, "rollout/actor_version": v,
-                 "rollout/episode_return": ret, "rollout/episode_length": length})
+                 "rollout/episode_return": ret, "rollout/episode_length": length,
+                 "rollout/terminated": term, "rollout/truncated": trunc})
         if pending is not None:
             mailbox.publish(pending.result())
         if evaluation is not None:
@@ -157,6 +164,8 @@ def train(args, log=print, *, progress_update=None):
                       replay_size=int(memory.index.size),
                       transitions_per_s=accepted / max(elapsed, 1e-9),
                       updates_per_s=updates / max(elapsed, 1e-9))
+        result.update({"collection/terminated": terminated,
+                       "collection/truncated": truncated})
         result.update({f"train/{k}": float(v) for k, v in metrics.items()})
         log(result)
         if args.eval_episodes:
@@ -188,6 +197,8 @@ def parser():
     p.add_argument("--lr", type=float, default=.003)
     p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
     p.add_argument("--mode", choices=("double", "exact", "single", "single-exact"), default="double")
+    p.add_argument("--detach-value", action="store_true",
+                   help="stop the gradient through successor V only")
     p.add_argument("--policy-bins", type=int, default=16)
     p.add_argument("--epsilon", type=float, default=.1)
     p.add_argument("--seed", type=int, default=0)
@@ -220,7 +231,7 @@ def main():
         with wandb.init(project=args.wandb_project, name=args.wandb_name,
                         config=vars(args)) as run:
             for axis, metrics in [
-                ("env_steps", ["train/*", "transitions_per_s", "updates_per_s"]),
+                ("env_steps", ["train/*", "collection/*", "transitions_per_s", "updates_per_s"]),
                 ("rollout/env_steps", ["rollout/*"]),
                 ("eval/env_steps", ["eval/*"]),
             ]:

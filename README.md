@@ -86,6 +86,13 @@ the joint score gradient; both regrets and both value evaluations
 differentiate. No target networks, gradient clipping or actor weighting.
 Terminal and gamma=0 transitions still train the actor.
 
+Use `--detach-value` for a semi-gradient ablation: stop the successor
+value derivative only, preserving the forward loss and all other gradients.
+Full gradients remain the default. Collection and evaluation log raw
+termination and truncation counts separately (both flags may be true).
+`train/terminal_fraction` is the fraction of sampled replay transitions
+with bootstrap disabled, averaged over the reported learner scan.
+
 ## Tests and microbenchmarks
 
     uv run pytest -q

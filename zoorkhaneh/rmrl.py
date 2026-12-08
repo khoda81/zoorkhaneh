@@ -158,10 +158,12 @@ def score_square(d, lp):
     return jnp.square(d) * (1. + (lp - jax.lax.stop_gradient(lp)))
 
 
-def loss(model, params, batch, key, gamma, mode="double"):
-    """Joint full gradient of the Bellman residual + current-state gap."""
+def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False):
+    """Bellman residual + current-state gap; optional successor semi-gradient."""
     s, a, r, bootstrap, sn = batch
     v, vn = mlp(params.value, jnp.stack((s, sn)))[..., 0]
+    if detach_value:
+        vn = jax.lax.stop_gradient(vn)
     if model.discrete:
         d = all_distances(params, s)
         da = _select(d, a)

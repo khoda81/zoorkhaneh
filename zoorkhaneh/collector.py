@@ -106,7 +106,8 @@ def collect(envs, initial_obs, actions, model, mailbox, queue, stop,
                     returns[i] += r
                     lengths[i] += 1
                     if term or trunc:
-                        events.put((collected + i + 1, version, float(returns[i]), int(lengths[i])))
+                        events.put((collected + i + 1, version, float(returns[i]),
+                                    int(lengths[i]), bool(term), bool(trunc)))
                         returns[i], lengths[i] = 0., 0
                         sn = np.array(env.reset()[0], dtype=np.float32, copy=True)
                     reset_obs.append(sn)
@@ -133,6 +134,7 @@ def evaluate(env_id, model, actions, actor, cpu, episodes, seed):
             result = {}
             for mode in ("sample", "actor"):
                 scores = []
+                terminated = truncated = 0
                 for episode in range(episodes):
                     s, _ = env.reset(seed=seed + episode)
                     total = 0.
@@ -143,8 +145,12 @@ def evaluate(env_id, model, actions, actor, cpu, episodes, seed):
                         s, r, term, trunc, _ = env.step(actions.native(np.asarray(a)[0]))
                         total += r
                         if term or trunc:
+                            terminated += int(term)
+                            truncated += int(trunc)
                             break
                     scores.append(total)
+                result[f"eval/{mode}_terminated"] = terminated
+                result[f"eval/{mode}_truncated"] = truncated
                 result[f"eval/{mode}_returns"] = scores
                 result[f"eval/{mode}_mean_return"] = float(np.mean(scores))
             return result

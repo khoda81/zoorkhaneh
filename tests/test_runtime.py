@@ -13,6 +13,49 @@ def test_async_cpu_smoke():
     assert result["env_steps"] == 64
     assert result["updates"] > 0
     assert result["replay_size"] > 0
+    episodes = [r for r in records if "rollout/episode_return" in r]
+    assert result["collection/terminated"] == sum(r["rollout/terminated"] for r in episodes)
+    assert result["collection/truncated"] == sum(r["rollout/truncated"] for r in episodes)
+    assert 0 <= result["train/terminal_fraction"] <= 1
     assert accepted[-1] == result["env_steps"]
     assert all(a < b for a, b in zip(accepted, accepted[1:]))
     assert all(isinstance(n, int) for n in accepted)
+
+
+def test_collector_preserves_both_end_flags():
+    from queue import Queue, SimpleQueue
+    from threading import Event
+
+    import jax
+    import numpy as np
+
+    from zoorkhaneh import collector, rmrl
+
+    class Lane:
+        def __init__(self, term, trunc):
+            self.term, self.trunc = term, trunc
+            self.t = 0
+
+        def step(self, action):
+            self.t += 1
+            end = self.t == 2
+            return np.array([self.t]), 1., end and self.term, end and self.trunc, {}
+
+        def reset(self):
+            self.t = 0
+            return np.array([0]), {}
+
+    cpu = jax.devices("cpu")[0]
+    envs = [Lane(True, False), Lane(False, True), Lane(True, True)]
+    incoming, events = Queue(), SimpleQueue()
+    collected = collector.collect(
+        envs, np.zeros((3, 1), np.float32), collector.ActionSpace(2, True),
+        rmrl.Model(1, 2, True), collector.Mailbox((0, None)), incoming, Event(),
+        steps=18, warmup=18, epsilon=0., chunk=3, seed=0, cpu=cpu, events=events)
+    chunks = [incoming.get_nowait()[1] for _ in range(incoming.qsize())]
+    episodes = [events.get_nowait() for _ in range(events.qsize())]
+    assert collected == 18
+    assert len(episodes) == 9
+    assert sum(int(c.terminated.sum()) for c in chunks) == sum(e[4] for e in episodes) == 6
+    assert sum(int(c.truncated.sum()) for c in chunks) == sum(e[5] for e in episodes) == 6
+    assert sum(e[4] and e[5] for e in episodes) == 3

@@ -21,14 +21,16 @@ def init(model, optimizer, key):
     return State(params, optimizer.init(params), ku)
 
 
-def compile_updates(model, optimizer, gamma, batch_size, chunk_size, mode):
+def compile_updates(model, optimizer, gamma, batch_size, chunk_size, mode, *,
+                    detach_value=False):
     """Keep replay resident, fuse sampling/gradients/optimizer into a scan.
 
     No donation of learner state: an immutable actor snapshot may still be
     read asynchronously by the publisher. Replay donation is on insertion.
     """
     def objective(params, batch, key):
-        return rmrl.loss(model, params, batch, key, gamma, mode)
+        return rmrl.loss(model, params, batch, key, gamma, mode,
+                         detach_value=detach_value)
 
     def update(state, memory):
         key, batch = replay.sample(memory, state.key, batch_size)
@@ -37,7 +39,8 @@ def compile_updates(model, optimizer, gamma, batch_size, chunk_size, mode):
             state.params, batch, sub)
         updates, opt = optimizer.update(grads, state.optimizer, state.params)
         params = optax.apply_updates(state.params, updates)
-        metrics = dict(metrics, actor_grad_norm=optax.global_norm(grads.actor),
+        metrics = dict(metrics, terminal_fraction=jnp.mean(~batch.bootstrap),
+                       actor_grad_norm=optax.global_norm(grads.actor),
                        critic_grad_norm=optax.global_norm(grads[1:]))
         return State(params, opt, key), metrics
 
