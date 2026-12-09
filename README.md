@@ -32,6 +32,27 @@ affine initialization. Continuous regret embeddings default to 64 features.
 For an older continuous run that changed the final hidden width, pass that
 width as `--feature-dim` to reproduce its embedding size.
 
+## CarRacing CNN and live actor viewer
+
+An opt-in discrete CarRacing adapter downsamples 96x96 RGB to 32x32
+grayscale and flattens the result for the existing replay layout.
+The cnn architecture uses three stride-2 convolutions (16, 32, 64
+channels) followed by the configured SiLU dense layers. It currently
+supports discrete actions only.
+
+    uv run zoorkhaneh --env zoorkhaneh.envs:CarRacingCNN-v3 --architecture cnn --hidden 256 256 --capacity 65536 --batch-size 64 --steps 1000000 --critic direct --mode exact --eval-episodes 0 --actor-path actor.npz
+
+In a second terminal:
+
+    uv run python -m zoorkhaneh.view --actor-path actor.npz
+
+Use --sample for stochastic actions instead of greedy actions. The
+viewer runs in a separate CPU-only process and refreshes the latest
+complete actor snapshot without adding experiences to replay. Online
+training publishes to the file at the normal actor publication cadence
+and on normal completion. Snapshots are actor-only, not resumable
+learner checkpoints. Closing or stopping the viewer does not stop training.
+
 ## CUDA scheduling
 
 The training CLI enables XLA CUDA graph while-loop capture on Linux NVIDIA
