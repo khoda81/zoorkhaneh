@@ -141,7 +141,7 @@ def jobs(steps: int) -> Iterator[Job]:
                 command = [
                     sys.executable,
                     "-m",
-                    "zoorkhaneh.train",
+                    "zoorkhaneh.cli",
                     "--env",
                     env_id,
                     "--seed",
