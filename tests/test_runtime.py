@@ -1,3 +1,5 @@
+import itertools
+
 from zoorkhaneh.train import parser, train
 
 
@@ -18,7 +20,7 @@ def test_async_cpu_smoke():
     assert result["collection/truncated"] == sum(r["rollout/truncated"] for r in episodes)
     assert 0 <= result["train/terminal_fraction"] <= 1
     assert accepted[-1] == result["env_steps"]
-    assert all(a < b for a, b in zip(accepted, accepted[1:]))
+    assert all(a < b for a, b in itertools.pairwise(accepted))
     assert all(isinstance(n, int) for n in accepted)
 
 

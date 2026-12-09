@@ -7,7 +7,6 @@ It is an experimental update field, not the gradient of its displayed loss.
 import jax
 import jax.numpy as jnp
 
-
 POLICIES = ("softmax", "simplex", "simplex-transfer")
 
 

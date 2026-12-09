@@ -1,7 +1,7 @@
 """CPU environments and batched inference; no learner or replay mutation."""
 from dataclasses import dataclass
-from threading import Lock
 from queue import Full
+from threading import Lock
 
 import gymnasium as gym
 import jax

@@ -2,9 +2,9 @@
 from typing import NamedTuple
 
 import jax
-from jax import lax, random
 import jax.numpy as jnp
 import optax
+from jax import lax, random
 
 from . import replay, rmrl
 

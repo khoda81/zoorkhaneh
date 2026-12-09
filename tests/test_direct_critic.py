@@ -3,7 +3,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from zoorkhaneh import rmrl, replay
+
+from zoorkhaneh import replay, rmrl
 
 
 @pytest.mark.parametrize('mode', ['exact', 'single-exact', 'single', 'double'])

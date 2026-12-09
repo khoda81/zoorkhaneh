@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
-from zoorkhaneh import replay, rmrl, learner
+from zoorkhaneh import learner, replay, rmrl
 
 
 def main():

@@ -217,12 +217,21 @@ def train(args, log=print, *, progress_update=None):
         if evaluation is not None:
             log(evaluation.result())
         elapsed = monotonic() - start
-        result = dict(env_steps=accepted, updates=updates, wall_time_s=elapsed,
-                      replay_size=int(memory.index.size), replay_preloaded=preloaded,
-                      transitions_per_s=accepted / max(elapsed, 1e-9),
-                      updates_per_s=updates / max(elapsed, 1e-9))
-        result.update({"collection/terminated": terminated,
-                       "collection/truncated": truncated})
+        result = {
+            "env_steps": accepted,
+            "updates": updates,
+            "wall_time_s": elapsed,
+            "replay_size": int(memory.index.size),
+            "replay_preloaded": preloaded,
+            "transitions_per_s": accepted / max(elapsed, 1e-9),
+            "updates_per_s": updates / max(elapsed, 1e-9),
+        }
+        result.update(
+            {
+                "collection/terminated": terminated,
+                "collection/truncated": truncated,
+            }
+        )
         result.update({f"train/{k}": float(v) for k, v in metrics.items()})
         log(result)
         if args.eval_episodes:

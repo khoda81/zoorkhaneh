@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
-from zoorkhaneh import replay, rmrl, learner
+from zoorkhaneh import learner, replay, rmrl
 
 
 def test_score_product_expected_joint_gradient():
