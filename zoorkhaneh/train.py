@@ -12,10 +12,10 @@ import jax
 import numpy as np
 import optax
 
-from . import collector, learner, replay, replay_io, rmrl
+from . import actor_io, collector, learner, replay, replay_io, rmrl
 from .config import TrainConfig, parse_config
 from .dispatch import ScanPipeline
-from .progress import LogRecord, TrainingProgress
+from .progress import LogRecord, TrainingObserver
 
 
 def train(
@@ -23,6 +23,7 @@ def train(
     log: Callable[[LogRecord], None] = print,
     *,
     progress_update: Callable[[int], None] | None = None,
+    training_update: Callable[[int], None] | None = None,
 ) -> LogRecord:
     offline_updates = args.offline_updates
     offline = offline_updates is not None
@@ -97,6 +98,10 @@ def train(
                     np.int32 if actions.discrete else np.float32,
                 )
                 preloaded = 0
+        if args.mutable_replay:
+            if not hasattr(jax, "new_ref"):
+                raise RuntimeError("--mutable-replay requires a JAX version with new_ref")
+            memory = replay.as_refs(memory)
         update = learner.compile_updates(
             model,
             optimizer,
@@ -107,6 +112,12 @@ def train(
             detach_value=args.detach_value,
             regret_gap=args.regret_gap,
         )
+        def publish_actor(actor: rmrl.Actor, version: int) -> collector.ActorSnapshot:
+            snapshot = collector.ActorSnapshot(version, collector.cpu_snapshot(actor, cpu))
+            if args.actor_path is not None:
+                actor_io.save(args.actor_path, args.env, model, snapshot)
+            return snapshot
+
         update_tail = None
         if offline_updates is not None:
             tail = offline_updates % args.update_chunk
@@ -126,11 +137,7 @@ def train(
             )
             mailbox = None
         else:
-            mailbox = collector.Mailbox(
-                collector.ActorSnapshot(
-                    0, collector.cpu_snapshot(state.params.actor, cpu)
-                )
-            )
+            mailbox = collector.Mailbox(publish_actor(state.params.actor, 0))
 
         def evaluate_snapshot(actor: rmrl.Actor, v: int, steps: int) -> LogRecord:
             result = collector.evaluate(
@@ -202,7 +209,11 @@ def train(
                     break
                 behavior_version = chunk.actor_version
                 steps = chunk.steps
-                memory = replay.append_many(memory, jax.device_put(steps, device))
+                device_steps = jax.device_put(steps, device)
+                if args.mutable_replay:
+                    replay.append_many_ref(memory, device_steps)
+                else:
+                    memory = replay.append_many(memory, device_steps)
                 accepted += int(steps.reward.size)
                 terminated += int(np.count_nonzero(steps.terminated))
                 truncated += int(np.count_nonzero(steps.truncated))
@@ -246,6 +257,8 @@ def train(
                 # Prime the pipeline; do not synchronize the first scan.
                 continue
             updates, ready_state, metrics = completed
+            if training_update is not None:
+                training_update(updates)
             if offline and progress_update is not None:
                 progress_update(updates)
             now = monotonic()
@@ -257,9 +270,7 @@ def train(
                 actor = ready_state.params.actor  # immutable, completed scan
                 jax.tree.map(lambda x: x.copy_to_host_async(), actor)
                 pending = workers.submit(
-                    lambda actor, version: collector.ActorSnapshot(
-                        version, collector.cpu_snapshot(actor, cpu)
-                    ),
+                    publish_actor,
                     actor,
                     updates,
                 )
@@ -297,7 +308,9 @@ def train(
                         "collection/terminated": terminated,
                         "collection/truncated": truncated,
                     },
-                    replay_size=int(memory.index.size),
+                    replay_size=int(
+                        memory.index.size[...] if args.mutable_replay else memory.index.size
+                    ),
                     replay_preloaded=preloaded,
                     transitions_per_s=accepted / elapsed,
                     updates_per_s=updates / elapsed,
@@ -316,9 +329,14 @@ def train(
             collection.result()
         # Account for the last submitted scan before final metrics/evaluation.
         for updates, _, metrics in scans.drain():
+            if training_update is not None:
+                training_update(updates)
             if offline and progress_update is not None:
                 progress_update(updates)
-        jax.block_until_ready(memory)
+        if args.mutable_replay:
+            jax.block_until_ready(memory.index.size[...])
+        else:
+            jax.block_until_ready(memory)
         log_rollouts()
         if pending is not None:
             pending.result()
@@ -329,7 +347,9 @@ def train(
             "env_steps": accepted,
             "updates": updates,
             "wall_time_s": elapsed,
-            "replay_size": int(memory.index.size),
+            "replay_size": int(
+                memory.index.size[...] if args.mutable_replay else memory.index.size
+            ),
             "replay_preloaded": preloaded,
             "transitions_per_s": accepted / max(elapsed, 1e-9),
             "updates_per_s": updates / max(elapsed, 1e-9),
@@ -358,8 +378,11 @@ def train(
                     **{"eval/env_steps": accepted, "eval/actor_version": updates},
                 )
             )
+        if args.actor_path is not None:
+            publish_actor(state.params.actor, updates)
         if args.save_replay:
-            replay_io.save(args.save_replay, replay_io.export(memory), args.env)
+            snapshot = replay.snapshot_refs(memory) if args.mutable_replay else memory
+            replay_io.save(args.save_replay, replay_io.export(snapshot), args.env)
         return result
     finally:
         stop.set()
@@ -388,16 +411,21 @@ def main() -> None:
                 run.define_metric(axis)
                 for metric in metrics:
                     run.define_metric(metric, step_metric=axis)
-            with TrainingProgress(args) as progress:
-
-                def log(values: LogRecord) -> None:
-                    run.log(values)
-                    progress(values)
-
-                train(args, log, progress_update=progress.advance)
+            with TrainingObserver(args, run.log) as observer:
+                train(
+                    args,
+                    observer,
+                    progress_update=observer.advance,
+                    training_update=observer.advance_updates,
+                )
     else:
-        with TrainingProgress(args) as progress:
-            train(args, progress, progress_update=progress.advance)
+        with TrainingObserver(args) as observer:
+            train(
+                args,
+                observer,
+                progress_update=observer.advance,
+                training_update=observer.advance_updates,
+            )
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import pytest
 from zoorkhaneh import networks, rmrl
 
 
-@pytest.mark.parametrize("architecture", networks.ARCHITECTURES)
+@pytest.mark.parametrize("architecture", [a for a in networks.ARCHITECTURES if a != "cnn"])
 def test_batched_continuous_regret_matches_individual_calls(architecture):
     model = rmrl.Model(3, 2, False, (8, 8), architecture=architecture, feature_dim=5)
     params = rmrl.init(model, jax.random.key(42))
@@ -49,3 +49,20 @@ def test_tanh_network_reuses_original_initializer_and_forward():
     for layer in trace.layers:
         np.testing.assert_array_equal(layer.activation, jnp.tanh(layer.preactivation))
         np.testing.assert_array_equal(layer.output, layer.activation)
+
+
+def test_cnn_discrete_loss_and_batched_forward():
+    model = rmrl.Model(32 * 32, 5, True, (32, 32), architecture="cnn", critic="direct")
+    params = rmrl.init(model, jax.random.key(42))
+    s = jax.random.uniform(jax.random.key(0), (4, 1024))
+    sn = s * 0.9
+    b = (s, jnp.arange(4), jnp.ones(4), jnp.ones(4, bool), sn)
+    q, qn = model.apply(params.feature, jnp.stack((s, sn)))
+    np.testing.assert_allclose(q, model.apply(params.feature, s), atol=1e-6)
+    assert q.shape == qn.shape == (4, 5)
+    assert rmrl.greedy(model, params.actor, s).shape == (4,)
+    objective = lambda p: rmrl.loss(model, p, b, jax.random.key(3), 0.99, "exact")[0]
+    value, grads = jax.jit(jax.value_and_grad(objective))(params)
+    assert np.isfinite(value)
+    assert all(np.isfinite(x).all() for x in jax.tree.leaves(grads))
+    assert params.actor[0].affine[0][0].shape == (3, 3, 1, 16)

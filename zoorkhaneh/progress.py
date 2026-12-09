@@ -1,6 +1,9 @@
-"""Terminal presentation only; metric payloads remain unchanged for W&B."""
+"""Terminal presentation and asynchronous delivery of host metric records."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from queue import Empty, SimpleQueue
+from threading import Lock
 from typing import Self, TextIO, cast
 
 from tqdm.auto import tqdm
@@ -13,60 +16,73 @@ type LogRecord = dict[str, Metric]
 
 class TrainingProgress:
     def __init__(self, args: TrainConfig, *, file: TextIO | None = None) -> None:
-        # The collector finishes full vector steps, rounding the target up.
-        offline_updates = args.offline_updates
-        self.offline = offline_updates is not None
-        total = (
-            ((args.steps + args.envs - 1) // args.envs) * args.envs
-            if offline_updates is None
-            else offline_updates
-        )
+        self.offline = args.offline_updates is not None
         self.env = args.env
-        self.bar = tqdm(
-            total=total,
-            desc=args.env,
-            unit="update" if self.offline else "step",
+        self.collector = (
+            None
+            if self.offline
+            else tqdm(
+                total=((args.steps + args.envs - 1) // args.envs) * args.envs,
+                desc=args.env + " collection",
+                unit="step",
+                position=0,
+                dynamic_ncols=True,
+                file=file,
+            )
+        )
+        self.trainer = tqdm(
+            total=args.offline_updates,
+            desc=args.env + " training",
+            unit=" update",
+            position=0 if self.offline else 1,
             dynamic_ncols=True,
             file=file,
         )
-        self.stats = {}
+        self.bar = self.trainer if self.offline else self.collector
+        assert self.bar is not None
+        self.stats: dict[str, str] = {}
         self.eval_version = -1
 
     def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.bar.close()
+        self.trainer.close()
+        if self.collector is not None:
+            self.collector.close()
+
+    @staticmethod
+    def _advance(bar: tqdm, count: int) -> None:
+        target = int(count) if bar.total is None else min(bar.total, int(count))
+        if bar.n < target:
+            bar.update(target - bar.n)
 
     def advance(self, count: int) -> None:
-        """Advance on accepted experience or completed offline updates."""
-        total = self.bar.total
-        assert total is not None
-        target = min(total, int(count))
-        if self.bar.n < target:
-            self.bar.update(target - self.bar.n)
+        """Advance the primary axis: accepted experience or offline updates."""
+        self._advance(self.bar, count)
+
+    def advance_updates(self, count: int) -> None:
+        """Advance the trainer on completed (not submitted) updates."""
+        self._advance(self.trainer, count)
 
     def __call__(self, values: Mapping[str, Metric]) -> None:
-        # Episode records are for W&B, not terminal output.
         if "env_steps" not in values and "eval/env_steps" not in values:
             return
-        if "updates" in values:
-            self.stats["updates"] = f"{values['updates']:,}"
-        if "updates_per_s" in values:
-            self.stats["upd/s"] = f"{values['updates_per_s']:,.0f}"
-        if "transitions_per_s" in values:
-            self.stats["env/s"] = f"{values['transitions_per_s']:,.0f}"
         version = cast(int, values.get("eval/actor_version", -1))
         if "eval/sample_mean_return" in values and self.eval_version <= version:
             self.eval_version = version
             self.stats["return"] = f"{values['eval/sample_mean_return']:.1f}"
             self.stats["greedy"] = f"{values['eval/actor_mean_return']:.1f}"
-        self.bar.set_postfix(self.stats, refresh=False)
+        if "train/loss" in values:
+            self.stats["loss"] = f"{values['train/loss']:.4g}"
+        self.trainer.set_postfix(self.stats, refresh=False)
+        if "updates" in values:
+            self.advance_updates(cast(int, values["updates"]))
         axis = "updates" if self.offline else "env_steps"
         eval_axis = "eval/actor_version" if self.offline else "eval/env_steps"
         total = self.bar.total
         assert total is not None
-        target = min(total, int(cast(int, values.get(axis, self.bar.n))))
+        target = min(total, cast(int, values.get(axis, self.bar.n)))
         if max(self.bar.n, target) == total:
             final = eval_axis in values and total <= cast(int, values[eval_axis])
             if final:
@@ -77,3 +93,72 @@ class TrainingProgress:
                     refresh=False,
                 )
         self.advance(target)
+
+
+class TrainingObserver:
+    """Single consumer of ordered host metrics and coalesced progress counters.
+
+    Only the observer thread touches tqdm or the external logging sink.
+    GPU arrays and synchronization remain the responsibility of the trainer.
+    """
+
+    def __init__(
+        self,
+        args: TrainConfig,
+        sink: Callable[[LogRecord], None] | None = None,
+        *,
+        file: TextIO | None = None,
+    ) -> None:
+        self.args = args
+        self.sink = sink
+        self.file = file
+        self.events: SimpleQueue[LogRecord | None] = SimpleQueue()
+        self.lock = Lock()
+        self.primary = self.updates = 0
+
+    def __enter__(self) -> Self:
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="observer")
+        self.future = self.worker.submit(self._consume)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.events.put(None)
+        try:
+            self.future.result()
+        finally:
+            self.worker.shutdown(wait=True)
+
+    def advance(self, count: int) -> None:
+        with self.lock:
+            self.primary = max(self.primary, count)
+
+    def advance_updates(self, count: int) -> None:
+        with self.lock:
+            self.updates = max(self.updates, count)
+
+    def __call__(self, values: LogRecord) -> None:
+        if self.future.done():
+            self.future.result()
+        self.events.put(values.copy())
+
+    def _consume(self) -> None:
+        with TrainingProgress(self.args, file=self.file) as progress:
+            while True:
+                with self.lock:
+                    primary, updates = self.primary, self.updates
+                progress.advance(primary)
+                progress.advance_updates(updates)
+                try:
+                    values = self.events.get(timeout=0.1)
+                except Empty:
+                    continue
+                if values is None:
+                    # Re-read counters after receiving the shutdown sentinel.
+                    with self.lock:
+                        primary, updates = self.primary, self.updates
+                    progress.advance(primary)
+                    progress.advance_updates(updates)
+                    return
+                if self.sink is not None:
+                    self.sink(values)
+                progress(values)

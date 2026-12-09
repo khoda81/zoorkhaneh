@@ -1,7 +1,8 @@
 from io import StringIO
+from threading import get_ident
 
 from zoorkhaneh.config import TrainConfig
-from zoorkhaneh.progress import TrainingProgress
+from zoorkhaneh.progress import TrainingObserver, TrainingProgress
 
 
 def test_progress_and_eval_do_not_change_metrics():
@@ -9,6 +10,8 @@ def test_progress_and_eval_do_not_change_metrics():
     args = TrainConfig(env="CartPole-v1", steps=9, envs=4)
     with TrainingProgress(args, file=output) as progress:
         assert progress.bar.total == 12
+        assert progress.trainer.total is None
+        assert progress.trainer.unit == " update"
         progress({"rollout/env_steps": 4, "rollout/episode_return": 2})
         assert progress.bar.n == 0
         values = {
@@ -21,6 +24,9 @@ def test_progress_and_eval_do_not_change_metrics():
         progress(values)
         assert values == saved
         assert progress.bar.n == 8
+        assert progress.trainer.n == 64
+        assert "upd/s" not in progress.stats
+        assert "env/s" not in progress.stats
         progress(
             {
                 "eval/env_steps": 4,
@@ -42,6 +48,7 @@ def test_progress_and_eval_do_not_change_metrics():
         progress({"env_steps": 12, "updates": 128})
         progress({"env_steps": 12, "updates": 128})
         assert progress.bar.n == 12
+        assert progress.trainer.n == 128
         progress(
             {
                 "eval/env_steps": 12,
@@ -94,7 +101,9 @@ def test_offline_progress_uses_updates():
     output = StringIO()
     with TrainingProgress(args, file=output) as progress:
         assert progress.bar.total == 5
-        assert progress.bar.unit == "update"
+        assert progress.collector is None
+        assert progress.trainer is progress.bar
+        assert progress.bar.unit == " update"
         progress.advance(2)
         progress({"env_steps": 0, "updates": 2})
         progress(
@@ -119,3 +128,37 @@ def test_offline_progress_uses_updates():
         )
         assert progress.bar.n == 5
         assert progress.bar.desc.endswith("evaluated")
+
+
+def test_trainer_counter_independent_of_collection():
+    args = TrainConfig(steps=100, envs=4)
+    with TrainingProgress(args, file=StringIO()) as progress:
+        progress.advance(12)
+        progress.advance_updates(128)
+        progress({"env_steps": 8, "updates": 64, "train/loss": 0.125})
+        assert progress.bar.n == 12
+        assert progress.trainer.n == 128
+        assert progress.stats["loss"] == "0.125"
+
+
+def test_observer_drains_ordered_metrics_on_another_thread():
+    args = TrainConfig(steps=100, envs=4)
+    output = StringIO()
+    seen = []
+    caller = get_ident()
+
+    def sink(record):
+        seen.append((get_ident(), record))
+
+    records = [
+        {"rollout/env_steps": 4, "rollout/episode_return": 2},
+        {"env_steps": 100, "updates": 128},
+    ]
+    with TrainingObserver(args, sink, file=output) as observer:
+        observer.advance(100)
+        observer.advance_updates(128)
+        for record in records:
+            observer(record)
+    assert [record for _, record in seen] == records
+    assert all(thread != caller for thread, _ in seen)
+    assert "128 update" in output.getvalue()

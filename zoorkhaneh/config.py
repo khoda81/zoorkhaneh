@@ -66,6 +66,8 @@ class TrainConfig(NetworkConfig):
     # Exact update budget on frozen replay.
     offline_updates: int | None = None
     capacity: int = 1_000_000
+    # Experimental in-place JAX Ref replay; compare against donated arrays.
+    mutable_replay: bool = False
     # Preload a transition archive. Repeat to combine files.
     load_replay: tyro.conf.UseAppendAction[tuple[str, ...]] = ()
     # Save the final replay as an NPZ archive.
@@ -87,8 +89,10 @@ class TrainConfig(NetworkConfig):
     epsilon: float = 0.1
     seed: int = 0
     collect_chunk: int = 32
-    update_chunk: int = 16
+    update_chunk: int = 128
     publish_seconds: float = 1.0
+    # Optional atomically replaced actor-only snapshot for an independent viewer.
+    actor_path: str | None = None
     log_seconds: float = 2.0
     # Evaluation interval in environment steps (online) or updates (offline).
     eval_every: int = 5000
@@ -124,6 +128,8 @@ class TrainConfig(NetworkConfig):
             )
         ):
             raise ValueError("invalid configuration")
+        if self.offline_updates is not None and self.actor_path is not None:
+            raise ValueError("--actor-path currently requires online collection")
         if self.offline_updates is not None and (
             self.offline_updates < 1 or not self.load_replay
         ):

@@ -1,4 +1,7 @@
 import itertools
+from dataclasses import replace
+
+import pytest
 
 from zoorkhaneh.config import TrainConfig, parse_config
 from zoorkhaneh.train import train
@@ -40,7 +43,8 @@ def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
     )
 
 
-def test_async_cpu_smoke():
+@pytest.mark.parametrize("mutable_replay", [False, True])
+def test_async_cpu_smoke(mutable_replay, tmp_path):
     args = parse_config(
         TrainConfig,
         [
@@ -67,9 +71,14 @@ def test_async_cpu_smoke():
             "0",
         ],
     )
+    actor_path = tmp_path / "actor.npz"
+    args = replace(args, mutable_replay=mutable_replay, actor_path=str(actor_path))
     records = []
-    accepted = []
-    result = train(args, records.append, progress_update=accepted.append)
+    accepted, completed = [], []
+    result = train(
+        args, records.append, progress_update=accepted.append,
+        training_update=completed.append,
+    )
     assert result["env_steps"] == 64
     assert result["updates"] > 0
     assert result["replay_size"] > 0
@@ -82,6 +91,16 @@ def test_async_cpu_smoke():
     )
     assert 0 <= result["train/terminal_fraction"] <= 1
     assert accepted[-1] == result["env_steps"]
+    assert completed[-1] == result["updates"]
+    assert all(a < b for a, b in itertools.pairwise(completed))
+
+    import jax
+
+    from zoorkhaneh import actor_io
+
+    published = actor_io.load(actor_path, jax.devices("cpu")[0])
+    assert published.env == args.env
+    assert published.snapshot.version == result["updates"]
     assert all(a < b for a, b in itertools.pairwise(accepted))
     assert all(isinstance(n, int) for n in accepted)
 
@@ -163,7 +182,8 @@ def test_collector_failure_reaches_training_thread(monkeypatch):
         train(args)
 
 
-def test_preload_and_save_replay(tmp_path):
+@pytest.mark.parametrize("mutable_replay", [False, True])
+def test_preload_and_save_replay(tmp_path, mutable_replay):
     import gymnasium as gym
     import numpy as np
 
@@ -211,6 +231,7 @@ def test_preload_and_save_replay(tmp_path):
             str(output),
         ],
     )
+    args = replace(args, mutable_replay=mutable_replay)
     result = train(args, lambda _: None)
     assert result["env_steps"] == 8
     assert result["replay_preloaded"] == 16
@@ -219,7 +240,8 @@ def test_preload_and_save_replay(tmp_path):
     assert len(replay_io.load(output, "CartPole-v1").reward) == 24
 
 
-def test_frozen_training(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mutable_replay", [False, True])
+def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
     import numpy as np
 
     from zoorkhaneh import collector, replay, replay_io
@@ -240,6 +262,7 @@ def test_frozen_training(tmp_path, monkeypatch):
 
     monkeypatch.setattr(collector, "collect", forbidden)
     monkeypatch.setattr(replay, "append_many", forbidden)
+    monkeypatch.setattr(replay, "append_many_ref", forbidden)
     monkeypatch.setattr(
         collector,
         "evaluate",
@@ -274,6 +297,7 @@ def test_frozen_training(tmp_path, monkeypatch):
             str(output),
         ],
     )
+    args = replace(args, mutable_replay=mutable_replay)
     records, progress = [], []
     result = train(args, records.append, progress_update=progress.append)
     assert result["env_steps"] == 0
