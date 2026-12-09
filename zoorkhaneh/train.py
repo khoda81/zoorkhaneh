@@ -132,7 +132,9 @@ def train(
             mailbox = None
         else:
             mailbox = collector.Mailbox(
-                (0, collector.cpu_snapshot(state.params.actor, cpu))
+                collector.ActorSnapshot(
+                    0, collector.cpu_snapshot(state.params.actor, cpu)
+                )
             )
 
         def evaluate_snapshot(actor: rmrl.Actor, v: int, steps: int) -> LogRecord:
@@ -200,13 +202,15 @@ def train(
             received = False
             for _ in range(0 if offline else 2):
                 try:
-                    behavior_version, chunk = incoming.get_nowait()
+                    chunk = incoming.get_nowait()
                 except Empty:
                     break
-                memory = replay.append_many(memory, jax.device_put(chunk, device))
-                accepted += int(chunk.reward.size)
-                terminated += int(np.count_nonzero(chunk.terminated))
-                truncated += int(np.count_nonzero(chunk.truncated))
+                behavior_version = chunk.actor_version
+                steps = chunk.steps
+                memory = replay.append_many(memory, jax.device_put(steps, device))
+                accepted += int(steps.reward.size)
+                terminated += int(np.count_nonzero(steps.terminated))
+                truncated += int(np.count_nonzero(steps.truncated))
                 received = True
             if received and progress_update is not None:
                 progress_update(accepted)
@@ -258,7 +262,9 @@ def train(
                 actor = ready_state.params.actor  # immutable, completed scan
                 jax.tree.map(lambda x: x.copy_to_host_async(), actor)
                 pending = workers.submit(
-                    lambda actor, v: (v, collector.cpu_snapshot(actor, cpu)),
+                    lambda actor, version: collector.ActorSnapshot(
+                        version, collector.cpu_snapshot(actor, cpu)
+                    ),
                     actor,
                     updates,
                 )
@@ -277,8 +283,10 @@ def train(
                         evaluate_device_snapshot, actor, updates
                     )
                 else:
-                    v, actor = mailbox.get()
-                    evaluation = workers.submit(evaluate_snapshot, actor, v, accepted)
+                    snapshot = mailbox.get()
+                    evaluation = workers.submit(
+                        evaluate_snapshot, snapshot.actor, snapshot.version, accepted
+                    )
                 next_eval = (progress // args.eval_every + 1) * args.eval_every
             log_rollouts()
             if args.log_seconds <= now - last_log:
@@ -305,7 +313,7 @@ def train(
                         * args.batch_size
                         / max(accepted, 1),
                         collector_version=behavior_version,
-                        published_version=mailbox.get()[0],
+                        published_version=mailbox.get().version,
                     )
                 log(values)
                 last_log = now

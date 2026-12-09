@@ -43,3 +43,9 @@ def test_tanh_network_reuses_original_initializer_and_forward():
         if i < len(sizes) - 2:
             expected = jnp.tanh(expected)
     np.testing.assert_array_equal(expected, networks.forward(params, x, "tanh"))
+    trace = networks.forward(params, x, "tanh", record=True)
+    np.testing.assert_array_equal(trace.output, expected)
+    assert len(trace.layers) == len(sizes) - 2
+    for layer in trace.layers:
+        np.testing.assert_array_equal(layer.activation, jnp.tanh(layer.preactivation))
+        np.testing.assert_array_equal(layer.output, layer.activation)

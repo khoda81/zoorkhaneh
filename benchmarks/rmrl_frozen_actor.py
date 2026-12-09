@@ -279,7 +279,7 @@ def main() -> None:
             **activation_stats(model.architecture, actor[0], obs, "actor_0"),
         }, prob
 
-    sample = jax.jit(lambda p, s, k: rmrl.draw(model, p, s, k)[0])
+    sample = jax.jit(lambda p, s, k: rmrl.draw(model, p, s, k).action)
     greed = jax.jit(lambda p, s, k: rmrl.greedy(model, p, s))
     fixed_greedy = jax.jit(lambda p, s, k: fixed.apply(p, s).argmax(-1))
     step_size = args.lr

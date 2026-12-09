@@ -169,7 +169,9 @@ def evaluation_probe(model, params, batch, gamma):
             "policy_squared_regret": result["actor_gap"],
         }
     keys = jax.random.split(jax.random.key(42), 8)
-    draws = jax.vmap(lambda k: rmrl.draw(model, params.actor, batch.obs, k)[0])(keys)
+    draws = jax.vmap(lambda k: rmrl.draw(model, params.actor, batch.obs, k).action)(
+        keys
+    )
     regret = rmrl.continuous_distances(model, params, batch.obs, tuple(draws))
     return {
         **result,
@@ -203,15 +205,21 @@ def parameter_count(tree):
     return sum(x.size for x in jax.tree.leaves(tree))
 
 
-def activation_stats(architecture, net, obs, name):
-    out, layers = networks.forward(net, obs, architecture, record=True)
+def activation_stats(
+    architecture: str,
+    net: networks.Weights,
+    obs: jax.Array,
+    name: str,
+) -> dict[str, jax.Array]:
+    trace = networks.forward(net, obs, architecture, record=True)
     stats = {
-        f"activation/{name}/output_rms": jnp.sqrt(jnp.mean(out**2)),
-        f"activation/{name}/output_absmax": jnp.max(jnp.abs(out)),
+        f"activation/{name}/output_rms": jnp.sqrt(jnp.mean(trace.output**2)),
+        f"activation/{name}/output_absmax": jnp.max(jnp.abs(trace.output)),
     }
-    for i, (pre, activation, stream) in enumerate(layers):
+    for i, layer in enumerate(trace.layers):
+        pre = layer.preactivation
         if architecture == "tanh":
-            slope = 1 - activation**2
+            slope = 1 - layer.activation**2
         else:
             sigmoid = jax.nn.sigmoid(pre)
             slope = sigmoid * (1 + pre * (1 - sigmoid))
@@ -220,7 +228,7 @@ def activation_stats(architecture, net, obs, name):
             {
                 f"{prefix}/pre_rms": jnp.sqrt(jnp.mean(pre**2)),
                 f"{prefix}/pre_absmax": jnp.max(jnp.abs(pre)),
-                f"{prefix}/state_rms": jnp.sqrt(jnp.mean(stream**2)),
+                f"{prefix}/state_rms": jnp.sqrt(jnp.mean(layer.output**2)),
                 f"{prefix}/low_slope_fraction": jnp.mean(jnp.abs(slope) < 0.05),
             }
         )
@@ -534,7 +542,7 @@ def main() -> None:
             if args.trace
             else None
         )
-        sample = jax.jit(lambda p, s, k: rmrl.draw(model, p.actor, s, k)[0])
+        sample = jax.jit(lambda p, s, k: rmrl.draw(model, p.actor, s, k).action)
         actor = jax.jit(lambda p, s, k: rmrl.greedy(model, p.actor, s))
         critic = jax.jit(
             lambda p, s, k: (

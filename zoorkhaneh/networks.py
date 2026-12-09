@@ -43,7 +43,17 @@ def init(
     return Weights(tuple(layers), norm)
 
 
-type Activations = tuple[tuple[jax.Array, jax.Array, jax.Array], ...]
+class LayerActivations(NamedTuple):
+    """The layer output includes any residual addition."""
+
+    preactivation: jax.Array
+    activation: jax.Array
+    output: jax.Array
+
+
+class ForwardTrace(NamedTuple):
+    output: jax.Array
+    layers: tuple[LayerActivations, ...]
 
 
 @overload
@@ -65,7 +75,7 @@ def forward(
     *,
     first_affine: jax.Array | None = None,
     record: Literal[True],
-) -> tuple[jax.Array, Activations]: ...
+) -> ForwardTrace: ...
 
 
 def forward(
@@ -75,17 +85,17 @@ def forward(
     *,
     first_affine: jax.Array | None = None,
     record: bool = False,
-) -> jax.Array | tuple[jax.Array, Activations]:
+) -> jax.Array | ForwardTrace:
     """Optionally return preactivations, activations, and residual states."""
     if first_affine is None:
         assert x is not None
         w, bias = weights.affine[0]
         first_affine = x @ w + bias
     if len(weights.affine) == 1:
-        return (first_affine, ()) if record else first_affine
+        return ForwardTrace(first_affine, ()) if record else first_affine
     activate = jnp.tanh if architecture == "tanh" else jax.nn.silu
     x = activate(first_affine)
-    activations = [(first_affine, x, x)] if record else None
+    activations = [LayerActivations(first_affine, x, x)] if record else None
     for i, (w, bias) in enumerate(weights.affine[1:-1]):
         branch_input = x
         if weights.norm:
@@ -105,7 +115,9 @@ def forward(
             else activated
         )
         if activations is not None:
-            activations.append((pre, activated, x))
+            activations.append(LayerActivations(pre, activated, x))
     w, bias = weights.affine[-1]
     output = x @ w + bias
-    return (output, tuple(activations)) if activations is not None else output
+    return (
+        ForwardTrace(output, tuple(activations)) if activations is not None else output
+    )

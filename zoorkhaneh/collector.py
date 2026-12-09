@@ -62,12 +62,18 @@ class ActionSpace:
         return rng.uniform(-1, 1, (count, self.dim)).astype(np.float32)
 
 
-type ActorSnapshot = tuple[int, rmrl.Actor]
-type ExperienceChunk = tuple[int, replay.Step[np.ndarray]]
+class ActorSnapshot(NamedTuple):
+    version: int
+    actor: rmrl.Actor
+
+
+class ExperienceChunk(NamedTuple):
+    actor_version: int
+    steps: replay.Step[np.ndarray]
 
 
 class EpisodeEnd(NamedTuple):
-    """Rollout totals with the actor version used for the last step."""
+    """Episode totals tagged with the final collection chunk's actor version."""
 
     env_step: int
     actor_version: int
@@ -131,12 +137,12 @@ def collect(
     lanes = len(envs)
     collected = 0
     key = jax.device_put(jax.random.key(seed + 1), cpu)
-    infer = jax.jit(lambda actor, s, k: rmrl.draw(model, actor, s, k)[0])
+    infer = jax.jit(lambda actor, s, k: rmrl.draw(model, actor, s, k).action)
     returns = np.zeros(lanes, np.float64)
     lengths = np.zeros(lanes, np.int64)
     with jax.default_device(cpu):
         while collected < steps and not stop.is_set():
-            version, actor = mailbox.get()
+            snapshot = mailbox.get()
             rows = []
             for _ in range(chunk):
                 if steps <= collected or stop.is_set():
@@ -145,7 +151,7 @@ def collect(
                 if collected < warmup:
                     a = actions.random(rng, lanes)
                 else:
-                    a = np.array(infer(actor, jax.device_put(obs, cpu), sub))
+                    a = np.array(infer(snapshot.actor, jax.device_put(obs, cpu), sub))
                     explore = rng.random(lanes) < epsilon
                     a[explore] = actions.random(rng, lanes)[explore]
                 next_obs, reset_obs, rewards, terminal, truncation = [], [], [], [], []
@@ -162,7 +168,7 @@ def collect(
                         events.put(
                             EpisodeEnd(
                                 env_step=collected + i + 1,
-                                actor_version=version,
+                                actor_version=snapshot.version,
                                 episode_return=float(returns[i]),
                                 length=int(lengths[i]),
                                 terminated=bool(term),
@@ -186,7 +192,7 @@ def collect(
                 collected += lanes
             if rows:
                 batch = replay.Step(*(np.stack(xs) for xs in zip(*rows)))
-                if not _put(queue, (version, batch), stop):
+                if not _put(queue, ExperienceChunk(snapshot.version, batch), stop):
                     break
     return collected
 
@@ -204,7 +210,7 @@ def evaluate(
     env = gym.make(env_id)
     try:
         with jax.default_device(cpu):
-            sample = jax.jit(lambda s, k: rmrl.draw(model, actor, s, k)[0])
+            sample = jax.jit(lambda s, k: rmrl.draw(model, actor, s, k).action)
             greedy = jax.jit(lambda s: rmrl.greedy(model, actor, s))
             key = jax.device_put(jax.random.key(seed), cpu)
             result: dict[str, int | float | list[float]] = {}

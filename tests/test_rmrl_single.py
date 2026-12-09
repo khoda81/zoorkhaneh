@@ -27,9 +27,9 @@ def test_single_expected_joint_gradient(monkeypatch, gamma, bootstrap, regret_ga
     vals, grads = [], []
     for a in range(model.action_dim):
 
-        def fixed_draw(model, actor, obs, key, a=a):
+        def fixed_draw(model, actor, obs, _key, a=a):
             lp = jax.nn.log_softmax(model.apply(actor[0], obs))
-            return jnp.full(obs.shape[:-1], a, jnp.int32), lp[..., a]
+            return rmrl.PolicyDraw(jnp.full(obs.shape[:-1], a, jnp.int32), lp[..., a])
 
         monkeypatch.setattr(rmrl, "draw", fixed_draw)
         v, g = jax.value_and_grad(

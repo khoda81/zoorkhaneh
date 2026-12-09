@@ -93,12 +93,24 @@ def policy_probabilities(model: Model, actor: Actor, obs: jax.Array) -> jax.Arra
     )
 
 
+class PolicyDraw(NamedTuple):
+    action: jax.Array
+    log_prob: jax.Array
+
+
+class PolicyDrawPair(NamedTuple):
+    first_action: jax.Array
+    second_action: jax.Array
+    first_log_prob: jax.Array
+    second_log_prob: jax.Array
+
+
 def draw(
     model: Model,
     actor: Actor,
     obs: jax.Array,
     key: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
+) -> PolicyDraw:
     """Fixed action sample and differentiable joint log mass/density."""
     if model.discrete:
         if model.policy == "softmax":
@@ -108,7 +120,7 @@ def draw(
             positive = 0 < p
             lp = jnp.where(positive, jnp.log(jnp.where(positive, p, 1)), -jnp.inf)
         a = random.categorical(key, lp, axis=-1).astype(jnp.int32)
-        return a, _select(lp, a)
+        return PolicyDraw(a, _select(lp, a))
     coords, scores = [], []
     for net, k in zip(actor, random.split(key, model.action_dim)):
         kc, ku = random.split(k)
@@ -118,8 +130,9 @@ def draw(
         a = 2 * (b.astype(obs.dtype) + u) / model.bins - 1
         coords.append(jax.lax.stop_gradient(a[..., None]))
         scores.append(_select(lp, b))
-    return jnp.concatenate(coords, -1), (
-        sum(scores) + model.action_dim * jnp.log(model.bins / 2)
+    return PolicyDraw(
+        jnp.concatenate(coords, -1),
+        sum(scores) + model.action_dim * jnp.log(model.bins / 2),
     )
 
 
@@ -184,7 +197,7 @@ def draw_pair(
     actor: Actor,
     obs: jax.Array,
     key: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> PolicyDrawPair:
     """Two independent draws; preserve the reference per-draw PRNG streams."""
     if model.policy != "softmax":
         raise ValueError("simplex policies use exact action expectations")
@@ -194,7 +207,7 @@ def draw_pair(
         a = jax.vmap(lambda k: random.categorical(k, lp, axis=-1))(keys)
         a = a.astype(jnp.int32)
         scores = jax.vmap(lambda x: _select(lp, x))(a)
-        return a[0], a[1], scores[0], scores[1]
+        return PolicyDrawPair(a[0], a[1], scores[0], scores[1])
 
     # Each coordinate keeps the same keys as two separate draw() calls.
     keys = jax.vmap(lambda k: random.split(k, model.action_dim))(keys)
@@ -217,7 +230,7 @@ def draw_pair(
         scores.append(_select(lp, b))
     a = jnp.concatenate(coords, -1)
     lp = sum(scores) + model.action_dim * jnp.log(model.bins / 2)
-    return a[0], a[1], lp[0], lp[1]
+    return PolicyDrawPair(a[0], a[1], lp[0], lp[1])
 
 
 def continuous_distances(
@@ -295,22 +308,31 @@ def loss(
                 if transfer:
                     metrics["replay_multi_action_rate"] = (1 < (0 < rho).sum(-1)).mean()
         elif mode == "single":
-            b, lp = draw(model, params.actor, s, key)
-            gap = score_cost(regret_cost(_select(d, b), regret_gap), lp)
+            sample = draw(model, params.actor, s, key)
+            gap = score_cost(
+                regret_cost(_select(d, sample.action), regret_gap), sample.log_prob
+            )
         elif mode == "double":
-            b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
-            gap = score_product(_select(d, b1), _select(d, b2), lp1, lp2)
+            pair = draw_pair(model, params.actor, s, key)
+            gap = score_product(
+                _select(d, pair.first_action),
+                _select(d, pair.second_action),
+                pair.first_log_prob,
+                pair.second_log_prob,
+            )
         else:
             raise ValueError("unknown gap mode")
     else:
         if mode == "single":
-            b, lp = draw(model, params.actor, s, key)
-            da, db = continuous_distances(model, params, s, (a, b))
-            gap = score_cost(regret_cost(db, regret_gap), lp)
+            sample = draw(model, params.actor, s, key)
+            da, db = continuous_distances(model, params, s, (a, sample.action))
+            gap = score_cost(regret_cost(db, regret_gap), sample.log_prob)
         elif mode == "double":
-            b1, b2, lp1, lp2 = draw_pair(model, params.actor, s, key)
-            da, d1, d2 = continuous_distances(model, params, s, (a, b1, b2))
-            gap = score_product(d1, d2, lp1, lp2)
+            pair = draw_pair(model, params.actor, s, key)
+            da, d1, d2 = continuous_distances(
+                model, params, s, (a, pair.first_action, pair.second_action)
+            )
+            gap = score_product(d1, d2, pair.first_log_prob, pair.second_log_prob)
         else:
             raise ValueError("continuous actions require single or double mode")
     target = r + gamma * jnp.where(bootstrap, vn, 0.0)

@@ -231,7 +231,7 @@ def train(args: argparse.Namespace) -> None:
             )
             return params, opt, key, loss_values.mean()
 
-        sample = jax.jit(lambda p, s, k: rmrl.draw(model, p, s, k)[0])
+        sample = jax.jit(lambda p, s, k: rmrl.draw(model, p, s, k).action)
         greedy = jax.jit(
             lambda p, s, k: (
                 rmrl.greedy(model, p, s)

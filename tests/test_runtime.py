@@ -80,7 +80,7 @@ def test_collector_preserves_both_end_flags():
         np.zeros((3, 1), np.float32),
         collector.ActionSpace(gym.spaces.Discrete(2)),
         rmrl.Model(1, 2, True),
-        collector.Mailbox((0, ())),
+        collector.Mailbox(collector.ActorSnapshot(0, ())),
         incoming,
         Event(),
         steps=18,
@@ -91,7 +91,7 @@ def test_collector_preserves_both_end_flags():
         cpu=cpu,
         events=events,
     )
-    chunks = [incoming.get_nowait()[1] for _ in range(incoming.qsize())]
+    chunks = [incoming.get_nowait().steps for _ in range(incoming.qsize())]
     episodes = [events.get_nowait() for _ in range(events.qsize())]
     assert collected == 18
     assert len(episodes) == 9
