@@ -49,6 +49,8 @@ class Model:
             raise ValueError(
                 "residual networks require at least two equal hidden widths"
             )
+        if self.architecture == "cnn" and not self.discrete:
+            raise ValueError("cnn currently supports discrete actions only")
         if self.critic not in get_args(Critic.__value__):
             raise ValueError("unknown critic")
         if self.critic == "direct" and not self.discrete:
