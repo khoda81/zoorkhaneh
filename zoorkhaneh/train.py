@@ -15,7 +15,7 @@ import optax
 from . import collector, learner, replay, replay_io, rmrl
 from .config import TrainConfig, parse_config
 from .dispatch import ScanPipeline
-from .progress import LogRecord, TrainingProgress
+from .progress import LogRecord, TrainingObserver
 
 
 def train(
@@ -23,6 +23,7 @@ def train(
     log: Callable[[LogRecord], None] = print,
     *,
     progress_update: Callable[[int], None] | None = None,
+    training_update: Callable[[int], None] | None = None,
 ) -> LogRecord:
     offline_updates = args.offline_updates
     offline = offline_updates is not None
@@ -254,6 +255,8 @@ def train(
                 # Prime the pipeline; do not synchronize the first scan.
                 continue
             updates, ready_state, metrics = completed
+            if training_update is not None:
+                training_update(updates)
             if offline and progress_update is not None:
                 progress_update(updates)
             now = monotonic()
@@ -326,6 +329,8 @@ def train(
             collection.result()
         # Account for the last submitted scan before final metrics/evaluation.
         for updates, _, metrics in scans.drain():
+            if training_update is not None:
+                training_update(updates)
             if offline and progress_update is not None:
                 progress_update(updates)
         if args.mutable_replay:
@@ -404,16 +409,21 @@ def main() -> None:
                 run.define_metric(axis)
                 for metric in metrics:
                     run.define_metric(metric, step_metric=axis)
-            with TrainingProgress(args) as progress:
-
-                def log(values: LogRecord) -> None:
-                    run.log(values)
-                    progress(values)
-
-                train(args, log, progress_update=progress.advance)
+            with TrainingObserver(args, run.log) as observer:
+                train(
+                    args,
+                    observer,
+                    progress_update=observer.advance,
+                    training_update=observer.advance_updates,
+                )
     else:
-        with TrainingProgress(args) as progress:
-            train(args, progress, progress_update=progress.advance)
+        with TrainingObserver(args) as observer:
+            train(
+                args,
+                observer,
+                progress_update=observer.advance,
+                training_update=observer.advance_updates,
+            )
 
 
 if __name__ == "__main__":
