@@ -4,6 +4,8 @@ Rows are time-major, lanes independent. A record owns its observation,
 cumulative reward, and outgoing action/edge. No successor duplication.
 """
 
+from __future__ import annotations
+
 from functools import partial
 from typing import NamedTuple
 
@@ -35,6 +37,20 @@ class Index[A = jax.Array](NamedTuple):
 class Replay[A = jax.Array](NamedTuple):
     index: Index[A]
     storage: Storage[A]
+
+
+type Memory = Replay[jax.Array] | Replay[jax.Ref]
+
+
+def as_refs(memory: Replay) -> Replay[jax.Ref]:
+    """Convert the initialized ring to independently mutable JAX buffers."""
+    return jax.tree.map(jax.new_ref, memory)
+
+
+@jax.jit
+def snapshot_refs(memory: Replay[jax.Ref]) -> Replay:
+    """Materialize an immutable snapshot for export, outside the hot path."""
+    return jax.tree.map(lambda ref: ref[...], memory)
 
 
 class Batch[A = jax.Array](NamedTuple):
@@ -138,8 +154,49 @@ def append_many(replay: Replay, steps: Step) -> Replay:
     return lax.scan(lambda r, step: (append(r, step), None), replay, steps)[0]
 
 
+def append_ref(memory: Replay[jax.Ref], step: Step) -> None:
+    """Same ring topology as append, but mutate only the affected slots."""
+    i, s = memory
+    n, lanes = i.edge.shape
+    lane = jnp.arange(lanes)
+    head = i.head[...]
+    src = ((head - 1) % n, lane)
+    dst = (head, lane)
+    reset = ((head + 1) % n, lane)
+    closed = step.terminated | step.truncated
+
+    # Count evictions before overwriting either destination.
+    evicted = ((i.edge[dst] & LINK_BIT) != 0).sum(dtype=jnp.int32)
+    evicted += (closed & ((i.edge[reset] & LINK_BIT) != 0)).sum(dtype=jnp.int32)
+    i.edge[dst] = jnp.zeros(lanes, jnp.uint8)
+    i.edge[src] = jnp.where(step.terminated, TERMINAL, LINKED).astype(jnp.uint8)
+    i.edge[reset] = jnp.where(closed, jnp.uint8(EMPTY), i.edge[reset])
+    s.obs[dst] = step.next_obs
+    s.obs[reset] = _lane_where(closed, step.reset_obs, s.obs[reset])
+    s.reward[dst] = s.reward[src] + step.reward
+    s.reward[reset] = jnp.where(closed, 0.0, s.reward[reset])
+    s.act[src] = step.act
+    i.extent[...] = jnp.maximum(
+        i.extent[...],
+        jnp.maximum(head.max() + 1, jnp.where(closed, reset[0] + 1, 0).max()),
+    )
+    i.head[...] = (head + 1 + closed.astype(jnp.int32)) % n
+    i.size[...] = i.size[...] + lanes - evicted
+
+
+@jax.jit
+def append_many_ref(memory: Replay[jax.Ref], steps: Step) -> None:
+    """Mutate refs in a scan without returning a replacement replay handle."""
+
+    def body(_, step):
+        append_ref(memory, step)
+        return None, None
+
+    lax.scan(body, None, steps)
+
+
 def sample_indices(
-    index: Index,
+    index: Index[jax.Array] | Index[jax.Ref],
     key: jax.Array,
     batch_size: int,
 ) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
@@ -150,7 +207,7 @@ def sample_indices(
     No dynamic shapes, masks scanned across capacity, or host round trips.
     """
     _, lanes = index.edge.shape
-    bound = (index.extent * lanes).astype(jnp.uint32)
+    bound = (index.extent[...] * lanes).astype(jnp.uint32)
     threshold = (jnp.uint32(0) - bound) % bound
 
     def body(carry: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
@@ -169,7 +226,7 @@ def sample_indices(
     return key, (chosen // lanes, chosen % lanes)
 
 
-def gather(replay: Replay, indices: tuple[jax.Array, jax.Array]) -> Batch:
+def gather(replay: Memory, indices: tuple[jax.Array, jax.Array]) -> Batch:
     i, s = replay
     row, lane = indices
     dst = ((row + 1) % i.edge.shape[0], lane)
@@ -183,7 +240,7 @@ def gather(replay: Replay, indices: tuple[jax.Array, jax.Array]) -> Batch:
 
 
 @partial(jax.jit, static_argnames=("batch_size",))
-def sample(replay: Replay, key: jax.Array, batch_size: int) -> tuple[jax.Array, Batch]:
+def sample(replay: Memory, key: jax.Array, batch_size: int) -> tuple[jax.Array, Batch]:
     """Call only with a nonempty replay. Use host warmup before dispatch."""
     key, indices = sample_indices(replay.index, key, batch_size)
     return key, gather(replay, indices)
