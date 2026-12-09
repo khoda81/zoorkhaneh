@@ -44,7 +44,7 @@ def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
 
 
 @pytest.mark.parametrize("mutable_replay", [False, True])
-def test_async_cpu_smoke(mutable_replay):
+def test_async_cpu_smoke(mutable_replay, tmp_path):
     args = parse_config(
         TrainConfig,
         [
@@ -71,7 +71,8 @@ def test_async_cpu_smoke(mutable_replay):
             "0",
         ],
     )
-    args = replace(args, mutable_replay=mutable_replay)
+    actor_path = tmp_path / "actor.npz"
+    args = replace(args, mutable_replay=mutable_replay, actor_path=str(actor_path))
     records = []
     accepted, completed = [], []
     result = train(
@@ -92,6 +93,14 @@ def test_async_cpu_smoke(mutable_replay):
     assert accepted[-1] == result["env_steps"]
     assert completed[-1] == result["updates"]
     assert all(a < b for a, b in itertools.pairwise(completed))
+
+    import jax
+
+    from zoorkhaneh import actor_io
+
+    published = actor_io.load(actor_path, jax.devices("cpu")[0])
+    assert published.env == args.env
+    assert published.snapshot.version == result["updates"]
     assert all(a < b for a, b in itertools.pairwise(accepted))
     assert all(isinstance(n, int) for n in accepted)
 
