@@ -91,6 +91,8 @@ class TrainConfig(NetworkConfig):
     collect_chunk: int = 32
     update_chunk: int = 128
     publish_seconds: float = 1.0
+    # Optional atomically replaced actor-only snapshot for an independent viewer.
+    actor_path: str | None = None
     log_seconds: float = 2.0
     # Evaluation interval in environment steps (online) or updates (offline).
     eval_every: int = 5000
@@ -126,6 +128,8 @@ class TrainConfig(NetworkConfig):
             )
         ):
             raise ValueError("invalid configuration")
+        if self.offline_updates is not None and self.actor_path is not None:
+            raise ValueError("--actor-path currently requires online collection")
         if self.offline_updates is not None and (
             self.offline_updates < 1 or not self.load_replay
         ):
