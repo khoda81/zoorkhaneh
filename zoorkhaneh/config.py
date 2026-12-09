@@ -66,6 +66,8 @@ class TrainConfig(NetworkConfig):
     # Exact update budget on frozen replay.
     offline_updates: int | None = None
     capacity: int = 1_000_000
+    # Experimental in-place JAX Ref replay; compare against donated arrays.
+    mutable_replay: bool = False
     # Preload a transition archive. Repeat to combine files.
     load_replay: tyro.conf.UseAppendAction[tuple[str, ...]] = ()
     # Save the final replay as an NPZ archive.
