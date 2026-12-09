@@ -1,26 +1,26 @@
 """Terminal presentation only; metric payloads remain unchanged for W&B."""
 
-from argparse import Namespace
 from collections.abc import Mapping
-from types import SimpleNamespace
 from typing import Self, TextIO, cast
 
 from tqdm.auto import tqdm
+
+from .config import TrainConfig
 
 type Metric = int | float | list[float]
 type LogRecord = dict[str, Metric]
 
 
 class TrainingProgress:
-    def __init__(
-        self, args: Namespace | SimpleNamespace, *, file: TextIO | None = None
-    ) -> None:
+    def __init__(self, args: TrainConfig, *, file: TextIO | None = None) -> None:
         # The collector finishes full vector steps, rounding the target up.
-        total = ((args.steps + args.envs - 1) // args.envs) * args.envs
-        offline_updates = getattr(args, "offline_updates", None)
+        offline_updates = args.offline_updates
         self.offline = offline_updates is not None
-        if self.offline:
-            total = offline_updates
+        total = (
+            ((args.steps + args.envs - 1) // args.envs) * args.envs
+            if offline_updates is None
+            else offline_updates
+        )
         self.env = args.env
         self.bar = tqdm(
             total=total,

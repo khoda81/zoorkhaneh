@@ -1,35 +1,31 @@
 """Asynchronous CPU collection and device-resident split RMRL learning."""
 
-import argparse
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from dataclasses import asdict
 from queue import Empty, Queue, SimpleQueue
 from threading import Event
 from time import monotonic
-from typing import TypedDict
 
 import gymnasium as gym
 import jax
 import numpy as np
 import optax
 
-from . import collector, learner, networks, replay, replay_io, rmrl, simplex
+from . import collector, learner, replay, replay_io, rmrl
+from .config import TrainConfig, parse_config
 from .dispatch import ScanPipeline
 from .progress import LogRecord, TrainingProgress
 
 
 def train(
-    args: argparse.Namespace,
+    args: TrainConfig,
     log: Callable[[LogRecord], None] = print,
     *,
     progress_update: Callable[[int], None] | None = None,
 ) -> LogRecord:
-    offline_updates: int | None = args.offline_updates
+    offline_updates = args.offline_updates
     offline = offline_updates is not None
-    if offline_updates is not None and (offline_updates < 1 or not args.load_replay):
-        raise ValueError(
-            "offline training requires a positive update budget and --load-replay"
-        )
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     envs: list[gym.Env] = []
@@ -67,14 +63,13 @@ def train(
             ).astype(np.float32)
             for i, env in enumerate(envs):
                 env.action_space.seed(args.seed + i)
-        model = rmrl.Model(
+        model = args.model(
             space.shape[0],
             actions.dim,
             actions.discrete,
             bins=args.policy_bins,
             critic=args.critic,
             policy=args.policy,
-            **network_configuration(args),
         )
         optimizer = (
             optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
@@ -373,156 +368,13 @@ def train(
             env.close()
 
 
-def add_network_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--architecture",
-        choices=networks.ARCHITECTURES,
-        default="silu",
-        help="hidden network shared by the actor and critic heads",
-    )
-    parser.add_argument("--hidden", type=int, nargs="+", default=[64, 64])
-    parser.add_argument(
-        "--initializer",
-        choices=networks.INITIALIZERS,
-        default="native",
-        help="legacy uses the tanh baseline's affine initializer for any architecture",
-    )
-    parser.add_argument(
-        "--feature-dim",
-        type=int,
-        default=64,
-        help="continuous regret embedding width, independent of hidden widths",
-    )
-
-
-class NetworkConfig(TypedDict):
-    hidden: tuple[int, ...]
-    architecture: str
-    initializer: str
-    feature_dim: int
-
-
-def network_configuration(args: argparse.Namespace) -> NetworkConfig:
-    return {
-        "hidden": tuple(args.hidden),
-        "architecture": args.architecture,
-        "initializer": args.initializer,
-        "feature_dim": args.feature_dim,
-    }
-
-
-def parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--env", default="CartPole-v1")
-    p.add_argument("--envs", type=int, default=8)
-    p.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
-    p.add_argument("--steps", type=int, default=1_000_000)
-    p.add_argument(
-        "--offline-updates",
-        type=int,
-        help="train for exactly this many updates on frozen --load-replay (no collection)",
-    )
-    p.add_argument("--capacity", type=int, default=1_000_000)
-    p.add_argument(
-        "--load-replay",
-        action="append",
-        default=[],
-        help="preload a transition archive; repeat to combine files",
-    )
-    p.add_argument("--save-replay", help="save the final replay as an NPZ archive")
-    p.add_argument("--batch-size", type=int, default=128)
-    p.add_argument("--warmup", type=int, default=1024)
-    add_network_arguments(p)
-    p.add_argument("--gamma", type=float, default=0.99)
-    p.add_argument("--lr", type=float, default=0.003)
-    p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
-    p.add_argument(
-        "--mode",
-        choices=("double", "exact", "single", "single-exact"),
-        default="double",
-    )
-    p.add_argument(
-        "--regret-gap",
-        choices=rmrl.REGRET_GAPS,
-        default="squared",
-        help="power of the regret inside the single or single-exact policy expectation",
-    )
-    p.add_argument(
-        "--critic",
-        choices=("anchored", "direct"),
-        default="anchored",
-        help="direct Q head (discrete only) or anchored V-D critic",
-    )
-    p.add_argument(
-        "--detach-value",
-        action="store_true",
-        help="stop the gradient through successor V only",
-    )
-    p.add_argument(
-        "--policy",
-        choices=simplex.POLICIES,
-        default="softmax",
-        help="experimental discrete projected probability field, with/without replay transfer",
-    )
-    p.add_argument("--policy-bins", type=int, default=16)
-    p.add_argument("--epsilon", type=float, default=0.1)
-    p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--collect-chunk", type=int, default=32)
-    p.add_argument("--update-chunk", type=int, default=16)
-    p.add_argument("--publish-seconds", type=float, default=1.0)
-    p.add_argument("--log-seconds", type=float, default=2.0)
-    p.add_argument(
-        "--eval-every",
-        type=int,
-        default=5000,
-        help="evaluation interval in environment steps (online) or updates (offline)",
-    )
-    p.add_argument("--eval-episodes", type=int, default=10)
-    p.add_argument("--wandb", action="store_true")
-    p.add_argument("--wandb-project", default="zoorkhaneh")
-    p.add_argument("--wandb-name")
-    return p
-
-
 def main() -> None:
-    p = parser()
-    args = p.parse_args()
-    if (
-        min(
-            args.envs,
-            args.steps,
-            args.capacity,
-            args.batch_size,
-            *args.hidden,
-            args.collect_chunk,
-            args.update_chunk,
-            args.feature_dim,
-        )
-        < 1
-        or args.capacity % args.envs
-        or args.capacity // args.envs < 3
-        or 2**31 <= args.capacity
-        or args.warmup < 0
-        or args.policy_bins < 2
-        or args.eval_every < 0
-        or args.eval_episodes < 0
-        or not 0 <= args.gamma <= 1
-        or not 0 <= args.epsilon <= 1
-        or not all(
-            np.isfinite(x) and 0 < x
-            for x in (args.lr, args.publish_seconds, args.log_seconds)
-        )
-    ):
-        p.error("invalid configuration")
-    if args.offline_updates is not None and (
-        args.offline_updates < 1 or not args.load_replay
-    ):
-        p.error("--offline-updates requires a positive budget and --load-replay")
+    args = parse_config(TrainConfig)
     if args.wandb:
         import wandb
 
         with wandb.init(
-            project=args.wandb_project, name=args.wandb_name, config=vars(args)
+            project=args.wandb_project, name=args.wandb_name, config=asdict(args)
         ) as run:
             offline = args.offline_updates is not None
             for axis, metrics in [

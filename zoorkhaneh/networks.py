@@ -1,13 +1,16 @@
 """Dense and residual networks with static architecture and array-only weights."""
 
 from collections.abc import Sequence
-from typing import Literal, NamedTuple, overload
+from typing import Literal, NamedTuple, get_args, overload
 
 import jax
 import jax.numpy as jnp
 
-ARCHITECTURES = ("tanh", "silu", "resnet", "pre-ln-resnet", "affine-resnet")
-INITIALIZERS = ("native", "legacy")
+type Architecture = Literal["tanh", "silu", "resnet", "pre-ln-resnet", "affine-resnet"]
+type Initializer = Literal["native", "legacy"]
+
+ARCHITECTURES = get_args(Architecture.__value__)
+INITIALIZERS = get_args(Initializer.__value__)
 RESIDUAL = ("resnet", "pre-ln-resnet", "affine-resnet")
 
 

@@ -5,11 +5,15 @@ surrogate pulls it back through raw scores, not through the projection Jacobian.
 It is an experimental update field, not the gradient of its displayed loss.
 """
 
+from typing import Literal, get_args
+
 import jax
 import jax.numpy as jnp
 from jax.typing import DTypeLike
 
-POLICIES = ("softmax", "simplex", "simplex-transfer")
+type Policy = Literal["softmax", "simplex", "simplex-transfer"]
+
+POLICIES = get_args(Policy.__value__)
 
 
 def project(scores: jax.Array) -> jax.Array:

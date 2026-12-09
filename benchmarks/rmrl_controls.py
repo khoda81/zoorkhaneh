@@ -1,21 +1,87 @@
 """Generate controlled fixed replay and run BC or conventional DQN controls."""
 
-import argparse
 import json
 from contextlib import ExitStack
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
+from typing import Annotated
 
 import gymnasium as gym
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+import tyro
 from tqdm.auto import tqdm
 
 from benchmarks.rmrl_dynamics import evaluation, logger
 from zoorkhaneh import collector, replay, replay_io, rmrl
-from zoorkhaneh.train import add_network_arguments, network_configuration
+from zoorkhaneh.config import CLI_MARKERS, Device, NetworkConfig
+
+
+@dataclass(frozen=True, kw_only=True)
+class CollectConfig:
+    env: str
+    output: Path
+    seed: int = 0
+    episodes: int = 64
+    epsilon: float = 0.15
+
+
+@dataclass(frozen=True, kw_only=True)
+class GridConfig:
+    output: Path
+    side: int = 64
+
+
+@dataclass(frozen=True, kw_only=True)
+class FitConfig(NetworkConfig):
+    env: str
+    output: Path
+    replay: tyro.conf.UseAppendAction[tuple[Path, ...]]
+    updates: int
+    lr: float
+    eval_every: int
+    seed: int = 0
+    chunk: int = 64
+    batch_size: int = 256
+    gamma: float = 0.99
+    target_every: int = 512
+    eval_episodes: int = 10
+    eval_seed: int = 100000
+    device: Device = "gpu"
+    wandb: bool = False
+    # Withhold one inferred discrete episode by index.
+    leave_out: int | None = None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        budgets = (self.updates, self.eval_every, self.target_every)
+        if self.chunk < 1 or any(n % self.chunk for n in budgets):
+            raise ValueError("budgets must divide into full chunks")
+
+
+@dataclass(frozen=True, kw_only=True)
+class BCConfig(FitConfig):
+    updates: int = 4096
+    lr: float = 0.003
+    eval_every: int = 1024
+
+
+@dataclass(frozen=True, kw_only=True)
+class DQNConfig(FitConfig):
+    updates: int = 32768
+    lr: float = 0.001
+    eval_every: int = 8192
+
+
+type ControlConfig = (
+    Annotated[CollectConfig, tyro.conf.subcommand(name="collect")]
+    | Annotated[GridConfig, tyro.conf.subcommand(name="mountain-grid")]
+    | Annotated[BCConfig, tyro.conf.subcommand(name="bc")]
+    | Annotated[DQNConfig, tyro.conf.subcommand(name="dqn")]
+)
 
 
 def controller(env):
@@ -64,7 +130,7 @@ def controller(env):
             raise ValueError(f"no hand-coded policy for {env.spec.id}")
 
 
-def collect(args: argparse.Namespace) -> None:
+def collect(args: CollectConfig) -> None:
     rng = np.random.default_rng(args.seed)
     args.output.mkdir(parents=True, exist_ok=False)
     with gym.make(args.env) as env:
@@ -164,7 +230,9 @@ def mountain_grid(path: Path, side: int) -> None:
         replay_io.save(path, data, "MountainCar-v0")
 
 
-def train(args: argparse.Namespace) -> None:
+def train(args: BCConfig | DQNConfig) -> None:
+    is_bc = isinstance(args, BCConfig)
+    method = "bc" if is_bc else "dqn"
     with ExitStack() as stack:
         envs = [
             stack.enter_context(gym.make(args.env)) for _ in range(args.eval_episodes)
@@ -172,11 +240,10 @@ def train(args: argparse.Namespace) -> None:
         actions = collector.ActionSpace(envs[0].action_space)
         observation_shape = envs[0].observation_space.shape
         assert observation_shape is not None
-        model = rmrl.Model(
+        model = args.model(
             observation_shape[0],
             actions.dim,
             actions.discrete,
-            **network_configuration(args),
         )
         cpu = jax.devices("cpu")[0]
         device = jax.devices(args.device)[0]
@@ -202,11 +269,11 @@ def train(args: argparse.Namespace) -> None:
         with jax.default_device(device):
             key, init = jax.random.split(jax.random.key(args.seed))
             params = rmrl.init(model, init)
-            params = params.actor if args.method == "bc" else params.feature
+            params = params.actor if is_bc else params.feature
             opt = optim.init(params)
 
         def loss(params, target, b):
-            if args.method == "bc":
+            if is_bc:
                 return imitation_loss(model, params, b.obs, b.act)
             next_v = model.apply(target, b.next_obs).max(-1)
             q = jnp.take_along_axis(model.apply(params, b.obs), b.act[:, None], -1)[
@@ -234,19 +301,17 @@ def train(args: argparse.Namespace) -> None:
         sample = jax.jit(lambda p, s, k: rmrl.draw(model, p, s, k).action)
         greedy = jax.jit(
             lambda p, s, k: (
-                rmrl.greedy(model, p, s)
-                if args.method == "bc"
-                else model.apply(p, s).argmax(-1)
+                rmrl.greedy(model, p, s) if is_bc else model.apply(p, s).argmax(-1)
             )
         )
         log = logger(
             stack,
             args.output,
-            json.loads(json.dumps(vars(args), default=str)),
+            json.loads(json.dumps({**asdict(args), "method": method}, default=str)),
             args.wandb,
         )
         bar = stack.enter_context(
-            tqdm(total=args.updates, desc=args.env + " " + args.method, unit="update")
+            tqdm(total=args.updates, desc=args.env + " " + method, unit="update")
         )
         # A hard target is conventional DQN only. The RMRL learner has no target network.
         target = params
@@ -261,7 +326,7 @@ def train(args: argparse.Namespace) -> None:
             snapshot = collector.cpu_snapshot(params, cpu)
             with jax.default_device(cpu):
                 policies = [("actor", greedy)]
-                if args.method == "bc":
+                if is_bc:
                     policies.append(("sample", sample))
                 for label, fn in policies:
                     result = evaluation(
@@ -281,50 +346,12 @@ def train(args: argparse.Namespace) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    subs = parser.add_subparsers(dest="method", required=True)
-    generate = subs.add_parser("collect")
-    generate.add_argument("--episodes", type=int, default=64)
-    generate.add_argument("--epsilon", type=float, default=0.15)
-    grid = subs.add_parser("mountain-grid")
-    grid.add_argument("--side", type=int, default=64)
-    grid.add_argument("--output", type=Path, required=True)
-    for name in ("bc", "dqn"):
-        fit = subs.add_parser(name)
-        add_network_arguments(fit)
-        fit.add_argument("--replay", type=Path, action="append", required=True)
-        fit.add_argument("--updates", type=int, default=4096 if name == "bc" else 32768)
-        fit.add_argument("--chunk", type=int, default=64)
-        fit.add_argument("--batch-size", type=int, default=256)
-        fit.add_argument("--lr", type=float, default=0.003 if name == "bc" else 0.001)
-        fit.add_argument("--gamma", type=float, default=0.99)
-        fit.add_argument("--target-every", type=int, default=512)
-        fit.add_argument(
-            "--eval-every", type=int, default=1024 if name == "bc" else 8192
-        )
-        fit.add_argument("--eval-episodes", type=int, default=10)
-        fit.add_argument("--eval-seed", type=int, default=100000)
-        fit.add_argument("--device", default="gpu", choices=("gpu", "cpu"))
-        fit.add_argument("--wandb", action="store_true")
-        fit.add_argument(
-            "--leave-out",
-            type=int,
-            help="withhold one inferred discrete episode by index",
-        )
-    for sub in (generate, subs.choices["bc"], subs.choices["dqn"]):
-        sub.add_argument("--env", required=True)
-        sub.add_argument("--output", type=Path, required=True)
-        sub.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
-    if args.method == "mountain-grid":
+    args = tyro.cli(ControlConfig, description=__doc__, config=CLI_MARKERS)
+    if isinstance(args, GridConfig):
         mountain_grid(args.output, args.side)
-    elif args.method == "collect":
+    elif isinstance(args, CollectConfig):
         collect(args)
     else:
-        if any(
-            n % args.chunk for n in (args.updates, args.eval_every, args.target_every)
-        ):
-            parser.error("budgets must divide into full chunks")
         train(args)
 
 

@@ -2,10 +2,11 @@
 
 import json
 from contextlib import ExitStack
+from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
 from time import monotonic
-from typing import cast
+from typing import Literal, cast
 
 import gymnasium as gym
 import jax
@@ -14,8 +15,41 @@ import numpy as np
 import optax
 
 from zoorkhaneh import collector, learner, networks, replay, replay_io, rmrl
+from zoorkhaneh.config import TrainConfig, parse_config
 from zoorkhaneh.progress import TrainingProgress
-from zoorkhaneh.train import network_configuration, parser
+
+
+@dataclass(frozen=True, kw_only=True)
+class DynamicsConfig(TrainConfig):
+    """Frozen RMRL probes using the production objective, sampler, and updates."""
+
+    offline_updates: int = field()
+    output: Path
+    # Save tensors and learner state at each evaluation.
+    trace: bool = False
+    # Branch from a saved learner state.
+    from_trace: Path | None = None
+    reset_optimizer: bool = False
+    # Hold a parameter block fixed.
+    freeze: Literal["actor", "critic"] | None = None
+    eval_seed: int = 100000
+    # Change replay reward units and initial critic outputs together.
+    reward_scale: float = 1.0
+    # Probe the Bellman residual Jacobian at endpoints.
+    condition: bool = False
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not (self.eval_every and self.eval_episodes):
+            raise ValueError("requires positive evaluation budgets")
+        if self.eval_every % self.update_chunk:
+            raise ValueError("evaluation interval must be divisible by the scan length")
+        if not np.isfinite(self.reward_scale) or self.reward_scale <= 0:
+            raise ValueError("reward scale must be finite and positive")
+        if self.reward_scale != 1 and self.from_trace:
+            raise ValueError(
+                "the reward-unit control uses fresh matched initializations"
+            )
 
 
 def evaluation(envs, actions, policy, seed):
@@ -378,49 +412,7 @@ def summarize_probe(values, diffs, batch):
 
 
 def main() -> None:
-    cli = parser()
-    cli.description = __doc__
-    cli.add_argument("--output", type=Path, required=True)
-    cli.add_argument(
-        "--trace",
-        action="store_true",
-        help="save tensors and learner state at each evaluation",
-    )
-    cli.add_argument(
-        "--from-trace", type=Path, help="branch from a saved learner state"
-    )
-    cli.add_argument("--reset-optimizer", action="store_true")
-    cli.add_argument(
-        "--freeze",
-        choices=("actor", "critic"),
-        help="hold one parameter block fixed in a fork",
-    )
-    cli.add_argument("--eval-seed", type=int, default=100000)
-    cli.add_argument(
-        "--reward-scale",
-        type=float,
-        default=1.0,
-        help="change replay reward units and initial critic outputs together",
-    )
-    cli.add_argument(
-        "--condition",
-        action="store_true",
-        help="probe the Bellman residual Jacobian at endpoints",
-    )
-    args = cli.parse_args()
-    if not (
-        args.load_replay
-        and args.offline_updates
-        and args.eval_every
-        and args.eval_episodes
-    ):
-        cli.error("requires frozen replay, positive update and evaluation budgets")
-    if args.eval_every % args.update_chunk:
-        cli.error("evaluation interval must be divisible by the scan length")
-    if not np.isfinite(args.reward_scale) or args.reward_scale <= 0:
-        cli.error("reward scale must be finite and positive")
-    if args.reward_scale != 1 and args.from_trace:
-        cli.error("the reward-unit control uses fresh matched initializations")
+    args = parse_config(DynamicsConfig)
     with ExitStack() as stack:
         eval_envs = [
             stack.enter_context(gym.make(args.env)) for _ in range(args.eval_episodes)
@@ -429,13 +421,12 @@ def main() -> None:
         actions = collector.ActionSpace(env.action_space)
         observation_shape = env.observation_space.shape
         assert observation_shape is not None
-        model = rmrl.Model(
+        model = args.model(
             observation_shape[0],
             actions.dim,
             actions.discrete,
             bins=args.policy_bins,
             critic=args.critic,
-            **network_configuration(args),
         )
         opt = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         if args.freeze:
@@ -506,7 +497,7 @@ def main() -> None:
             if args.reset_optimizer:
                 state = state._replace(optimizer=opt.init(state.params))
         config = {
-            **vars(args),
+            **asdict(args),
             "actor_parameters": parameter_count(state.params.actor),
             "critic_parameters": parameter_count(state.params[1:]),
         }

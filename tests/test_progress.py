@@ -1,12 +1,12 @@
 from io import StringIO
-from types import SimpleNamespace
 
+from zoorkhaneh.config import TrainConfig
 from zoorkhaneh.progress import TrainingProgress
 
 
 def test_progress_and_eval_do_not_change_metrics():
     output = StringIO()
-    args = SimpleNamespace(env="CartPole-v1", steps=9, envs=4)
+    args = TrainConfig(env="CartPole-v1", steps=9, envs=4)
     with TrainingProgress(args, file=output) as progress:
         assert progress.bar.total == 12
         progress({"rollout/env_steps": 4, "rollout/episode_return": 2})
@@ -56,7 +56,7 @@ def test_progress_and_eval_do_not_change_metrics():
 
 
 def test_advance_counts_every_chunk_without_forcing_redraw(monkeypatch):
-    args = SimpleNamespace(env="CartPole-v1", steps=100, envs=4)
+    args = TrainConfig(env="CartPole-v1", steps=100, envs=4)
     with TrainingProgress(args, file=StringIO()) as progress:
         # Prevent tqdm's own redraw during this test. The counter should
         # still advance on every accepted chunk, with no forced refresh.
@@ -84,7 +84,13 @@ def test_advance_counts_every_chunk_without_forcing_redraw(monkeypatch):
 
 
 def test_offline_progress_uses_updates():
-    args = SimpleNamespace(env="CartPole-v1", steps=100, envs=4, offline_updates=5)
+    args = TrainConfig(
+        env="CartPole-v1",
+        steps=100,
+        envs=4,
+        offline_updates=5,
+        load_replay=("demo.npz",),
+    )
     output = StringIO()
     with TrainingProgress(args, file=output) as progress:
         assert progress.bar.total == 5

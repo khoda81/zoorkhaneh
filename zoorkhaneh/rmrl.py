@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import NamedTuple
+from typing import Literal, NamedTuple, get_args
 
 import jax
 import jax.numpy as jnp
@@ -10,8 +10,12 @@ from jax import random
 
 from . import networks, simplex
 
-REGRET_GAPS = ("squared", "linear")
+type Critic = Literal["anchored", "direct"]
+type LossMode = Literal["double", "exact", "single", "single-exact"]
+type RegretGap = Literal["squared", "linear"]
 type Actor = tuple[networks.Weights, ...]
+
+REGRET_GAPS = get_args(RegretGap.__value__)
 
 
 @dataclass(frozen=True)
@@ -21,11 +25,11 @@ class Model:
     discrete: bool
     hidden: tuple[int, ...] = (64, 64)
     bins: int = 16
-    critic: str = "anchored"
-    architecture: str = "silu"
-    initializer: str = "native"
+    critic: Critic = "anchored"
+    architecture: networks.Architecture = "silu"
+    initializer: networks.Initializer = "native"
     feature_dim: int = 64
-    policy: str = "softmax"
+    policy: simplex.Policy = "softmax"
 
     def __post_init__(self) -> None:
         if self.policy not in simplex.POLICIES:
@@ -45,7 +49,7 @@ class Model:
             raise ValueError(
                 "residual networks require at least two equal hidden widths"
             )
-        if self.critic not in ("anchored", "direct"):
+        if self.critic not in get_args(Critic.__value__):
             raise ValueError("unknown critic")
         if self.critic == "direct" and not self.discrete:
             raise ValueError("direct Q critic requires discrete actions")

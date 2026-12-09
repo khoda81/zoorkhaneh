@@ -1,11 +1,12 @@
 """Compare actor architectures against a fixed MountainCar grid critic."""
 
-import argparse
 import json
 from contextlib import ExitStack
+from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 
 import gymnasium as gym
 import jax
@@ -23,10 +24,72 @@ from benchmarks.rmrl_dynamics import (
     validate_checkpoint_architecture,
 )
 from zoorkhaneh import collector, learner, replay_io, rmrl, simplex
-from zoorkhaneh.train import add_network_arguments, network_configuration
+from zoorkhaneh.config import Device, NetworkConfig, parse_config
 
 ENV_ID = "MountainCar-v0"
 FISHER_DAMPING = 1e-3
+
+
+@dataclass(frozen=True, kw_only=True)
+class FrozenActorConfig(NetworkConfig):
+    """Compare actor architectures against a fixed MountainCar grid critic."""
+
+    grid: Path
+    critic_trace: Path
+    output: Path
+    actor_weights: Path | None = None
+    criterion: Literal["regret", "clone"] = "regret"
+    policy: simplex.Policy = "softmax"
+    regret_gap: rmrl.RegretGap = "squared"
+    # Divide regret by each state's maximum.
+    state_normalize: bool = False
+    # SGD and natural gradient match the first Adam step's Fisher length.
+    actor_optimizer: Literal["adam", "sgd", "natural"] = "adam"
+    updates: int = 8192
+    chunk: int = 64
+    batch_size: int = 256
+    eval_every: int = 512
+    eval_episodes: int = 20
+    eval_seed: int = 100000
+    seed: int = 0
+    lr: float = 0.003
+    device: Device = "gpu"
+    wandb: bool = False
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if (
+            min(
+                self.updates,
+                self.chunk,
+                self.eval_every,
+                self.eval_episodes,
+                self.batch_size,
+            )
+            < 1
+        ):
+            raise ValueError("budgets must be positive")
+        if self.updates % self.chunk or self.eval_every % self.chunk:
+            raise ValueError("budgets must divide into full chunks")
+        if not np.isfinite(self.lr) or self.lr <= 0:
+            raise ValueError("learning rate must be finite and positive")
+        if (self.state_normalize or self.actor_optimizer != "adam") and (
+            self.criterion != "regret"
+            or self.regret_gap != "linear"
+            or (self.state_normalize and self.actor_optimizer != "adam")
+        ):
+            raise ValueError("interventions are separate experiments on linear regret")
+
+        if self.policy != "softmax" and (
+            self.criterion != "regret"
+            or self.regret_gap != "squared"
+            or self.state_normalize
+            or self.actor_optimizer != "adam"
+            or self.actor_weights
+        ):
+            raise ValueError(
+                "simplex benchmark is a cold-start squared-regret comparison with Adam"
+            )
 
 
 def categorical_fisher(logits_fn, actor):
@@ -58,70 +121,7 @@ def policy_direction(fisher, grad, optimizer):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    add_network_arguments(parser)
-    parser.add_argument("--grid", type=Path, required=True)
-    parser.add_argument("--critic-trace", type=Path, required=True)
-    parser.add_argument("--actor-weights", type=Path)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--criterion", choices=("regret", "clone"), default="regret")
-    parser.add_argument("--policy", choices=simplex.POLICIES, default="softmax")
-    parser.add_argument("--regret-gap", choices=rmrl.REGRET_GAPS, default="squared")
-    parser.add_argument(
-        "--state-normalize",
-        action="store_true",
-        help="divide regret by each state's maximum",
-    )
-    parser.add_argument(
-        "--actor-optimizer",
-        choices=("adam", "sgd", "natural"),
-        default="adam",
-        help="SGD and natural gradient match the first Adam step's Fisher length",
-    )
-    parser.add_argument("--updates", type=int, default=8192)
-    parser.add_argument("--chunk", type=int, default=64)
-    parser.add_argument("--batch-size", type=int, default=256)
-    parser.add_argument("--eval-every", type=int, default=512)
-    parser.add_argument("--eval-episodes", type=int, default=20)
-    parser.add_argument("--eval-seed", type=int, default=100000)
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--lr", type=float, default=0.003)
-    parser.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
-    parser.add_argument("--wandb", action="store_true")
-    args = parser.parse_args()
-    if (
-        min(
-            args.updates,
-            args.chunk,
-            args.eval_every,
-            args.eval_episodes,
-            args.batch_size,
-        )
-        < 1
-    ):
-        parser.error("budgets must be positive")
-    if args.updates % args.chunk or args.eval_every % args.chunk:
-        parser.error("budgets must divide into full chunks")
-    if not np.isfinite(args.lr) or args.lr <= 0:
-        parser.error("learning rate must be finite and positive")
-    if (args.state_normalize or args.actor_optimizer != "adam") and (
-        args.criterion != "regret"
-        or args.regret_gap != "linear"
-        or (args.state_normalize and args.actor_optimizer != "adam")
-    ):
-        parser.error("interventions are separate experiments on linear regret")
-
-    if args.policy != "softmax" and (
-        args.criterion != "regret"
-        or args.regret_gap != "squared"
-        or args.state_normalize
-        or args.actor_optimizer != "adam"
-        or args.actor_weights
-    ):
-        parser.error(
-            "simplex benchmark is a cold-start squared-regret comparison with Adam"
-        )
-
+    args = parse_config(FrozenActorConfig)
     data = replay_io.load(args.grid, ENV_ID)
     states, source, multiplicity = np.unique(
         data.obs, axis=0, return_inverse=True, return_counts=True
@@ -134,9 +134,7 @@ def main() -> None:
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     opt = optax.adam(args.lr)
-    model = rmrl.Model(
-        2, 3, True, critic="direct", policy=args.policy, **network_configuration(args)
-    )
+    model = args.model(2, 3, True, critic="direct", policy=args.policy)
     fixed = rmrl.Model(2, 3, True, critic="direct", architecture="tanh")
     with jax.default_device(device):
         template = learner.init(fixed, opt, jax.random.key(0))
@@ -297,7 +295,7 @@ def main() -> None:
             )
     with ExitStack() as stack:
         config = {
-            **vars(args),
+            **asdict(args),
             "actor_parameters": parameter_count(actor),
             "critic_parameters": parameter_count(frozen),
             "actor_step_size": step_size,

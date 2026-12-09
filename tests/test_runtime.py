@@ -1,10 +1,48 @@
 import itertools
 
-from zoorkhaneh.train import parser, train
+from zoorkhaneh.config import TrainConfig, parse_config
+from zoorkhaneh.train import train
+
+
+def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
+    args = parse_config(
+        TrainConfig,
+        [
+            "--env",
+            "MountainCar-v0",
+            "--hidden",
+            "16",
+            "32",
+            "--load-replay",
+            "a.npz",
+            "--load-replay",
+            "b.npz",
+            "--offline-updates",
+            "5",
+            "--mode",
+            "single-exact",
+            "--critic",
+            "direct",
+            "--policy",
+            "simplex-transfer",
+            "--wandb",
+        ],
+    )
+    assert args == TrainConfig(
+        env="MountainCar-v0",
+        hidden=(16, 32),
+        load_replay=("a.npz", "b.npz"),
+        offline_updates=5,
+        mode="single-exact",
+        critic="direct",
+        policy="simplex-transfer",
+        wandb=True,
+    )
 
 
 def test_async_cpu_smoke():
-    args = parser().parse_args(
+    args = parse_config(
+        TrainConfig,
         [
             "--device",
             "cpu",
@@ -27,7 +65,7 @@ def test_async_cpu_smoke():
             "8",
             "--eval-episodes",
             "0",
-        ]
+        ],
     )
     records = []
     accepted = []
@@ -118,8 +156,8 @@ def test_collector_failure_reaches_training_thread(monkeypatch):
         raise SystemExit("collector failed")
 
     monkeypatch.setattr(collector, "collect", fail)
-    args = parser().parse_args(
-        ["--device", "cpu", "--capacity", "32", "--eval-episodes", "0"]
+    args = parse_config(
+        TrainConfig, ["--device", "cpu", "--capacity", "32", "--eval-episodes", "0"]
     )
     with pytest.raises(SystemExit, match="collector failed"):
         train(args)
@@ -144,7 +182,8 @@ def test_preload_and_save_replay(tmp_path):
         env.close()
     b = replay.Batch(*(np.stack(xs) for xs in zip(*rows)))
     replay_io.save(path, b, "CartPole-v1")
-    args = parser().parse_args(
+    args = parse_config(
+        TrainConfig,
         [
             "--device",
             "cpu",
@@ -170,7 +209,7 @@ def test_preload_and_save_replay(tmp_path):
             str(path),
             "--save-replay",
             str(output),
-        ]
+        ],
     )
     result = train(args, lambda _: None)
     assert result["env_steps"] == 8
@@ -206,7 +245,8 @@ def test_frozen_training(tmp_path, monkeypatch):
         "evaluate",
         lambda *a: {"eval/sample_mean_return": 1.0, "eval/actor_mean_return": 2.0},
     )
-    args = parser().parse_args(
+    args = parse_config(
+        TrainConfig,
         [
             "--device",
             "cpu",
@@ -232,7 +272,7 @@ def test_frozen_training(tmp_path, monkeypatch):
             str(path),
             "--save-replay",
             str(output),
-        ]
+        ],
     )
     records, progress = [], []
     result = train(args, records.append, progress_update=progress.append)
@@ -253,6 +293,5 @@ def test_frozen_training(tmp_path, monkeypatch):
 def test_frozen_requires_replay():
     import pytest
 
-    args = parser().parse_args(["--offline-updates", "10"])
     with pytest.raises(ValueError, match="requires.*--load-replay"):
-        train(args)
+        TrainConfig(offline_updates=10)
