@@ -2,20 +2,12 @@
 
 import os
 
-# The viewer must never reserve accelerator memory.
-if __name__ == "__main__":
-    os.environ["JAX_PLATFORMS"] = "cpu"
-
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 
 import gymnasium as gym
-import jax
 import numpy as np
-
-from . import actor_io, collector, rmrl
-from .config import parse_config
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -26,6 +18,13 @@ class ViewConfig:
 
 
 def main() -> None:
+    # Set the backend before importing JAX or any model modules.
+    os.environ["JAX_PLATFORMS"] = "cpu"
+    import jax
+
+    from . import actor_io, collector, rmrl
+    from .config import parse_config
+
     args = parse_config(ViewConfig)
     path = Path(args.actor_path)
     while not path.exists():
@@ -69,6 +68,8 @@ def main() -> None:
                     actions.native(np.asarray(action)[0])
                 )
                 score += float(reward)
+                if not getattr(env.unwrapped, "isopen", True):
+                    break
                 if terminated or truncated:
                     print(f"actor={current.snapshot.version} return={score:.2f}", flush=True)
                     obs, _ = env.reset()
