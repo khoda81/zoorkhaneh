@@ -1,12 +1,13 @@
 """Dense and residual networks with static architecture and array-only weights."""
 
 from collections.abc import Sequence
+from math import isqrt
 from typing import Literal, NamedTuple, get_args, overload
 
 import jax
 import jax.numpy as jnp
 
-type Architecture = Literal["tanh", "silu", "resnet", "pre-ln-resnet", "affine-resnet"]
+type Architecture = Literal["tanh", "silu", "resnet", "pre-ln-resnet", "affine-resnet", "cnn"]
 type Initializer = Literal["native", "legacy"]
 
 ARCHITECTURES = get_args(Architecture.__value__)
@@ -25,6 +26,22 @@ def init(
     architecture: str,
     initializer: str,
 ) -> Weights:
+    if architecture == "cnn":
+        side = isqrt(sizes[0])
+        if side < 8 or side * side != sizes[0]:
+            raise ValueError("cnn requires flattened square grayscale observations")
+        *conv_keys, dense_key = jax.random.split(key, 4)
+        channels = (1, 16, 32, 64)
+        conv = []
+        for k, source, target in zip(conv_keys, channels[:-1], channels[1:]):
+            limit = (6 if initializer == "native" else 1)**0.5 / (9 * source)**0.5
+            w = jax.random.uniform(
+                k, (3, 3, source, target), minval=-limit, maxval=limit
+            )
+            conv.append((w, jnp.zeros(target, jnp.float32)))
+            side = (side + 1) // 2
+        dense = init(dense_key, (side * side * channels[-1], *sizes[1:]), "silu", initializer)
+        return Weights((*conv, *dense.affine), dense.norm)
     keys = jax.random.split(key, len(sizes) - 1)
     layers = []
     for i, (k, source, target) in enumerate(zip(keys, sizes[:-1], sizes[1:])):
@@ -90,6 +107,27 @@ def forward(
     record: bool = False,
 ) -> jax.Array | ForwardTrace:
     """Optionally return preactivations, activations, and residual states."""
+    if architecture == "cnn":
+        if x is None or first_affine is not None:
+            raise ValueError("cnn requires observations rather than precomputed affine inputs")
+        leading = x.shape[:-1]
+        side = isqrt(x.shape[-1])
+        x = x.reshape((-1, side, side, 1))
+        layers = []
+        for w, bias in weights.affine[:3]:
+            pre = jax.lax.conv_general_dilated(
+                x, w, (2, 2), "SAME", dimension_numbers=("NHWC", "HWIO", "NHWC")
+            ) + bias
+            x = jax.nn.silu(pre)
+            if record:
+                shape = (*leading, *x.shape[1:])
+                layers.append(LayerActivations(pre.reshape(shape), x.reshape(shape), x.reshape(shape)))
+        x = x.reshape((*leading, -1))
+        dense = forward(Weights(weights.affine[3:], weights.norm), x, "silu", record=record)
+        if record:
+            assert isinstance(dense, ForwardTrace)
+            return ForwardTrace(dense.output, (*layers, *dense.layers))
+        return dense
     if first_affine is None:
         assert x is not None
         w, bias = weights.affine[0]
