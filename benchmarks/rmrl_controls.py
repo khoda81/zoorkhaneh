@@ -15,7 +15,6 @@ from tqdm.auto import tqdm
 
 from benchmarks.rmrl_dynamics import evaluation, logger
 from zoorkhaneh import collector, replay, replay_io, rmrl
-from zoorkhaneh.record import normalize
 from zoorkhaneh.train import add_network_arguments, network_configuration
 
 
@@ -65,11 +64,11 @@ def controller(env):
             raise ValueError(f"no hand-coded policy for {env.spec.id}")
 
 
-def collect(args):
+def collect(args: argparse.Namespace) -> None:
     rng = np.random.default_rng(args.seed)
     args.output.mkdir(parents=True, exist_ok=False)
     with gym.make(args.env) as env:
-        actions = collector.ActionSpace.from_env(env)
+        actions = collector.ActionSpace(env.action_space)
         for label, base, n, store in (
             ("eval", 100000, 20, False),
             ("clean", 1000, args.episodes, True),
@@ -82,7 +81,7 @@ def collect(args):
                 total = 0.0
                 length = 0
                 while True:
-                    a = normalize(actions, policy(s))
+                    a = actions.normalize(policy(s))
                     if label == "mixed" and rng.random() < args.epsilon:
                         a = actions.random(rng, 1)[0]
                     sn, r, term, trunc, _ = env.step(actions.native(a))
@@ -133,10 +132,14 @@ def imitation_loss(model, actor, obs, act):
     return loss
 
 
-def mountain_grid(path, side):
+def mountain_grid(path: Path, side: int) -> None:
     """Use every action at a Cartesian grid of nonterminal MountainCar observations."""
+    from gymnasium.envs.classic_control.mountain_car import MountainCarEnv
+
     with gym.make("MountainCar-v0") as env:
         core = env.unwrapped
+        assert isinstance(core, MountainCarEnv)
+        actions = collector.ActionSpace(env.action_space)
         env.reset(seed=0)
         positions = np.linspace(
             core.min_position, core.goal_position, side, endpoint=False
@@ -145,7 +148,7 @@ def mountain_grid(path, side):
         rows = []
         for pos in tqdm(positions, desc="MountainCar grid", unit="position"):
             for velocity in velocities:
-                for act in range(env.action_space.n):
+                for act in range(actions.dim):
                     core.state = (pos, velocity)
                     successor, reward, terminated, _, _ = core.step(act)
                     rows.append(
@@ -161,14 +164,16 @@ def mountain_grid(path, side):
         replay_io.save(path, data, "MountainCar-v0")
 
 
-def train(args):
+def train(args: argparse.Namespace) -> None:
     with ExitStack() as stack:
         envs = [
             stack.enter_context(gym.make(args.env)) for _ in range(args.eval_episodes)
         ]
-        actions = collector.ActionSpace.from_env(envs[0])
+        actions = collector.ActionSpace(envs[0].action_space)
+        observation_shape = envs[0].observation_space.shape
+        assert observation_shape is not None
         model = rmrl.Model(
-            envs[0].observation_space.shape[0],
+            observation_shape[0],
             actions.dim,
             actions.discrete,
             **network_configuration(args),
@@ -275,7 +280,7 @@ def train(args):
         )
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     subs = parser.add_subparsers(dest="method", required=True)
     generate = subs.add_parser("collect")

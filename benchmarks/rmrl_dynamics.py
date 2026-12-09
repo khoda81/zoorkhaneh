@@ -5,6 +5,7 @@ from contextlib import ExitStack
 from functools import partial
 from pathlib import Path
 from time import monotonic
+from typing import cast
 
 import gymnasium as gym
 import jax
@@ -368,7 +369,7 @@ def summarize_probe(values, diffs, batch):
     return result
 
 
-def main():
+def main() -> None:
     cli = parser()
     cli.description = __doc__
     cli.add_argument("--output", type=Path, required=True)
@@ -417,9 +418,11 @@ def main():
             stack.enter_context(gym.make(args.env)) for _ in range(args.eval_episodes)
         ]
         env = eval_envs[0]
-        actions = collector.ActionSpace.from_env(env)
+        actions = collector.ActionSpace(env.action_space)
+        observation_shape = env.observation_space.shape
+        assert observation_shape is not None
         model = rmrl.Model(
-            env.observation_space.shape[0],
+            observation_shape[0],
             actions.dim,
             actions.discrete,
             bins=args.policy_bins,
@@ -430,8 +433,11 @@ def main():
         if args.freeze:
             base = opt
 
-            def freeze_step(grads, state, params):
-                delta, state = base.update(grads, state, params)
+            def freeze_step(
+                updates: optax.Updates, state: optax.OptState, params: optax.Params | None = None,
+            ) -> tuple[optax.Updates, optax.OptState]:
+                change, state = base.update(updates, state, params)
+                delta = cast(rmrl.Params, change)
                 zeros = jax.tree.map(jnp.zeros_like, delta)
                 if args.freeze == "actor":
                     return delta._replace(actor=zeros.actor), state
@@ -510,6 +516,7 @@ def main():
             ids = np.arange(len(data.reward))
         else:
             ids = np.unique(np.concatenate((ids, terminals)))
+        ids = np.asarray(ids, dtype=np.intp)
         probe = replay.Batch(*(x[ids] for x in data))
         device_probe = jax.device_put(probe, device)
         if args.trace:
@@ -607,9 +614,11 @@ def main():
                     break
                 count = min(args.update_chunk, args.offline_updates - update)
                 started = monotonic()
-                state, metrics = (
-                    run_chunk if count == args.update_chunk else run_tail
-                )(state, memory)
+                run = run_chunk
+                if count != args.update_chunk:
+                    assert run_tail is not None
+                    run = run_tail
+                state, metrics = run(state, memory)
                 jax.block_until_ready(metrics)
                 elapsed = monotonic() - started
                 learner_s += elapsed

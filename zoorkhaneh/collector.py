@@ -1,66 +1,95 @@
 """CPU environments and batched inference; no learner or replay mutation."""
-from dataclasses import dataclass
-from queue import Full
-from threading import Lock
+from collections.abc import Sequence
+from queue import Full, Queue, SimpleQueue
+from threading import Event, Lock
+from typing import NamedTuple, SupportsInt, cast
 
 import gymnasium as gym
 import jax
 import numpy as np
+from numpy.typing import ArrayLike
 
 from . import replay, rmrl
 
 
-@dataclass(frozen=True)
 class ActionSpace:
-    dim: int
-    discrete: bool
-    low: object = None
-    high: object = None
-
-    @classmethod
-    def from_env(cls, env):
-        space = env.action_space
-        if isinstance(space, gym.spaces.Discrete) and space.start == 0:
-            return cls(int(space.n), True)
-        if (isinstance(space, gym.spaces.Box) and len(space.shape) == 1
+    def __init__(self, space: gym.Space) -> None:
+        if not (
+            (isinstance(space, gym.spaces.Discrete) and space.start == 0)
+            or (
+                isinstance(space, gym.spaces.Box) and len(space.shape) == 1
                 and np.isfinite(space.low).all() and np.isfinite(space.high).all()
-                and np.all(space.high > space.low)):
-            return cls(space.shape[0], False, space.low, space.high)
-        raise ValueError("expected zero-based Discrete or bounded flat Box actions")
+                and np.all(space.low < space.high)
+            )
+        ):
+            raise ValueError("expected zero-based Discrete or bounded flat Box actions")
+        self._space = space
 
-    def native(self, a):
-        if self.discrete:
-            return int(a)
-        return (self.low + (np.clip(a, -1., 1.) + 1.) *
-                (self.high - self.low) / 2).astype(self.low.dtype)
+    @property
+    def dim(self) -> int:
+        space = self._space
+        return int(space.n) if isinstance(space, gym.spaces.Discrete) else space.shape[0]
 
-    def random(self, rng, count):
+    @property
+    def discrete(self) -> bool:
+        return isinstance(self._space, gym.spaces.Discrete)
+
+    def native(self, action: ArrayLike) -> int | np.ndarray:
+        space = self._space
+        if isinstance(space, gym.spaces.Discrete):
+            return int(cast(SupportsInt, action))
+        return (space.low + (np.clip(action, -1., 1.) + 1.) *
+                (space.high - space.low) / 2).astype(space.dtype)
+
+    def normalize(self, action: ArrayLike) -> np.int32 | np.ndarray:
+        space = self._space
+        if isinstance(space, gym.spaces.Discrete):
+            return np.int32(cast(SupportsInt, action))
+        return np.clip(2 * (np.asarray(action) - space.low) / (space.high - space.low) - 1,
+                       -1, 1).astype(np.float32)
+
+    def random(self, rng: np.random.Generator, count: int) -> np.ndarray:
         if self.discrete:
             return rng.integers(self.dim, size=count, dtype=np.int32)
         return rng.uniform(-1, 1, (count, self.dim)).astype(np.float32)
 
 
+type ActorSnapshot = tuple[int, rmrl.Actor]
+type ExperienceChunk = tuple[int, replay.Step[np.ndarray]]
+
+
+class EpisodeEnd(NamedTuple):
+    """Rollout totals with the actor version used for the last step."""
+
+    env_step: int
+    actor_version: int
+    episode_return: float
+    length: int
+    terminated: bool
+    truncated: bool
+
+
 class Mailbox:
     """Immutable versioned actor snapshots, latest-only. No waiting for new weights."""
-    def __init__(self, value):
+    def __init__(self, value: ActorSnapshot) -> None:
         self._value = value
         self._lock = Lock()
 
-    def get(self):
+    def get(self) -> ActorSnapshot:
         with self._lock:
             return self._value
 
-    def publish(self, value):
+    def publish(self, value: ActorSnapshot) -> None:
         with self._lock:
             self._value = value
 
 
-def cpu_snapshot(actor, cpu):
+def cpu_snapshot[T: (rmrl.Actor, rmrl.Params)](tree: T, cpu: jax.Device) -> T:
     """Run in publisher thread. Device-to-host readiness is not a learner wait."""
-    return jax.tree.map(lambda x: jax.device_put(np.asarray(x), cpu), actor)
+    return jax.tree.map(lambda x: jax.device_put(np.asarray(x), cpu), tree)
 
 
-def _put(queue, value, stop):
+def _put(queue: Queue[ExperienceChunk], value: ExperienceChunk, stop: Event) -> bool:
     while not stop.is_set():
         try:
             queue.put(value, timeout=.05)
@@ -70,8 +99,12 @@ def _put(queue, value, stop):
     return False
 
 
-def collect(envs, initial_obs, actions, model, mailbox, queue, stop,
-            *, steps, warmup, epsilon, chunk, seed, cpu, events):
+def collect(
+    envs: Sequence[gym.Env], initial_obs: np.ndarray, actions: ActionSpace,
+    model: rmrl.Model, mailbox: Mailbox, queue: Queue[ExperienceChunk], stop: Event,
+    *, steps: int, warmup: int, epsilon: float, chunk: int, seed: int,
+    cpu: jax.Device, events: SimpleQueue[EpisodeEnd],
+) -> int:
     """Single CPU owner of environment lanes. Queue entries own their arrays."""
     rng = np.random.default_rng(seed)
     obs = initial_obs.copy()
@@ -86,7 +119,7 @@ def collect(envs, initial_obs, actions, model, mailbox, queue, stop,
             version, actor = mailbox.get()
             rows = []
             for _ in range(chunk):
-                if collected >= steps or stop.is_set():
+                if steps <= collected or stop.is_set():
                     break
                 key, sub = jax.random.split(key)
                 if collected < warmup:
@@ -106,8 +139,14 @@ def collect(envs, initial_obs, actions, model, mailbox, queue, stop,
                     returns[i] += r
                     lengths[i] += 1
                     if term or trunc:
-                        events.put((collected + i + 1, version, float(returns[i]),
-                                    int(lengths[i]), bool(term), bool(trunc)))
+                        events.put(EpisodeEnd(
+                            env_step=collected + i + 1,
+                            actor_version=version,
+                            episode_return=float(returns[i]),
+                            length=int(lengths[i]),
+                            terminated=bool(term),
+                            truncated=bool(trunc),
+                        ))
                         returns[i], lengths[i] = 0., 0
                         sn = np.array(env.reset()[0], dtype=np.float32, copy=True)
                     reset_obs.append(sn)
@@ -123,7 +162,10 @@ def collect(envs, initial_obs, actions, model, mailbox, queue, stop,
     return collected
 
 
-def evaluate(env_id, model, actions, actor, cpu, episodes, seed):
+def evaluate(
+    env_id: str, model: rmrl.Model, actions: ActionSpace, actor: rmrl.Actor,
+    cpu: jax.Device, episodes: int, seed: int,
+) -> dict[str, int | float | list[float]]:
     """Independent CPU evaluation of an immutable published actor."""
     env = gym.make(env_id)
     try:
@@ -131,7 +173,7 @@ def evaluate(env_id, model, actions, actor, cpu, episodes, seed):
             sample = jax.jit(lambda s, k: rmrl.draw(model, actor, s, k)[0])
             greedy = jax.jit(lambda s: rmrl.greedy(model, actor, s))
             key = jax.device_put(jax.random.key(seed), cpu)
-            result = {}
+            result: dict[str, int | float | list[float]] = {}
             for mode in ("sample", "actor"):
                 scores = []
                 terminated = truncated = 0
@@ -143,7 +185,7 @@ def evaluate(env_id, model, actions, actor, cpu, episodes, seed):
                         key, sub = jax.random.split(key)
                         a = sample(x, sub) if mode == "sample" else greedy(x)
                         s, r, term, trunc, _ = env.step(actions.native(np.asarray(a)[0]))
-                        total += r
+                        total += float(r)
                         if term or trunc:
                             terminated += int(term)
                             truncated += int(trunc)

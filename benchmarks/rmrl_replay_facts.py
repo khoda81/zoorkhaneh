@@ -8,7 +8,7 @@ import gymnasium as gym
 import jax
 import numpy as np
 
-from zoorkhaneh import replay, replay_io
+from zoorkhaneh import collector, replay, replay_io
 
 
 def observed_graph(batch, gamma=0.99):
@@ -85,7 +85,7 @@ def summary(path, verify):
     }
     if verify:
         with gym.make(env_id) as env:
-            dim = env.action_space.n if b.act.ndim == 1 else b.act.shape[-1]
+            dim = collector.ActionSpace(env.action_space).dim if b.act.ndim == 1 else b.act.shape[-1]
         nodes = len(b.reward) + len(chains) + 32
         memory = replay_io.seed(
             np.zeros((8, b.obs.shape[1]), np.float32),
@@ -109,7 +109,7 @@ def summary(path, verify):
     return result
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, nargs="+")
     parser.add_argument("--round-trip", action="store_true")

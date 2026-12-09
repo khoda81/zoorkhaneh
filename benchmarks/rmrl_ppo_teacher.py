@@ -35,7 +35,7 @@ def rollouts(env, policy, seed, episodes, noise, rows):
     return returns
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env", required=True, choices=("HalfCheetah-v5", "Hopper-v5"))
     parser.add_argument("--steps", type=int, default=204800)
@@ -63,7 +63,7 @@ def main():
         class Track(BaseCallback):
             best = -np.inf
 
-            def _on_step(self):
+            def _on_step(self) -> bool:
                 bar.update(self.num_timesteps - bar.n)
                 if self.num_timesteps % 20480 == 0:
                     scores = rollouts(env, self.model, 90000, 5, 0, None)

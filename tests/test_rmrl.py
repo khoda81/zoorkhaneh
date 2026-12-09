@@ -30,7 +30,7 @@ def test_current_gap_survives_terminal_and_zero_discount():
     b = replay.Batch(s, jnp.arange(32)%3, jnp.ones(32),
                      jnp.zeros(32, bool), s+100.)
     for mode in ("exact", "double"):
-        def objective(p, batch, gamma):
+        def objective(p, batch, gamma, mode=mode):
             return rmrl.loss(model, p, batch, k, gamma, mode)
         x, m = objective(p, b, .99)
         y, n = objective(p, b._replace(next_obs=s-100.), 0.)

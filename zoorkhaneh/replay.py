@@ -9,6 +9,7 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 from jax import lax, random
+from jax.typing import ArrayLike, DTypeLike
 
 EMPTY = 0
 TERMINAL = 2
@@ -17,48 +18,51 @@ LINK_BIT = 2
 BOOTSTRAP_BIT = 1
 
 
-class Storage(NamedTuple):
-    obs: jax.Array
-    act: jax.Array
-    reward: jax.Array
+class Storage[A = jax.Array](NamedTuple):
+    obs: A
+    act: A
+    reward: A
 
 
-class Index(NamedTuple):
-    edge: jax.Array
-    head: jax.Array
-    extent: jax.Array
-    size: jax.Array
+class Index[A = jax.Array](NamedTuple):
+    edge: A
+    head: A
+    extent: A
+    size: A
 
 
-class Replay(NamedTuple):
-    index: Index
-    storage: Storage
+class Replay[A = jax.Array](NamedTuple):
+    index: Index[A]
+    storage: Storage[A]
 
 
-class Batch(NamedTuple):
-    obs: jax.Array
-    act: jax.Array
-    reward: jax.Array
-    bootstrap: jax.Array
-    next_obs: jax.Array
+class Batch[A = jax.Array](NamedTuple):
+    obs: A
+    act: A
+    reward: A
+    bootstrap: A
+    next_obs: A
 
 
-class Step(NamedTuple):
-    act: jax.Array
-    reward: jax.Array
-    next_obs: jax.Array
-    terminated: jax.Array
-    truncated: jax.Array
-    reset_obs: jax.Array
+class Step[A = jax.Array](NamedTuple):
+    act: A
+    reward: A
+    next_obs: A
+    terminated: A
+    truncated: A
+    reset_obs: A
 
 
-def init(initial_obs, capacity, action_shape=(), action_dtype=jnp.float32):
+def init(
+    initial_obs: ArrayLike, capacity: int, action_shape: tuple[int, ...] = (),
+    action_dtype: DTypeLike = jnp.float32,
+) -> Replay:
     """Capacity counts nodes, including resets, and must divide into lanes."""
     initial_obs = jnp.asarray(initial_obs)
     lanes = initial_obs.shape[0]
     if lanes < 1 or capacity % lanes or capacity // lanes < 3:
         raise ValueError("capacity must be divisible by lanes, >=3 nodes/lane")
-    if capacity >= 2**31:
+    if 2**31 <= capacity:
         raise ValueError("capacity must fit in signed int32")
     shape = (capacity // lanes, lanes)
     return Replay(
@@ -71,7 +75,7 @@ def init(initial_obs, capacity, action_shape=(), action_dtype=jnp.float32):
     )
 
 
-def _lane_where(mask, yes, no):
+def _lane_where(mask: jax.Array, yes: jax.Array, no: jax.Array) -> jax.Array:
     return jnp.where(mask.reshape(mask.shape + (1,) * (yes.ndim - mask.ndim)), yes, no)
 
 
@@ -109,12 +113,14 @@ def append(replay: Replay, step: Step) -> Replay:
 
 
 @partial(jax.jit, donate_argnums=(0,))
-def append_many(replay, steps):
+def append_many(replay: Replay, steps: Step) -> Replay:
     """Time-major fixed-size chunk. The previous replay handle is donated."""
     return lax.scan(lambda r, step: (append(r, step), None), replay, steps)[0]
 
 
-def sample_indices(index, key, batch_size):
+def sample_indices(
+    index: Index, key: jax.Array, batch_size: int,
+) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
     """Uniform IID draws with replacement. PRECONDITION: index.size > 0.
 
     Device-side rejection over occupied high-water rows. A uint32 rejection
@@ -125,12 +131,12 @@ def sample_indices(index, key, batch_size):
     bound = (index.extent * lanes).astype(jnp.uint32)
     threshold = (jnp.uint32(0) - bound) % bound
 
-    def body(carry):
+    def body(carry: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
         key, chosen = carry
         key, sub = random.split(key)
         bits = random.bits(sub, chosen.shape, dtype=jnp.uint32)
         cand = (bits % bound).astype(jnp.int32)
-        valid = ((bits >= threshold)
+        valid = ((threshold <= bits)
                  & ((index.edge[cand // lanes, cand % lanes] & LINK_BIT) != 0))
         return key, jnp.where((chosen < 0) & valid, cand, chosen)
 
@@ -140,7 +146,7 @@ def sample_indices(index, key, batch_size):
     return key, (chosen // lanes, chosen % lanes)
 
 
-def gather(replay, indices):
+def gather(replay: Replay, indices: tuple[jax.Array, jax.Array]) -> Batch:
     i, s = replay
     row, lane = indices
     dst = ((row + 1) % i.edge.shape[0], lane)
@@ -151,7 +157,7 @@ def gather(replay, indices):
 
 
 @partial(jax.jit, static_argnames=("batch_size",))
-def sample(replay, key, batch_size):
+def sample(replay: Replay, key: jax.Array, batch_size: int) -> tuple[jax.Array, Batch]:
     """Call only with a nonempty replay. Use host warmup before dispatch."""
     key, indices = sample_indices(replay.index, key, batch_size)
     return key, gather(replay, indices)

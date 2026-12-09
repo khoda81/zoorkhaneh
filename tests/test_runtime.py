@@ -28,6 +28,7 @@ def test_collector_preserves_both_end_flags():
     from queue import Queue, SimpleQueue
     from threading import Event
 
+    import gymnasium as gym
     import jax
     import numpy as np
 
@@ -38,7 +39,7 @@ def test_collector_preserves_both_end_flags():
             self.term, self.trunc = term, trunc
             self.t = 0
 
-        def step(self, action):
+        def step(self, _action):
             self.t += 1
             end = self.t == 2
             return np.array([self.t]), 1., end and self.term, end and self.trunc, {}
@@ -51,16 +52,31 @@ def test_collector_preserves_both_end_flags():
     envs = [Lane(True, False), Lane(False, True), Lane(True, True)]
     incoming, events = Queue(), SimpleQueue()
     collected = collector.collect(
-        envs, np.zeros((3, 1), np.float32), collector.ActionSpace(2, True),
-        rmrl.Model(1, 2, True), collector.Mailbox((0, None)), incoming, Event(),
+        envs, np.zeros((3, 1), np.float32), collector.ActionSpace(gym.spaces.Discrete(2)),
+        rmrl.Model(1, 2, True), collector.Mailbox((0, ())), incoming, Event(),
         steps=18, warmup=18, epsilon=0., chunk=3, seed=0, cpu=cpu, events=events)
     chunks = [incoming.get_nowait()[1] for _ in range(incoming.qsize())]
     episodes = [events.get_nowait() for _ in range(events.qsize())]
     assert collected == 18
     assert len(episodes) == 9
-    assert sum(int(c.terminated.sum()) for c in chunks) == sum(e[4] for e in episodes) == 6
-    assert sum(int(c.truncated.sum()) for c in chunks) == sum(e[5] for e in episodes) == 6
-    assert sum(e[4] and e[5] for e in episodes) == 3
+    assert sum(int(c.terminated.sum()) for c in chunks) == sum(e.terminated for e in episodes) == 6
+    assert sum(int(c.truncated.sum()) for c in chunks) == sum(e.truncated for e in episodes) == 6
+    assert sum(e.terminated and e.truncated for e in episodes) == 3
+    assert all(e.length == 2 and e.episode_return == 2.0 for e in episodes)
+
+
+def test_collector_failure_reaches_training_thread(monkeypatch):
+    import pytest
+
+    from zoorkhaneh import collector
+
+    def fail(*_args, **_kwargs):
+        raise SystemExit("collector failed")
+
+    monkeypatch.setattr(collector, "collect", fail)
+    args = parser().parse_args(["--device", "cpu", "--capacity", "32", "--eval-episodes", "0"])
+    with pytest.raises(SystemExit, match="collector failed"):
+        train(args)
 
 
 def test_preload_and_save_replay(tmp_path):
@@ -107,7 +123,7 @@ def test_frozen_training(tmp_path, monkeypatch):
                      np.zeros((3, 4), np.float32))
     replay_io.save(path, b, "CartPole-v1")
 
-    def forbidden(*args, **kwargs):
+    def forbidden(*_args, **_kwargs):
         raise AssertionError("frozen replay must not collect or insert transitions")
 
     monkeypatch.setattr(collector, "collect", forbidden)

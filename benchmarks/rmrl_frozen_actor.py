@@ -57,7 +57,7 @@ def policy_direction(fisher, grad, optimizer):
     return direction, relative_error
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     add_network_arguments(parser)
     parser.add_argument("--grid", type=Path, required=True)
@@ -298,7 +298,7 @@ def main():
         envs = [
             stack.enter_context(gym.make(ENV_ID)) for _ in range(args.eval_episodes)
         ]
-        space = collector.ActionSpace.from_env(envs[0])
+        space = collector.ActionSpace(envs[0].action_space)
         with jax.default_device(cpu):
             critic_row = evaluation(
                 envs,

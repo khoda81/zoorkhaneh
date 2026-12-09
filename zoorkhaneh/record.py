@@ -1,15 +1,17 @@
 """Play a Gymnasium environment and record learner-compatible transitions."""
 import argparse
 import json
+from typing import Any, SupportsFloat
 
 import gymnasium as gym
 import numpy as np
+from numpy.typing import ArrayLike
 
 from . import replay, replay_io
 from .collector import ActionSpace
 
 
-def controls(env_id, actions):
+def controls(env_id: str, actions: ActionSpace) -> tuple[dict[str, int | np.ndarray], int | np.ndarray]:
     """A/D control horizontal force or torque; W fires the lander's main engine."""
     if env_id == "CartPole-v1":
         return {"a": 0, "d": 1}, 0
@@ -27,14 +29,7 @@ def controls(env_id, actions):
     raise ValueError("no default controls for this environment; specify --keys and --noop")
 
 
-def normalize(actions, a):
-    if actions.discrete:
-        return np.int32(a)
-    return np.clip(2 * (np.asarray(a) - actions.low) / (actions.high - actions.low) - 1,
-                   -1, 1).astype(np.float32)
-
-
-def main():
+def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--env", required=True)
     p.add_argument("--output", required=True)
@@ -47,39 +42,44 @@ def main():
     from gymnasium.utils.play import play
 
     env = gym.make(args.env, render_mode="rgb_array")
-    rows = []
+    rows: list[tuple[np.ndarray, np.int32 | np.ndarray, np.float32, np.bool_, np.ndarray]] = []
     total = 0.
     try:
-        actions = ActionSpace.from_env(env)
+        actions = ActionSpace(env.action_space)
         if not isinstance(env.observation_space, gym.spaces.Box) or len(env.observation_space.shape) != 1:
             raise ValueError("recording requires flat Box observations")
         if args.keys is None:
             mapping, noop = controls(args.env, actions)
         else:
-            def native(a):
+            def native(a: Any) -> int | np.ndarray:
                 return int(a) if actions.discrete else np.asarray(a, dtype=env.action_space.dtype)
-            mapping = {tuple(k): native(v) for k, v in json.loads(args.keys).items()}
+            mapping = {k: native(v) for k, v in json.loads(args.keys).items()}
             noop = native(json.loads(args.noop))
-        mapping = {tuple(k): v for k, v in mapping.items()}
+        key_actions: dict[tuple[str | int, ...] | str | int, int | np.ndarray] = {
+            tuple(k): v for k, v in mapping.items()
+        }
         if not env.action_space.contains(noop):
             raise ValueError("invalid noop action")
 
-        def record(s, sn, a, r, term, trunc, info):
+        def record(
+            s: np.ndarray | tuple[np.ndarray, dict[str, Any]], sn: np.ndarray,
+            a: ArrayLike, r: SupportsFloat, term: bool, trunc: bool, _: dict[str, Any],
+        ) -> None:
             nonlocal total
             # Some Gymnasium play versions pass the reset (obs, info) pair.
             if isinstance(s, tuple) and len(s) == 2 and isinstance(s[1], dict):
                 s = s[0]
-            rows.append(replay.Batch(np.array(s, np.float32, copy=True), normalize(actions, a),
+            rows.append((np.array(s, np.float32, copy=True), actions.normalize(a),
                                      np.float32(r), np.bool_(not term),
                                      np.array(sn, np.float32, copy=True)))
-            total += r
+            total += float(r)
             if term or trunc:
                 print(f"return={total:.2f} terminated={term} truncated={trunc}")
                 total = 0.
 
         print("A/D: left/right, W: main engine (LunarLander). Close window to save.")
         try:
-            play(env, keys_to_action=mapping, noop=noop, fps=args.fps, callback=record)
+            play(env, keys_to_action=key_actions, noop=noop, fps=args.fps, callback=record)
         except KeyboardInterrupt:
             pass
     finally:

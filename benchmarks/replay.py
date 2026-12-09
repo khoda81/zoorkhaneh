@@ -9,7 +9,7 @@ import optax
 from zoorkhaneh import learner, replay, rmrl
 
 
-def main():
+def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
     p.add_argument("--capacity", type=int, default=1_000_000)

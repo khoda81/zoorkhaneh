@@ -6,8 +6,10 @@ import os
 import secrets
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
 from functools import partial
 from pathlib import Path
+from typing import Any, TypedDict
 
 import gymnasium as gym
 import numpy as np
@@ -19,26 +21,29 @@ NAMESPACE = "rose"
 LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32) / 255
 
 
-def flatten(env_id, **kwargs):
+def flatten(env_id: str, **kwargs: Any) -> gym.Env:
     return gym.wrappers.FlattenObservation(gym.make(env_id, **kwargs))
 
 
-def taxi(**kwargs):
+def taxi(**kwargs: Any) -> gym.Env:
+    from gymnasium.envs.toy_text.taxi import TaxiEnv
+
     env = gym.make("Taxi-v4", **kwargs)
     factors = gym.spaces.MultiDiscrete([5, 5, 5, 4])
-    decode = env.unwrapped.decode
+    taxi_env = env.unwrapped
+    assert isinstance(taxi_env, TaxiEnv)
 
-    def encode(state):
-        indices = np.fromiter(decode(state), dtype=np.int64, count=4)
-        return gym.spaces.flatten(factors, indices)
+    def encode(state: int) -> np.ndarray:
+        indices = np.fromiter(taxi_env.decode(state), dtype=np.int64, count=4)
+        return np.asarray(gym.spaces.flatten(factors, indices))
 
     return gym.wrappers.TransformObservation(env, encode, gym.spaces.flatten_space(factors))
 
 
-def car_racing():
+def car_racing() -> gym.Env:
     env = gym.make("CarRacing-v3", continuous=False)
 
-    def grayscale(obs):
+    def grayscale(obs: np.ndarray) -> np.ndarray:
         blocks = obs.reshape(16, 6, 16, 6, 3).mean(axis=(1, 3), dtype=np.float32)
         return (blocks @ LUMA).ravel()
 
@@ -46,13 +51,14 @@ def car_racing():
     return gym.wrappers.TransformObservation(env, grayscale, space)
 
 
-def binned(env_id, bins):
+def binned(env_id: str, bins: int) -> gym.Env:
     return gym.wrappers.DiscretizeAction(gym.make(env_id), bins, multidiscrete=False)
 
 
-def joint_commands(env_id):
+def joint_commands(env_id: str) -> gym.Env:
     env = gym.make(env_id)
     space = env.action_space
+    assert isinstance(space, gym.spaces.Box)
     dofs = space.shape[0]
     coordinated = np.random.default_rng(0).uniform(-1, 1, (31 - dofs, dofs))
     directions = np.concatenate((np.eye(dofs), coordinated))
@@ -63,7 +69,7 @@ def joint_commands(env_id):
     return gym.wrappers.TransformAction(env, commands.__getitem__, gym.spaces.Discrete(len(commands)))
 
 
-ADAPTED = {
+ADAPTED: dict[str, Callable[..., gym.Env]] = {
     "Blackjack-v1": partial(flatten, "Blackjack-v1"),
     "FrozenLake-v1": partial(flatten, "FrozenLake-v1", is_slippery=True),
     "FrozenLakeDeterministic-v1": partial(flatten, "FrozenLake-v1", is_slippery=False),
@@ -95,7 +101,7 @@ ADAPTED = {
 }
 
 
-def register_environments():
+def register_environments() -> None:
     for task, factory in ADAPTED.items():
         gym.register(
             id=f"{NAMESPACE}/{task}", entry_point=factory,
@@ -103,7 +109,16 @@ def register_environments():
         )
 
 
-def jobs(steps):
+class Job(TypedDict):
+    name: str
+    seed: int
+    task: str
+    policy: str
+    wandb_id: str
+    command: list[str]
+
+
+def jobs(steps: int) -> Iterator[Job]:
     for seed in SEEDS:
         for task in (*NATIVE, *ADAPTED):
             native = task in NATIVE
@@ -125,7 +140,7 @@ def jobs(steps):
                 }
 
 
-def main():
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=1_000_000)
