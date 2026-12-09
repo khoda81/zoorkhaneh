@@ -101,3 +101,37 @@ def test_smallest_ring_preserves_terminal():
         )
         assert int(m.index.size) == 2
         assert not any(row[3] for row in records(m))
+
+
+def test_ref_ring_matches_donated_ring():
+    initial = jnp.array([[0.0], [100.0]])
+    memory = r.init(initial, 10, (), jnp.int32)
+    mutable = r.as_refs(r.init(initial, 10, (), jnp.int32))
+    key = jax.random.key(42)
+
+    # Repeated wraparound, independent resets and simultaneous end flags.
+    for t in range(0, 24, 3):
+        steps = jax.tree.map(
+            lambda *xs: jnp.stack(xs),
+            *[
+                step(
+                    [2 * k + 1, 101 + 2 * k],
+                    [k - 4, k + 2],
+                    (k % 3 == 0, k % 5 == 0),
+                    (k % 4 == 0, k % 2 == 0),
+                    [2 * k + 2, 102 + 2 * k],
+                )
+                for k in range(t, t + 3)
+            ],
+        )
+        memory = r.append_many(memory, steps)
+        r.append_many_ref(mutable, steps)
+        actual = r.snapshot_refs(mutable)
+        for a, b in zip(jax.tree.leaves(actual), jax.tree.leaves(memory)):
+            np.testing.assert_array_equal(a, b)
+        ka, ba = r.sample(mutable, key, 128)
+        kb, bb = r.sample(memory, key, 128)
+        np.testing.assert_array_equal(jax.random.key_data(ka), jax.random.key_data(kb))
+        for a, b in zip(ba, bb):
+            np.testing.assert_array_equal(a, b)
+        key = kb
