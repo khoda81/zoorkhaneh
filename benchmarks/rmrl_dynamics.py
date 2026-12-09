@@ -434,7 +434,9 @@ def main() -> None:
             base = opt
 
             def freeze_step(
-                updates: optax.Updates, state: optax.OptState, params: optax.Params | None = None,
+                updates: optax.Updates,
+                state: optax.OptState,
+                params: optax.Params | None = None,
             ) -> tuple[optax.Updates, optax.OptState]:
                 change, state = base.update(updates, state, params)
                 delta = cast(rmrl.Params, change)

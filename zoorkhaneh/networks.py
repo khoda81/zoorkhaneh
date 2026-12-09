@@ -17,7 +17,10 @@ class Weights(NamedTuple):
 
 
 def init(
-    key: jax.Array, sizes: Sequence[int], architecture: str, initializer: str,
+    key: jax.Array,
+    sizes: Sequence[int],
+    architecture: str,
+    initializer: str,
 ) -> Weights:
     keys = jax.random.split(key, len(sizes) - 1)
     layers = []
@@ -45,21 +48,33 @@ type Activations = tuple[tuple[jax.Array, jax.Array, jax.Array], ...]
 
 @overload
 def forward(
-    weights: Weights, x: jax.Array | None, architecture: str, *,
-    first_affine: jax.Array | None = None, record: Literal[False] = False,
+    weights: Weights,
+    x: jax.Array | None,
+    architecture: str,
+    *,
+    first_affine: jax.Array | None = None,
+    record: Literal[False] = False,
 ) -> jax.Array: ...
 
 
 @overload
 def forward(
-    weights: Weights, x: jax.Array | None, architecture: str, *,
-    first_affine: jax.Array | None = None, record: Literal[True],
+    weights: Weights,
+    x: jax.Array | None,
+    architecture: str,
+    *,
+    first_affine: jax.Array | None = None,
+    record: Literal[True],
 ) -> tuple[jax.Array, Activations]: ...
 
 
 def forward(
-    weights: Weights, x: jax.Array | None, architecture: str, *,
-    first_affine: jax.Array | None = None, record: bool = False,
+    weights: Weights,
+    x: jax.Array | None,
+    architecture: str,
+    *,
+    first_affine: jax.Array | None = None,
+    record: bool = False,
 ) -> jax.Array | tuple[jax.Array, Activations]:
     """Optionally return preactivations, activations, and residual states."""
     if first_affine is None:

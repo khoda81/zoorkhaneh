@@ -112,10 +112,15 @@ def main() -> None:
         parser.error("interventions are separate experiments on linear regret")
 
     if args.policy != "softmax" and (
-        args.criterion != "regret" or args.regret_gap != "squared"
-        or args.state_normalize or args.actor_optimizer != "adam" or args.actor_weights
+        args.criterion != "regret"
+        or args.regret_gap != "squared"
+        or args.state_normalize
+        or args.actor_optimizer != "adam"
+        or args.actor_weights
     ):
-        parser.error("simplex benchmark is a cold-start squared-regret comparison with Adam")
+        parser.error(
+            "simplex benchmark is a cold-start squared-regret comparison with Adam"
+        )
 
     data = replay_io.load(args.grid, ENV_ID)
     states, source, multiplicity = np.unique(
@@ -129,8 +134,9 @@ def main() -> None:
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     opt = optax.adam(args.lr)
-    model = rmrl.Model(2, 3, True, critic="direct", policy=args.policy,
-                       **network_configuration(args))
+    model = rmrl.Model(
+        2, 3, True, critic="direct", policy=args.policy, **network_configuration(args)
+    )
     fixed = rmrl.Model(2, 3, True, critic="direct", architecture="tanh")
     with jax.default_device(device):
         template = learner.init(fixed, opt, jax.random.key(0))
@@ -177,8 +183,9 @@ def main() -> None:
             # Every state in this grid has each action once: exact conditional replay.
             scores = model.apply(actor[0], x)
             rho = jnp.full_like(cost, 1 / model.action_dim)
-            return simplex.gap_surrogate(scores, jnp.sqrt(cost), rho,
-                                         transfer=args.policy == "simplex-transfer").mean()
+            return simplex.gap_surrogate(
+                scores, jnp.sqrt(cost), rho, transfer=args.policy == "simplex-transfer"
+            ).mean()
         return expected(actor, x, cost)
 
     def batch(key, obs, cost, labels):
@@ -249,7 +256,11 @@ def main() -> None:
             "probe/exact_gap": (prob * cost).sum(-1).mean(),
             "probe/linear_regret": (prob * regret).sum(-1).mean(),
             "probe/squared_regret": (prob * regret_sq).sum(-1).mean(),
-            ("probe/cross_entropy" if args.policy == "softmax" else "probe/cross_entropy_clipped"): ce,
+            (
+                "probe/cross_entropy"
+                if args.policy == "softmax"
+                else "probe/cross_entropy_clipped"
+            ): ce,
             "probe/mean_entropy": -(prob * lp).sum(-1).mean(),
             "probe/action_disagreement": (greed != labels).mean(),
             "probe/greedy_label_agreement": (greed == labels).mean(),

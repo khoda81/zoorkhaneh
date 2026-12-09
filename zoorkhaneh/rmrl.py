@@ -1,4 +1,5 @@
 """Current-state split anchored RMRL, independent of collection/replay."""
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -31,12 +32,19 @@ class Model:
             raise ValueError("unknown policy")
         if self.policy != "softmax" and not self.discrete:
             raise ValueError("simplex policies require discrete actions")
-        if self.architecture not in networks.ARCHITECTURES or self.initializer not in networks.INITIALIZERS:
+        if (
+            self.architecture not in networks.ARCHITECTURES
+            or self.initializer not in networks.INITIALIZERS
+        ):
             raise ValueError("unknown architecture or initializer")
         if any(width < 1 for width in self.hidden) or self.feature_dim < 1:
             raise ValueError("network widths must be positive")
-        if self.architecture in networks.RESIDUAL and (len(self.hidden) < 2 or len(set(self.hidden)) != 1):
-            raise ValueError("residual networks require at least two equal hidden widths")
+        if self.architecture in networks.RESIDUAL and (
+            len(self.hidden) < 2 or len(set(self.hidden)) != 1
+        ):
+            raise ValueError(
+                "residual networks require at least two equal hidden widths"
+            )
         if self.critic not in ("anchored", "direct"):
             raise ValueError("unknown critic")
         if self.critic == "direct" and not self.discrete:
@@ -55,7 +63,9 @@ class Params(NamedTuple):
 
 def init(model: Model, key: jax.Array) -> Params:
     def build(key: jax.Array, inputs: int, outputs: int) -> networks.Weights:
-        return networks.init(key, (inputs, *model.hidden, outputs), model.architecture, model.initializer)
+        return networks.init(
+            key, (inputs, *model.hidden, outputs), model.architecture, model.initializer
+        )
 
     k1, k2, k3, k4 = random.split(key, 4)
     if model.discrete:
@@ -63,8 +73,10 @@ def init(model: Model, key: jax.Array) -> Params:
         feature = build(k3, model.obs_dim, model.action_dim)
         anchor = ()
     else:
-        actor = tuple(build(k, model.obs_dim + i, model.bins)
-                      for i, k in enumerate(random.split(k1, model.action_dim)))
+        actor = tuple(
+            build(k, model.obs_dim + i, model.bins)
+            for i, k in enumerate(random.split(k1, model.action_dim))
+        )
         feature = build(k3, model.obs_dim + model.action_dim, model.feature_dim)
         anchor = build(k4, model.obs_dim, model.action_dim)
     value = () if model.critic == "direct" else build(k2, model.obs_dim, 1)
@@ -76,11 +88,16 @@ def policy_probabilities(model: Model, actor: Actor, obs: jax.Array) -> jax.Arra
     if not model.discrete:
         raise ValueError("policy_probabilities requires discrete actions")
     scores = model.apply(actor[0], obs)
-    return jax.nn.softmax(scores) if model.policy == "softmax" else simplex.project(scores)
+    return (
+        jax.nn.softmax(scores) if model.policy == "softmax" else simplex.project(scores)
+    )
 
 
 def draw(
-    model: Model, actor: Actor, obs: jax.Array, key: jax.Array,
+    model: Model,
+    actor: Actor,
+    obs: jax.Array,
+    key: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Fixed action sample and differentiable joint log mass/density."""
     if model.discrete:
@@ -102,7 +119,8 @@ def draw(
         coords.append(jax.lax.stop_gradient(a[..., None]))
         scores.append(_select(lp, b))
     return jnp.concatenate(coords, -1), (
-        sum(scores) + model.action_dim * jnp.log(model.bins / 2))
+        sum(scores) + model.action_dim * jnp.log(model.bins / 2)
+    )
 
 
 def greedy(model: Model, actor: Actor, obs: jax.Array) -> jax.Array:
@@ -111,7 +129,7 @@ def greedy(model: Model, actor: Actor, obs: jax.Array) -> jax.Array:
     coords = []
     for net in actor:
         b = model.apply(net, jnp.concatenate((obs, *coords), -1)).argmax(-1)
-        coords.append((2 * (b.astype(obs.dtype) + .5) / model.bins - 1)[..., None])
+        coords.append((2 * (b.astype(obs.dtype) + 0.5) / model.bins - 1)[..., None])
     return jnp.concatenate(coords, -1)
 
 
@@ -137,11 +155,14 @@ def score_cost(cost: jax.Array, lp: jax.Array) -> jax.Array:
     """Differentiate the sampled cost and the probability of its fixed draw."""
     # Unit-valued linear surrogate: identical value and first derivative
     # to exp(lp - stop_gradient(lp)), but NOT the same higher derivatives.
-    return cost * (1. + (lp - jax.lax.stop_gradient(lp)))
+    return cost * (1.0 + (lp - jax.lax.stop_gradient(lp)))
 
 
 def score_product(
-    d1: jax.Array, d2: jax.Array, lp1: jax.Array, lp2: jax.Array,
+    d1: jax.Array,
+    d2: jax.Array,
+    lp1: jax.Array,
+    lp2: jax.Array,
 ) -> jax.Array:
     return score_cost(d1 * d2, lp1 + lp2)
 
@@ -159,7 +180,10 @@ def _select(values: jax.Array, a: jax.Array) -> jax.Array:
 
 
 def draw_pair(
-    model: Model, actor: Actor, obs: jax.Array, key: jax.Array,
+    model: Model,
+    actor: Actor,
+    obs: jax.Array,
+    key: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Two independent draws; preserve the reference per-draw PRNG streams."""
     if model.policy != "softmax":
@@ -185,7 +209,9 @@ def draw_pair(
             x = jnp.concatenate((ss, *coords), -1)
             lp = jax.nn.log_softmax(model.apply(net, x))
         b = jax.vmap(lambda k, p: random.categorical(k, p, axis=-1))(kc, lp)
-        u = jax.vmap(lambda k, shape=b.shape[1:]: random.uniform(k, shape, dtype=obs.dtype))(ku)
+        u = jax.vmap(
+            lambda k, shape=b.shape[1:]: random.uniform(k, shape, dtype=obs.dtype)
+        )(ku)
         a = 2 * (b.astype(obs.dtype) + u) / model.bins - 1
         coords.append(jax.lax.stop_gradient(a[..., None]))
         scores.append(_select(lp, b))
@@ -195,7 +221,10 @@ def draw_pair(
 
 
 def continuous_distances(
-    model: Model, params: Params, obs: jax.Array, actions: Sequence[jax.Array],
+    model: Model,
+    params: Params,
+    obs: jax.Array,
+    actions: Sequence[jax.Array],
 ) -> jax.Array:
     """Evaluate the anchor once and batch all feature evaluations."""
     anchor = params.anchor
@@ -204,26 +233,36 @@ def continuous_distances(
     # Factor the first affine layer across shared state and varying actions.
     # This changes floating-point summation order, not the mathematical map.
     w, bias = params.feature.affine[0]
-    state_part = obs @ w[:model.obs_dim] + bias
-    action_part = jnp.stack((*actions, mu)) @ w[model.obs_dim:]
-    h = networks.forward(params.feature, None, model.architecture,
-                         first_affine=state_part + action_part)
+    state_part = obs @ w[: model.obs_dim] + bias
+    action_part = jnp.stack((*actions, mu)) @ w[model.obs_dim :]
+    h = networks.forward(
+        params.feature, None, model.architecture, first_affine=state_part + action_part
+    )
     return jnp.square(h[:-1] - h[-1]).sum(-1)
 
 
 def loss(
-    model: Model, params: Params,
+    model: Model,
+    params: Params,
     batch: tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array],
-    key: jax.Array, gamma: float, mode: str = "double", *,
-    detach_value: bool = False, regret_gap: str = "squared",
+    key: jax.Array,
+    gamma: float,
+    mode: str = "double",
+    *,
+    detach_value: bool = False,
+    regret_gap: str = "squared",
 ) -> tuple[jax.Array, dict[str, jax.Array]]:
     """Bellman residual + current-state gap; optional successor semi-gradient."""
     if regret_gap not in REGRET_GAPS:
         raise ValueError(f"unknown regret gap: {regret_gap}")
     if regret_gap == "linear" and mode not in ("single", "single-exact"):
         raise ValueError("linear regret requires single or single-exact mode")
-    if model.policy != "softmax" and (mode != "single-exact" or regret_gap != "squared" or detach_value):
-        raise ValueError("simplex policies require single-exact, squared regret and full successor gradients")
+    if model.policy != "softmax" and (
+        mode != "single-exact" or regret_gap != "squared" or detach_value
+    ):
+        raise ValueError(
+            "simplex policies require single-exact, squared regret and full successor gradients"
+        )
     s, a, r, bootstrap, sn = batch
     metrics: dict[str, jax.Array] = {}
     if model.critic == "direct":
@@ -274,9 +313,11 @@ def loss(
             gap = score_product(d1, d2, lp1, lp2)
         else:
             raise ValueError("continuous actions require single or double mode")
-    target = r + gamma * jnp.where(bootstrap, vn, 0.)
+    target = r + gamma * jnp.where(bootstrap, vn, 0.0)
     e = target - current_q if model.critic == "direct" else target - v + da
     bellman = jnp.square(e).mean()
     actor_gap = gap.mean()
     total = bellman + actor_gap
-    return total, dict(metrics, loss=total, bellman_loss=bellman, actor_gap_loss=actor_gap)
+    return total, dict(
+        metrics, loss=total, bellman_loss=bellman, actor_gap_loss=actor_gap
+    )

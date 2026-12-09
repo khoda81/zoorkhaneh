@@ -1,4 +1,5 @@
 """CPU environments and batched inference; no learner or replay mutation."""
+
 from collections.abc import Sequence
 from queue import Full, Queue, SimpleQueue
 from threading import Event, Lock
@@ -17,8 +18,10 @@ class ActionSpace:
         if not (
             (isinstance(space, gym.spaces.Discrete) and space.start == 0)
             or (
-                isinstance(space, gym.spaces.Box) and len(space.shape) == 1
-                and np.isfinite(space.low).all() and np.isfinite(space.high).all()
+                isinstance(space, gym.spaces.Box)
+                and len(space.shape) == 1
+                and np.isfinite(space.low).all()
+                and np.isfinite(space.high).all()
                 and np.all(space.low < space.high)
             )
         ):
@@ -28,7 +31,9 @@ class ActionSpace:
     @property
     def dim(self) -> int:
         space = self._space
-        return int(space.n) if isinstance(space, gym.spaces.Discrete) else space.shape[0]
+        return (
+            int(space.n) if isinstance(space, gym.spaces.Discrete) else space.shape[0]
+        )
 
     @property
     def discrete(self) -> bool:
@@ -38,15 +43,18 @@ class ActionSpace:
         space = self._space
         if isinstance(space, gym.spaces.Discrete):
             return int(cast(SupportsInt, action))
-        return (space.low + (np.clip(action, -1., 1.) + 1.) *
-                (space.high - space.low) / 2).astype(space.dtype)
+        return (
+            space.low
+            + (np.clip(action, -1.0, 1.0) + 1.0) * (space.high - space.low) / 2
+        ).astype(space.dtype)
 
     def normalize(self, action: ArrayLike) -> np.int32 | np.ndarray:
         space = self._space
         if isinstance(space, gym.spaces.Discrete):
             return np.int32(cast(SupportsInt, action))
-        return np.clip(2 * (np.asarray(action) - space.low) / (space.high - space.low) - 1,
-                       -1, 1).astype(np.float32)
+        return np.clip(
+            2 * (np.asarray(action) - space.low) / (space.high - space.low) - 1, -1, 1
+        ).astype(np.float32)
 
     def random(self, rng: np.random.Generator, count: int) -> np.ndarray:
         if self.discrete:
@@ -71,6 +79,7 @@ class EpisodeEnd(NamedTuple):
 
 class Mailbox:
     """Immutable versioned actor snapshots, latest-only. No waiting for new weights."""
+
     def __init__(self, value: ActorSnapshot) -> None:
         self._value = value
         self._lock = Lock()
@@ -92,7 +101,7 @@ def cpu_snapshot[T: (rmrl.Actor, rmrl.Params)](tree: T, cpu: jax.Device) -> T:
 def _put(queue: Queue[ExperienceChunk], value: ExperienceChunk, stop: Event) -> bool:
     while not stop.is_set():
         try:
-            queue.put(value, timeout=.05)
+            queue.put(value, timeout=0.05)
             return True
         except Full:
             pass
@@ -100,10 +109,21 @@ def _put(queue: Queue[ExperienceChunk], value: ExperienceChunk, stop: Event) -> 
 
 
 def collect(
-    envs: Sequence[gym.Env], initial_obs: np.ndarray, actions: ActionSpace,
-    model: rmrl.Model, mailbox: Mailbox, queue: Queue[ExperienceChunk], stop: Event,
-    *, steps: int, warmup: int, epsilon: float, chunk: int, seed: int,
-    cpu: jax.Device, events: SimpleQueue[EpisodeEnd],
+    envs: Sequence[gym.Env],
+    initial_obs: np.ndarray,
+    actions: ActionSpace,
+    model: rmrl.Model,
+    mailbox: Mailbox,
+    queue: Queue[ExperienceChunk],
+    stop: Event,
+    *,
+    steps: int,
+    warmup: int,
+    epsilon: float,
+    chunk: int,
+    seed: int,
+    cpu: jax.Device,
+    events: SimpleQueue[EpisodeEnd],
 ) -> int:
     """Single CPU owner of environment lanes. Queue entries own their arrays."""
     rng = np.random.default_rng(seed)
@@ -139,21 +159,30 @@ def collect(
                     returns[i] += r
                     lengths[i] += 1
                     if term or trunc:
-                        events.put(EpisodeEnd(
-                            env_step=collected + i + 1,
-                            actor_version=version,
-                            episode_return=float(returns[i]),
-                            length=int(lengths[i]),
-                            terminated=bool(term),
-                            truncated=bool(trunc),
-                        ))
-                        returns[i], lengths[i] = 0., 0
+                        events.put(
+                            EpisodeEnd(
+                                env_step=collected + i + 1,
+                                actor_version=version,
+                                episode_return=float(returns[i]),
+                                length=int(lengths[i]),
+                                terminated=bool(term),
+                                truncated=bool(trunc),
+                            )
+                        )
+                        returns[i], lengths[i] = 0.0, 0
                         sn = np.array(env.reset()[0], dtype=np.float32, copy=True)
                     reset_obs.append(sn)
                 obs = np.stack(reset_obs)
-                rows.append(replay.Step(a, np.asarray(rewards, np.float32),
-                                        np.stack(next_obs), np.asarray(terminal, bool),
-                                        np.asarray(truncation, bool), obs))
+                rows.append(
+                    replay.Step(
+                        a,
+                        np.asarray(rewards, np.float32),
+                        np.stack(next_obs),
+                        np.asarray(terminal, bool),
+                        np.asarray(truncation, bool),
+                        obs,
+                    )
+                )
                 collected += lanes
             if rows:
                 batch = replay.Step(*(np.stack(xs) for xs in zip(*rows)))
@@ -163,8 +192,13 @@ def collect(
 
 
 def evaluate(
-    env_id: str, model: rmrl.Model, actions: ActionSpace, actor: rmrl.Actor,
-    cpu: jax.Device, episodes: int, seed: int,
+    env_id: str,
+    model: rmrl.Model,
+    actions: ActionSpace,
+    actor: rmrl.Actor,
+    cpu: jax.Device,
+    episodes: int,
+    seed: int,
 ) -> dict[str, int | float | list[float]]:
     """Independent CPU evaluation of an immutable published actor."""
     env = gym.make(env_id)
@@ -179,12 +213,14 @@ def evaluate(
                 terminated = truncated = 0
                 for episode in range(episodes):
                     s, _ = env.reset(seed=seed + episode)
-                    total = 0.
+                    total = 0.0
                     while True:
                         x = jax.device_put(np.asarray(s, np.float32)[None], cpu)
                         key, sub = jax.random.split(key)
                         a = sample(x, sub) if mode == "sample" else greedy(x)
-                        s, r, term, trunc, _ = env.step(actions.native(np.asarray(a)[0]))
+                        s, r, term, trunc, _ = env.step(
+                            actions.native(np.asarray(a)[0])
+                        )
                         total += float(r)
                         if term or trunc:
                             terminated += int(term)

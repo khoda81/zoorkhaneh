@@ -4,11 +4,31 @@ from zoorkhaneh.train import parser, train
 
 
 def test_async_cpu_smoke():
-    args = parser().parse_args(["--device", "cpu", "--envs", "2",
-                                "--steps", "64", "--capacity", "128",
-                                "--batch-size", "8", "--warmup", "8",
-                                "--collect-chunk", "4", "--update-chunk", "2",
-                                "--hidden", "8", "8", "--eval-episodes", "0"])
+    args = parser().parse_args(
+        [
+            "--device",
+            "cpu",
+            "--envs",
+            "2",
+            "--steps",
+            "64",
+            "--capacity",
+            "128",
+            "--batch-size",
+            "8",
+            "--warmup",
+            "8",
+            "--collect-chunk",
+            "4",
+            "--update-chunk",
+            "2",
+            "--hidden",
+            "8",
+            "8",
+            "--eval-episodes",
+            "0",
+        ]
+    )
     records = []
     accepted = []
     result = train(args, records.append, progress_update=accepted.append)
@@ -16,8 +36,12 @@ def test_async_cpu_smoke():
     assert result["updates"] > 0
     assert result["replay_size"] > 0
     episodes = [r for r in records if "rollout/episode_return" in r]
-    assert result["collection/terminated"] == sum(r["rollout/terminated"] for r in episodes)
-    assert result["collection/truncated"] == sum(r["rollout/truncated"] for r in episodes)
+    assert result["collection/terminated"] == sum(
+        r["rollout/terminated"] for r in episodes
+    )
+    assert result["collection/truncated"] == sum(
+        r["rollout/truncated"] for r in episodes
+    )
     assert 0 <= result["train/terminal_fraction"] <= 1
     assert accepted[-1] == result["env_steps"]
     assert all(a < b for a, b in itertools.pairwise(accepted))
@@ -42,7 +66,7 @@ def test_collector_preserves_both_end_flags():
         def step(self, _action):
             self.t += 1
             end = self.t == 2
-            return np.array([self.t]), 1., end and self.term, end and self.trunc, {}
+            return np.array([self.t]), 1.0, end and self.term, end and self.trunc, {}
 
         def reset(self):
             self.t = 0
@@ -52,15 +76,35 @@ def test_collector_preserves_both_end_flags():
     envs = [Lane(True, False), Lane(False, True), Lane(True, True)]
     incoming, events = Queue(), SimpleQueue()
     collected = collector.collect(
-        envs, np.zeros((3, 1), np.float32), collector.ActionSpace(gym.spaces.Discrete(2)),
-        rmrl.Model(1, 2, True), collector.Mailbox((0, ())), incoming, Event(),
-        steps=18, warmup=18, epsilon=0., chunk=3, seed=0, cpu=cpu, events=events)
+        envs,
+        np.zeros((3, 1), np.float32),
+        collector.ActionSpace(gym.spaces.Discrete(2)),
+        rmrl.Model(1, 2, True),
+        collector.Mailbox((0, ())),
+        incoming,
+        Event(),
+        steps=18,
+        warmup=18,
+        epsilon=0.0,
+        chunk=3,
+        seed=0,
+        cpu=cpu,
+        events=events,
+    )
     chunks = [incoming.get_nowait()[1] for _ in range(incoming.qsize())]
     episodes = [events.get_nowait() for _ in range(events.qsize())]
     assert collected == 18
     assert len(episodes) == 9
-    assert sum(int(c.terminated.sum()) for c in chunks) == sum(e.terminated for e in episodes) == 6
-    assert sum(int(c.truncated.sum()) for c in chunks) == sum(e.truncated for e in episodes) == 6
+    assert (
+        sum(int(c.terminated.sum()) for c in chunks)
+        == sum(e.terminated for e in episodes)
+        == 6
+    )
+    assert (
+        sum(int(c.truncated.sum()) for c in chunks)
+        == sum(e.truncated for e in episodes)
+        == 6
+    )
     assert sum(e.terminated and e.truncated for e in episodes) == 3
     assert all(e.length == 2 and e.episode_return == 2.0 for e in episodes)
 
@@ -74,7 +118,9 @@ def test_collector_failure_reaches_training_thread(monkeypatch):
         raise SystemExit("collector failed")
 
     monkeypatch.setattr(collector, "collect", fail)
-    args = parser().parse_args(["--device", "cpu", "--capacity", "32", "--eval-episodes", "0"])
+    args = parser().parse_args(
+        ["--device", "cpu", "--capacity", "32", "--eval-episodes", "0"]
+    )
     with pytest.raises(SystemExit, match="collector failed"):
         train(args)
 
@@ -98,11 +144,34 @@ def test_preload_and_save_replay(tmp_path):
         env.close()
     b = replay.Batch(*(np.stack(xs) for xs in zip(*rows)))
     replay_io.save(path, b, "CartPole-v1")
-    args = parser().parse_args(["--device", "cpu", "--envs", "2", "--steps", "8",
-                                "--capacity", "128", "--batch-size", "8", "--warmup", "16",
-                                "--collect-chunk", "2", "--update-chunk", "2", "--hidden", "8",
-                                "--eval-episodes", "0", "--load-replay", str(path),
-                                "--save-replay", str(output)])
+    args = parser().parse_args(
+        [
+            "--device",
+            "cpu",
+            "--envs",
+            "2",
+            "--steps",
+            "8",
+            "--capacity",
+            "128",
+            "--batch-size",
+            "8",
+            "--warmup",
+            "16",
+            "--collect-chunk",
+            "2",
+            "--update-chunk",
+            "2",
+            "--hidden",
+            "8",
+            "--eval-episodes",
+            "0",
+            "--load-replay",
+            str(path),
+            "--save-replay",
+            str(output),
+        ]
+    )
     result = train(args, lambda _: None)
     assert result["env_steps"] == 8
     assert result["replay_preloaded"] == 16
@@ -118,9 +187,13 @@ def test_frozen_training(tmp_path, monkeypatch):
 
     path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
     # Deliberately smaller than both the batch and the online warmup.
-    b = replay.Batch(np.zeros((3, 4), np.float32), np.zeros(3, np.int32),
-                     np.ones(3, np.float32), np.array([True, True, False]),
-                     np.zeros((3, 4), np.float32))
+    b = replay.Batch(
+        np.zeros((3, 4), np.float32),
+        np.zeros(3, np.int32),
+        np.ones(3, np.float32),
+        np.array([True, True, False]),
+        np.zeros((3, 4), np.float32),
+    )
     replay_io.save(path, b, "CartPole-v1")
 
     def forbidden(*_args, **_kwargs):
@@ -128,14 +201,39 @@ def test_frozen_training(tmp_path, monkeypatch):
 
     monkeypatch.setattr(collector, "collect", forbidden)
     monkeypatch.setattr(replay, "append_many", forbidden)
-    monkeypatch.setattr(collector, "evaluate", lambda *a: {"eval/sample_mean_return": 1.,
-                                                          "eval/actor_mean_return": 2.})
-    args = parser().parse_args(["--device", "cpu", "--envs", "2",
-                                "--offline-updates", "5", "--capacity", "32",
-                                "--batch-size", "8", "--update-chunk", "2",
-                                "--hidden", "8", "--mode", "single",
-                                "--eval-every", "2", "--eval-episodes", "1",
-                                "--load-replay", str(path), "--save-replay", str(output)])
+    monkeypatch.setattr(
+        collector,
+        "evaluate",
+        lambda *a: {"eval/sample_mean_return": 1.0, "eval/actor_mean_return": 2.0},
+    )
+    args = parser().parse_args(
+        [
+            "--device",
+            "cpu",
+            "--envs",
+            "2",
+            "--offline-updates",
+            "5",
+            "--capacity",
+            "32",
+            "--batch-size",
+            "8",
+            "--update-chunk",
+            "2",
+            "--hidden",
+            "8",
+            "--mode",
+            "single",
+            "--eval-every",
+            "2",
+            "--eval-episodes",
+            "1",
+            "--load-replay",
+            str(path),
+            "--save-replay",
+            str(output),
+        ]
+    )
     records, progress = [], []
     result = train(args, records.append, progress_update=progress.append)
     assert result["env_steps"] == 0

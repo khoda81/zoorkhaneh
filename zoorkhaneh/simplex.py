@@ -4,6 +4,7 @@ The velocity is exact for directly optimized tabular probabilities. The neural
 surrogate pulls it back through raw scores, not through the projection Jacobian.
 It is an experimental update field, not the gradient of its displayed loss.
 """
+
 import jax
 import jax.numpy as jnp
 from jax.typing import DTypeLike
@@ -27,7 +28,9 @@ def tangent(p: jax.Array, w: jax.Array) -> jax.Array:
     free = 0 < p
 
     def center(active: jax.Array) -> jax.Array:
-        return jnp.where(active, w, 0).sum(-1, keepdims=True) / active.sum(-1, keepdims=True)
+        return jnp.where(active, w, 0).sum(-1, keepdims=True) / active.sum(
+            -1, keepdims=True
+        )
 
     def prune(_: int, active: jax.Array) -> jax.Array:
         return free | (active & (center(active) <= w))
@@ -44,16 +47,23 @@ def replay_transfer(p: jax.Array, d: jax.Array, replay_prob: jax.Array) -> jax.A
 
 
 def velocity(
-    p: jax.Array, d: jax.Array, replay_prob: jax.Array, *, transfer: bool = True,
+    p: jax.Array,
+    d: jax.Array,
+    replay_prob: jax.Array,
+    *,
+    transfer: bool = True,
 ) -> jax.Array:
-    w = -d**2
+    w = -(d**2)
     if transfer:
         w = w + replay_transfer(p, d, replay_prob)
     return tangent(p, w)
 
 
 def empirical_replay_prob(
-    obs: jax.Array, act: jax.Array, num_actions: int, dtype: DTypeLike,
+    obs: jax.Array,
+    act: jax.Array,
+    num_actions: int,
+    dtype: DTypeLike,
 ) -> jax.Array:
     """Conditional action law of the minibatch, grouping identical states."""
     match = (obs[:, None, :] == obs[None, :, :]).all(-1).astype(dtype)
@@ -62,7 +72,11 @@ def empirical_replay_prob(
 
 
 def gap_surrogate(
-    scores: jax.Array, d: jax.Array, replay_prob: jax.Array, *, transfer: bool = True,
+    scores: jax.Array,
+    d: jax.Array,
+    replay_prob: jax.Array,
+    *,
+    transfer: bool = True,
 ) -> jax.Array:
     """Original gap value and critic derivative, prescribed actor direction.
 

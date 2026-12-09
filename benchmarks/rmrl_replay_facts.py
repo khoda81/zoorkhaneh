@@ -85,7 +85,11 @@ def summary(path, verify):
     }
     if verify:
         with gym.make(env_id) as env:
-            dim = collector.ActionSpace(env.action_space).dim if b.act.ndim == 1 else b.act.shape[-1]
+            dim = (
+                collector.ActionSpace(env.action_space).dim
+                if b.act.ndim == 1
+                else b.act.shape[-1]
+            )
         nodes = len(b.reward) + len(chains) + 32
         memory = replay_io.seed(
             np.zeros((8, b.obs.shape[1]), np.float32),

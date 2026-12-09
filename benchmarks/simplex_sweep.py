@@ -37,7 +37,9 @@ def taxi(**kwargs: Any) -> gym.Env:
         indices = np.fromiter(taxi_env.decode(state), dtype=np.int64, count=4)
         return np.asarray(gym.spaces.flatten(factors, indices))
 
-    return gym.wrappers.TransformObservation(env, encode, gym.spaces.flatten_space(factors))
+    return gym.wrappers.TransformObservation(
+        env, encode, gym.spaces.flatten_space(factors)
+    )
 
 
 def car_racing() -> gym.Env:
@@ -66,7 +68,9 @@ def joint_commands(env_id: str) -> gym.Env:
     normalized = np.concatenate((np.zeros((1, dofs)), directions, -directions))
     midpoint = (space.low + space.high) / 2
     commands = (midpoint + normalized * (space.high - midpoint)).astype(space.dtype)
-    return gym.wrappers.TransformAction(env, commands.__getitem__, gym.spaces.Discrete(len(commands)))
+    return gym.wrappers.TransformAction(
+        env, commands.__getitem__, gym.spaces.Discrete(len(commands))
+    )
 
 
 ADAPTED: dict[str, Callable[..., gym.Env]] = {
@@ -74,9 +78,13 @@ ADAPTED: dict[str, Callable[..., gym.Env]] = {
     "FrozenLake-v1": partial(flatten, "FrozenLake-v1", is_slippery=True),
     "FrozenLakeDeterministic-v1": partial(flatten, "FrozenLake-v1", is_slippery=False),
     "FrozenLake8x8-v1": partial(flatten, "FrozenLake8x8-v1", is_slippery=True),
-    "FrozenLake8x8Deterministic-v1": partial(flatten, "FrozenLake8x8-v1", is_slippery=False),
+    "FrozenLake8x8Deterministic-v1": partial(
+        flatten, "FrozenLake8x8-v1", is_slippery=False
+    ),
     "CliffWalking-v1": partial(flatten, "CliffWalking-v1", max_episode_steps=200),
-    "CliffWalkingSlippery-v1": partial(flatten, "CliffWalkingSlippery-v1", max_episode_steps=200),
+    "CliffWalkingSlippery-v1": partial(
+        flatten, "CliffWalkingSlippery-v1", max_episode_steps=200
+    ),
     "Taxi-v4": taxi,
     "TaxiRainy-v4": partial(taxi, is_rainy=True),
     "TaxiFicklePassenger-v4": partial(taxi, fickle_passenger=True),
@@ -88,7 +96,9 @@ ADAPTED: dict[str, Callable[..., gym.Env]] = {
     "BipedalWalkerDiscrete-v3": partial(binned, "BipedalWalker-v3", 3),
     "BipedalWalkerHardcoreDiscrete-v3": partial(binned, "BipedalWalkerHardcore-v3", 3),
     "InvertedPendulumDiscrete-v5": partial(binned, "InvertedPendulum-v5", 5),
-    "InvertedDoublePendulumDiscrete-v5": partial(binned, "InvertedDoublePendulum-v5", 5),
+    "InvertedDoublePendulumDiscrete-v5": partial(
+        binned, "InvertedDoublePendulum-v5", 5
+    ),
     "ReacherDiscrete-v5": partial(binned, "Reacher-v5", 3),
     "SwimmerDiscrete-v5": partial(binned, "Swimmer-v5", 3),
     "HopperDiscrete-v5": partial(binned, "Hopper-v5", 3),
@@ -104,8 +114,10 @@ ADAPTED: dict[str, Callable[..., gym.Env]] = {
 def register_environments() -> None:
     for task, factory in ADAPTED.items():
         gym.register(
-            id=f"{NAMESPACE}/{task}", entry_point=factory,
-            order_enforce=False, disable_env_checker=True,
+            id=f"{NAMESPACE}/{task}",
+            entry_point=factory,
+            order_enforce=False,
+            disable_env_checker=True,
         )
 
 
@@ -127,16 +139,41 @@ def jobs(steps: int) -> Iterator[Job]:
             for policy in policies:
                 name = f"rose-{task}-{policy}-s{seed}"
                 command = [
-                    sys.executable, "-m", "zoorkhaneh.train",
-                    "--env", env_id, "--seed", str(seed), "--steps", str(steps),
-                    "--policy", policy, "--mode", "single-exact", "--critic", "direct",
-                    "--architecture", "silu", "--hidden", "64", "64",
-                    "--batch-size", "256", "--update-chunk", "64",
-                    "--wandb", "--wandb-name", name,
+                    sys.executable,
+                    "-m",
+                    "zoorkhaneh.train",
+                    "--env",
+                    env_id,
+                    "--seed",
+                    str(seed),
+                    "--steps",
+                    str(steps),
+                    "--policy",
+                    policy,
+                    "--mode",
+                    "single-exact",
+                    "--critic",
+                    "direct",
+                    "--architecture",
+                    "silu",
+                    "--hidden",
+                    "64",
+                    "64",
+                    "--batch-size",
+                    "256",
+                    "--update-chunk",
+                    "64",
+                    "--wandb",
+                    "--wandb-name",
+                    name,
                 ]
                 yield {
-                    "name": name, "seed": seed, "task": task, "policy": policy,
-                    "wandb_id": secrets.token_hex(4), "command": command,
+                    "name": name,
+                    "seed": seed,
+                    "task": task,
+                    "policy": policy,
+                    "wandb_id": secrets.token_hex(4),
+                    "command": command,
                 }
 
 
@@ -156,17 +193,31 @@ def main() -> int:
         file.write("\n")
 
     env = os.environ | {
-        "WANDB_MODE": "online", "WANDB_ENTITY": "axiom", "WANDB_RUN_GROUP": output.name,
-        "WANDB_RESUME": "never", "WANDB_DIR": str(output), "WANDB_DISABLE_GIT": "true",
+        "WANDB_MODE": "online",
+        "WANDB_ENTITY": "axiom",
+        "WANDB_RUN_GROUP": output.name,
+        "WANDB_RESUME": "never",
+        "WANDB_DIR": str(output),
+        "WANDB_DISABLE_GIT": "true",
     }
     failures = 0
     with (output / "events.jsonl").open("x", buffering=1) as journal:
         for index, job in enumerate(plan, start=1):
             name, run_id = job["name"], job["wandb_id"]
             print(f"[{index}/{len(plan)}] {name}", flush=True)
-            print(json.dumps({"name": name, "wandb_id": run_id, "event": "start"}), file=journal)
-            result = subprocess.run(job["command"], env=env | {"WANDB_RUN_ID": run_id}, check=False)
-            print(json.dumps({"name": name, "wandb_id": run_id, "returncode": result.returncode}), file=journal)
+            print(
+                json.dumps({"name": name, "wandb_id": run_id, "event": "start"}),
+                file=journal,
+            )
+            result = subprocess.run(
+                job["command"], env=env | {"WANDB_RUN_ID": run_id}, check=False
+            )
+            print(
+                json.dumps(
+                    {"name": name, "wandb_id": run_id, "returncode": result.returncode}
+                ),
+                file=journal,
+            )
             failures += result.returncode != 0
 
     print(f"{len(plan) - failures}/{len(plan)} runs completed", flush=True)

@@ -1,4 +1,5 @@
 """Device replay sampling/insert and fused learner throughput (no simulator)."""
+
 import argparse
 from time import perf_counter
 
@@ -19,13 +20,20 @@ def main() -> None:
     p.add_argument("--iterations", type=int, default=100)
     p.add_argument("--mode", choices=("double", "single"), default="double")
     p.add_argument("--update-chunk", type=int, default=16)
-    p.add_argument("--learner-updates", type=int, default=None,
-                   help="total timed updates; default iterations * update-chunk")
+    p.add_argument(
+        "--learner-updates",
+        type=int,
+        default=None,
+        help="total timed updates; default iterations * update-chunk",
+    )
     args = p.parse_args()
     if args.update_chunk <= 0 or args.iterations <= 0:
         p.error("update-chunk and iterations must be positive")
-    total_updates = (args.iterations * args.update_chunk
-                     if args.learner_updates is None else args.learner_updates)
+    total_updates = (
+        args.iterations * args.update_chunk
+        if args.learner_updates is None
+        else args.learner_updates
+    )
     if total_updates <= 0 or total_updates % args.update_chunk:
         p.error("learner-updates must be positive and divisible by update-chunk")
     device = jax.devices(args.device)[0]
@@ -34,14 +42,21 @@ def main() -> None:
         memory = replay.init(s, args.capacity, (6,))
         shape = (args.chunk, args.lanes)
         key = jax.random.key(0)
-        closed = jax.random.bernoulli(key, .01, shape)
-        steps = replay.Step(jnp.zeros((*shape, 6)), jnp.ones(shape),
-                            jnp.zeros((*shape, 33)), closed,
-                            jnp.zeros(shape, bool), jnp.zeros((*shape, 33)))
+        closed = jax.random.bernoulli(key, 0.01, shape)
+        steps = replay.Step(
+            jnp.zeros((*shape, 6)),
+            jnp.ones(shape),
+            jnp.zeros((*shape, 33)),
+            closed,
+            jnp.zeros(shape, bool),
+            jnp.zeros((*shape, 33)),
+        )
         model = rmrl.Model(33, 6, False)
-        opt = optax.adam(.003)
+        opt = optax.adam(0.003)
         state = learner.init(model, opt, key)
-        update = learner.compile_updates(model, opt, .99, args.batch_size, args.update_chunk, args.mode)
+        update = learner.compile_updates(
+            model, opt, 0.99, args.batch_size, args.update_chunk, args.mode
+        )
         # Populate the ring before timing. Compilation excluded.
         for _ in range((args.capacity // args.lanes + args.chunk - 1) // args.chunk):
             memory = replay.append_many(memory, steps)
@@ -50,17 +65,26 @@ def main() -> None:
         for _ in range(args.iterations):
             memory = replay.append_many(memory, steps)
         jax.block_until_ready(memory)
-        print("insert transitions/s", args.iterations*args.chunk*args.lanes/(perf_counter()-start))
+        print(
+            "insert transitions/s",
+            args.iterations * args.chunk * args.lanes / (perf_counter() - start),
+        )
+
         @jax.jit
         def draws(key, memory):
-            return jax.lax.scan(lambda k, _: replay.sample(memory, k, args.batch_size),
-                                key, None, length=16)
+            return jax.lax.scan(
+                lambda k, _: replay.sample(memory, k, args.batch_size),
+                key,
+                None,
+                length=16,
+            )
+
         jax.block_until_ready(draws(key, memory))
         start = perf_counter()
         for _ in range(args.iterations):
             key, batches = draws(key, memory)
         jax.block_until_ready((key, batches))
-        print("sample batches/s", args.iterations*16/(perf_counter()-start))
+        print("sample batches/s", args.iterations * 16 / (perf_counter() - start))
         # Warm up the selected executable, then restore identical initial
         # optimizer/PRNG state for every scan length before the timed run.
         warm_state, warm_metrics = update(state, memory)

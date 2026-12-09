@@ -38,11 +38,14 @@ def test_pipeline_matches_serial_with_donated_replay():
             # Alternate donated insertion with sampling across ring wraparound
             # and terminal resets. Never access a donated replay handle.
             closed = jnp.array([[i % 3 == 0, i % 4 == 0]])
-            chunk = replay.Step(jnp.zeros((1, 2), jnp.int32),
-                                jnp.full((1, 2), i, jnp.float32),
-                                jnp.full((1, 2, 1), i, jnp.float32),
-                                closed, jnp.zeros_like(closed),
-                                jnp.zeros((1, 2, 1)))
+            chunk = replay.Step(
+                jnp.zeros((1, 2), jnp.int32),
+                jnp.full((1, 2), i, jnp.float32),
+                jnp.full((1, 2, 1), i, jnp.float32),
+                closed,
+                jnp.zeros_like(closed),
+                jnp.zeros((1, 2, 1)),
+            )
             memory = replay.append_many(memory, chunk)
             state, metrics = update(state, memory)
             if pipelined:
@@ -53,10 +56,13 @@ def test_pipeline_matches_serial_with_donated_replay():
                 jax.block_until_ready((state, metrics))
                 retired.append((i, state, metrics))
         retired.extend(scans.drain())
-        return ([version for version, _, _ in retired],
-                [float(metrics) for _, _, metrics in retired],
-                np.asarray(jax.random.key_data(state[0])), float(state[1]),
-                int(memory.index.size))
+        return (
+            [version for version, _, _ in retired],
+            [float(metrics) for _, _, metrics in retired],
+            np.asarray(jax.random.key_data(state[0])),
+            float(state[1]),
+            int(memory.index.size),
+        )
 
     serial = run(False)
     pipelined = run(True)

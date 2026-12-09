@@ -1,4 +1,5 @@
 """Asynchronous CPU collection and device-resident split RMRL learning."""
+
 import argparse
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -18,13 +19,17 @@ from .progress import LogRecord, TrainingProgress
 
 
 def train(
-    args: argparse.Namespace, log: Callable[[LogRecord], None] = print, *,
+    args: argparse.Namespace,
+    log: Callable[[LogRecord], None] = print,
+    *,
     progress_update: Callable[[int], None] | None = None,
 ) -> LogRecord:
     offline_updates: int | None = args.offline_updates
     offline = offline_updates is not None
     if offline_updates is not None and (offline_updates < 1 or not args.load_replay):
-        raise ValueError("offline training requires a positive update budget and --load-replay")
+        raise ValueError(
+            "offline training requires a positive update budget and --load-replay"
+        )
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     envs: list[gym.Env] = []
@@ -45,54 +50,101 @@ def train(
         if args.regret_gap == "linear" and args.mode not in ("single", "single-exact"):
             raise ValueError("linear regret requires single or single-exact mode")
         if args.policy != "softmax" and (
-            not actions.discrete or args.mode != "single-exact"
-            or args.regret_gap != "squared" or args.detach_value
+            not actions.discrete
+            or args.mode != "single-exact"
+            or args.regret_gap != "squared"
+            or args.detach_value
         ):
-            raise ValueError("simplex policies require discrete single-exact, squared regret and full gradients")
+            raise ValueError(
+                "simplex policies require discrete single-exact, squared regret and full gradients"
+            )
         if offline:
             # Unlinked live heads are unused in frozen replay. No rollouts or resets.
             initial = np.zeros((args.envs, *space.shape), np.float32)
         else:
-            initial = np.stack([env.reset(seed=args.seed + i)[0]
-                                for i, env in enumerate(envs)]).astype(np.float32)
+            initial = np.stack(
+                [env.reset(seed=args.seed + i)[0] for i, env in enumerate(envs)]
+            ).astype(np.float32)
             for i, env in enumerate(envs):
                 env.action_space.seed(args.seed + i)
-        model = rmrl.Model(space.shape[0], actions.dim, actions.discrete,
-                           bins=args.policy_bins, critic=args.critic, policy=args.policy,
-                           **network_configuration(args))
-        optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
+        model = rmrl.Model(
+            space.shape[0],
+            actions.dim,
+            actions.discrete,
+            bins=args.policy_bins,
+            critic=args.critic,
+            policy=args.policy,
+            **network_configuration(args),
+        )
+        optimizer = (
+            optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
+        )
         with jax.default_device(device):
             state = learner.init(model, optimizer, jax.random.key(args.seed))
             if args.load_replay:
                 batches = [replay_io.load(path, args.env) for path in args.load_replay]
                 batch = replay.Batch(*(np.concatenate(xs) for xs in zip(*batches)))
                 memory = replay_io.seed(
-                    initial, args.capacity, batch,
-                    action_dim=actions.dim, discrete=actions.discrete, device=device,
+                    initial,
+                    args.capacity,
+                    batch,
+                    action_dim=actions.dim,
+                    discrete=actions.discrete,
+                    device=device,
                 )
                 preloaded = len(batch.reward)
                 del batches, batch
             else:
-                memory = replay.init(jax.device_put(initial, device), args.capacity,
-                                     () if actions.discrete else (actions.dim,),
-                                     np.int32 if actions.discrete else np.float32)
+                memory = replay.init(
+                    jax.device_put(initial, device),
+                    args.capacity,
+                    () if actions.discrete else (actions.dim,),
+                    np.int32 if actions.discrete else np.float32,
+                )
                 preloaded = 0
-        update = learner.compile_updates(model, optimizer, args.gamma, args.batch_size,
-                                         args.update_chunk, args.mode, detach_value=args.detach_value,
-                                         regret_gap=args.regret_gap)
+        update = learner.compile_updates(
+            model,
+            optimizer,
+            args.gamma,
+            args.batch_size,
+            args.update_chunk,
+            args.mode,
+            detach_value=args.detach_value,
+            regret_gap=args.regret_gap,
+        )
         update_tail = None
         if offline_updates is not None:
             tail = offline_updates % args.update_chunk
-            update_tail = (learner.compile_updates(
-                model, optimizer, args.gamma, args.batch_size, tail, args.mode,
-                detach_value=args.detach_value, regret_gap=args.regret_gap) if tail else None)
+            update_tail = (
+                learner.compile_updates(
+                    model,
+                    optimizer,
+                    args.gamma,
+                    args.batch_size,
+                    tail,
+                    args.mode,
+                    detach_value=args.detach_value,
+                    regret_gap=args.regret_gap,
+                )
+                if tail
+                else None
+            )
             mailbox = None
         else:
-            mailbox = collector.Mailbox((0, collector.cpu_snapshot(state.params.actor, cpu)))
+            mailbox = collector.Mailbox(
+                (0, collector.cpu_snapshot(state.params.actor, cpu))
+            )
 
         def evaluate_snapshot(actor: rmrl.Actor, v: int, steps: int) -> LogRecord:
-            result = collector.evaluate(args.env, model, actions, actor, cpu,
-                                        args.eval_episodes, 100000 + args.seed * 100)
+            result = collector.evaluate(
+                args.env,
+                model,
+                actions,
+                actor,
+                cpu,
+                args.eval_episodes,
+                100000 + args.seed * 100,
+            )
             return dict(result, **{"eval/env_steps": steps, "eval/actor_version": v})
 
         def evaluate_device_snapshot(actor: rmrl.Actor, v: int) -> LogRecord:
@@ -101,14 +153,16 @@ def train(
         def log_rollouts() -> None:
             while not events.empty():
                 episode = events.get()
-                log({
-                    "rollout/env_steps": episode.env_step,
-                    "rollout/actor_version": episode.actor_version,
-                    "rollout/episode_return": episode.episode_return,
-                    "rollout/episode_length": episode.length,
-                    "rollout/terminated": episode.terminated,
-                    "rollout/truncated": episode.truncated,
-                })
+                log(
+                    {
+                        "rollout/env_steps": episode.env_step,
+                        "rollout/actor_version": episode.actor_version,
+                        "rollout/episode_return": episode.episode_return,
+                        "rollout/episode_length": episode.length,
+                        "rollout/terminated": episode.terminated,
+                        "rollout/truncated": episode.truncated,
+                    }
+                )
 
         start = last_log = last_publish = monotonic()
         accepted = updates = submitted = 0
@@ -122,9 +176,21 @@ def train(
         collection = None
         if mailbox is not None:
             collection = workers.submit(
-                collector.collect, envs, initial, actions, model, mailbox, incoming, stop,
-                steps=args.steps, warmup=args.warmup, epsilon=args.epsilon,
-                chunk=args.collect_chunk, seed=args.seed, cpu=cpu, events=events,
+                collector.collect,
+                envs,
+                initial,
+                actions,
+                model,
+                mailbox,
+                incoming,
+                stop,
+                steps=args.steps,
+                warmup=args.warmup,
+                epsilon=args.epsilon,
+                chunk=args.collect_chunk,
+                seed=args.seed,
+                cpu=cpu,
+                events=events,
             )
         while True:
             if collection is not None and collection.done():
@@ -153,12 +219,19 @@ def train(
             if offline_updates is not None:
                 if offline_updates <= submitted:
                     break
-            elif collection is not None and collection.done() and incoming.empty() and not received:
+            elif (
+                collection is not None
+                and collection.done()
+                and incoming.empty()
+                and not received
+            ):
                 break
-            if collection is not None and accepted + preloaded < max(args.warmup, args.batch_size):
+            if collection is not None and accepted + preloaded < max(
+                args.warmup, args.batch_size
+            ):
                 # Before warmup, block only the otherwise-idle learner.
                 if not received:
-                    wait((collection,), timeout=.002)
+                    wait((collection,), timeout=0.002)
                 continue
             # >=3 nodes/lane guarantees at least one valid edge after steps.
             count = args.update_chunk
@@ -177,20 +250,32 @@ def train(
             if offline and progress_update is not None:
                 progress_update(updates)
             now = monotonic()
-            if mailbox is not None and args.publish_seconds <= now - last_publish and pending is None:
+            if (
+                mailbox is not None
+                and args.publish_seconds <= now - last_publish
+                and pending is None
+            ):
                 actor = ready_state.params.actor  # immutable, completed scan
                 jax.tree.map(lambda x: x.copy_to_host_async(), actor)
                 pending = workers.submit(
                     lambda actor, v: (v, collector.cpu_snapshot(actor, cpu)),
-                    actor, updates)
+                    actor,
+                    updates,
+                )
                 last_publish = now
             progress = updates if offline else accepted
-            if (args.eval_every and args.eval_episodes and next_eval <= progress
-                    and evaluation is None):
+            if (
+                args.eval_every
+                and args.eval_episodes
+                and next_eval <= progress
+                and evaluation is None
+            ):
                 if mailbox is None:
                     actor = ready_state.params.actor
                     jax.tree.map(lambda x: x.copy_to_host_async(), actor)
-                    evaluation = workers.submit(evaluate_device_snapshot, actor, updates)
+                    evaluation = workers.submit(
+                        evaluate_device_snapshot, actor, updates
+                    )
                 else:
                     v, actor = mailbox.get()
                     evaluation = workers.submit(evaluate_snapshot, actor, v, accepted)
@@ -201,14 +286,27 @@ def train(
                 if not all(np.isfinite(v) for v in values.values()):
                     raise FloatingPointError("nonfinite training metrics")
                 elapsed = now - start
-                values.update(env_steps=accepted, updates=updates, wall_time_s=elapsed,
-                              **{"collection/terminated": terminated,
-                                 "collection/truncated": truncated},
-                              replay_size=int(memory.index.size), replay_preloaded=preloaded,
-                              transitions_per_s=accepted / elapsed, updates_per_s=updates / elapsed)
+                values.update(
+                    env_steps=accepted,
+                    updates=updates,
+                    wall_time_s=elapsed,
+                    **{
+                        "collection/terminated": terminated,
+                        "collection/truncated": truncated,
+                    },
+                    replay_size=int(memory.index.size),
+                    replay_preloaded=preloaded,
+                    transitions_per_s=accepted / elapsed,
+                    updates_per_s=updates / elapsed,
+                )
                 if mailbox is not None:
-                    values.update(samples_per_transition=updates * args.batch_size / max(accepted, 1),
-                                  collector_version=behavior_version, published_version=mailbox.get()[0])
+                    values.update(
+                        samples_per_transition=updates
+                        * args.batch_size
+                        / max(accepted, 1),
+                        collector_version=behavior_version,
+                        published_version=mailbox.get()[0],
+                    )
                 log(values)
                 last_log = now
         if collection is not None:
@@ -243,9 +341,20 @@ def train(
         log(result)
         if args.eval_episodes:
             actor = collector.cpu_snapshot(state.params.actor, cpu)
-            log(dict(collector.evaluate(args.env, model, actions, actor, cpu,
-                                        args.eval_episodes, 100000 + args.seed * 100),
-                     **{"eval/env_steps": accepted, "eval/actor_version": updates}))
+            log(
+                dict(
+                    collector.evaluate(
+                        args.env,
+                        model,
+                        actions,
+                        actor,
+                        cpu,
+                        args.eval_episodes,
+                        100000 + args.seed * 100,
+                    ),
+                    **{"eval/env_steps": accepted, "eval/actor_version": updates},
+                )
+            )
         if args.save_replay:
             replay_io.save(args.save_replay, replay_io.export(memory), args.env)
         return result
@@ -257,13 +366,25 @@ def train(
 
 
 def add_network_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--architecture", choices=networks.ARCHITECTURES, default="silu",
-                        help="hidden network shared by the actor and critic heads")
+    parser.add_argument(
+        "--architecture",
+        choices=networks.ARCHITECTURES,
+        default="silu",
+        help="hidden network shared by the actor and critic heads",
+    )
     parser.add_argument("--hidden", type=int, nargs="+", default=[64, 64])
-    parser.add_argument("--initializer", choices=networks.INITIALIZERS, default="native",
-                        help="legacy uses the tanh baseline's affine initializer for any architecture")
-    parser.add_argument("--feature-dim", type=int, default=64,
-                        help="continuous regret embedding width, independent of hidden widths")
+    parser.add_argument(
+        "--initializer",
+        choices=networks.INITIALIZERS,
+        default="native",
+        help="legacy uses the tanh baseline's affine initializer for any architecture",
+    )
+    parser.add_argument(
+        "--feature-dim",
+        type=int,
+        default=64,
+        help="continuous regret embedding width, independent of hidden widths",
+    )
 
 
 class NetworkConfig(TypedDict):
@@ -274,8 +395,12 @@ class NetworkConfig(TypedDict):
 
 
 def network_configuration(args: argparse.Namespace) -> NetworkConfig:
-    return {"hidden": tuple(args.hidden), "architecture": args.architecture,
-            "initializer": args.initializer, "feature_dim": args.feature_dim}
+    return {
+        "hidden": tuple(args.hidden),
+        "architecture": args.architecture,
+        "initializer": args.initializer,
+        "feature_dim": args.feature_dim,
+    }
 
 
 def parser() -> argparse.ArgumentParser:
@@ -284,36 +409,66 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--envs", type=int, default=8)
     p.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
     p.add_argument("--steps", type=int, default=1_000_000)
-    p.add_argument("--offline-updates", type=int,
-                   help="train for exactly this many updates on frozen --load-replay (no collection)")
+    p.add_argument(
+        "--offline-updates",
+        type=int,
+        help="train for exactly this many updates on frozen --load-replay (no collection)",
+    )
     p.add_argument("--capacity", type=int, default=1_000_000)
-    p.add_argument("--load-replay", action="append", default=[],
-                   help="preload a transition archive; repeat to combine files")
+    p.add_argument(
+        "--load-replay",
+        action="append",
+        default=[],
+        help="preload a transition archive; repeat to combine files",
+    )
     p.add_argument("--save-replay", help="save the final replay as an NPZ archive")
     p.add_argument("--batch-size", type=int, default=128)
     p.add_argument("--warmup", type=int, default=1024)
     add_network_arguments(p)
-    p.add_argument("--gamma", type=float, default=.99)
-    p.add_argument("--lr", type=float, default=.003)
+    p.add_argument("--gamma", type=float, default=0.99)
+    p.add_argument("--lr", type=float, default=0.003)
     p.add_argument("--optimizer", choices=("adam", "sgd"), default="adam")
-    p.add_argument("--mode", choices=("double", "exact", "single", "single-exact"), default="double")
-    p.add_argument("--regret-gap", choices=rmrl.REGRET_GAPS, default="squared",
-                   help="power of the regret inside the single or single-exact policy expectation")
-    p.add_argument("--critic", choices=("anchored", "direct"), default="anchored",
-                   help="direct Q head (discrete only) or anchored V-D critic")
-    p.add_argument("--detach-value", action="store_true",
-                   help="stop the gradient through successor V only")
-    p.add_argument("--policy", choices=simplex.POLICIES, default="softmax",
-                   help="experimental discrete projected probability field, with/without replay transfer")
+    p.add_argument(
+        "--mode",
+        choices=("double", "exact", "single", "single-exact"),
+        default="double",
+    )
+    p.add_argument(
+        "--regret-gap",
+        choices=rmrl.REGRET_GAPS,
+        default="squared",
+        help="power of the regret inside the single or single-exact policy expectation",
+    )
+    p.add_argument(
+        "--critic",
+        choices=("anchored", "direct"),
+        default="anchored",
+        help="direct Q head (discrete only) or anchored V-D critic",
+    )
+    p.add_argument(
+        "--detach-value",
+        action="store_true",
+        help="stop the gradient through successor V only",
+    )
+    p.add_argument(
+        "--policy",
+        choices=simplex.POLICIES,
+        default="softmax",
+        help="experimental discrete projected probability field, with/without replay transfer",
+    )
     p.add_argument("--policy-bins", type=int, default=16)
-    p.add_argument("--epsilon", type=float, default=.1)
+    p.add_argument("--epsilon", type=float, default=0.1)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--collect-chunk", type=int, default=32)
     p.add_argument("--update-chunk", type=int, default=16)
-    p.add_argument("--publish-seconds", type=float, default=1.)
-    p.add_argument("--log-seconds", type=float, default=2.)
-    p.add_argument("--eval-every", type=int, default=5000,
-                   help="evaluation interval in environment steps (online) or updates (offline)")
+    p.add_argument("--publish-seconds", type=float, default=1.0)
+    p.add_argument("--log-seconds", type=float, default=2.0)
+    p.add_argument(
+        "--eval-every",
+        type=int,
+        default=5000,
+        help="evaluation interval in environment steps (online) or updates (offline)",
+    )
     p.add_argument("--eval-episodes", type=int, default=10)
     p.add_argument("--wandb", action="store_true")
     p.add_argument("--wandb-project", default="zoorkhaneh")
@@ -324,25 +479,49 @@ def parser() -> argparse.ArgumentParser:
 def main() -> None:
     p = parser()
     args = p.parse_args()
-    if (min(args.envs, args.steps, args.capacity, args.batch_size, *args.hidden,
-            args.collect_chunk, args.update_chunk, args.feature_dim) < 1
-            or args.capacity % args.envs or args.capacity // args.envs < 3
-            or 2**31 <= args.capacity or args.warmup < 0 or args.policy_bins < 2
-            or args.eval_every < 0 or args.eval_episodes < 0
-            or not 0 <= args.gamma <= 1 or not 0 <= args.epsilon <= 1
-            or not all(np.isfinite(x) and 0 < x for x in
-                       (args.lr, args.publish_seconds, args.log_seconds))):
+    if (
+        min(
+            args.envs,
+            args.steps,
+            args.capacity,
+            args.batch_size,
+            *args.hidden,
+            args.collect_chunk,
+            args.update_chunk,
+            args.feature_dim,
+        )
+        < 1
+        or args.capacity % args.envs
+        or args.capacity // args.envs < 3
+        or 2**31 <= args.capacity
+        or args.warmup < 0
+        or args.policy_bins < 2
+        or args.eval_every < 0
+        or args.eval_episodes < 0
+        or not 0 <= args.gamma <= 1
+        or not 0 <= args.epsilon <= 1
+        or not all(
+            np.isfinite(x) and 0 < x
+            for x in (args.lr, args.publish_seconds, args.log_seconds)
+        )
+    ):
         p.error("invalid configuration")
-    if args.offline_updates is not None and (args.offline_updates < 1 or not args.load_replay):
+    if args.offline_updates is not None and (
+        args.offline_updates < 1 or not args.load_replay
+    ):
         p.error("--offline-updates requires a positive budget and --load-replay")
     if args.wandb:
         import wandb
-        with wandb.init(project=args.wandb_project, name=args.wandb_name,
-                        config=vars(args)) as run:
+
+        with wandb.init(
+            project=args.wandb_project, name=args.wandb_name, config=vars(args)
+        ) as run:
             offline = args.offline_updates is not None
             for axis, metrics in [
-                ("updates" if offline else "env_steps",
-                 ["train/*", "collection/*", "transitions_per_s", "updates_per_s"]),
+                (
+                    "updates" if offline else "env_steps",
+                    ["train/*", "collection/*", "transitions_per_s", "updates_per_s"],
+                ),
                 ("rollout/env_steps", ["rollout/*"]),
                 ("eval/actor_version" if offline else "eval/env_steps", ["eval/*"]),
             ]:
@@ -350,9 +529,11 @@ def main() -> None:
                 for metric in metrics:
                     run.define_metric(metric, step_metric=axis)
             with TrainingProgress(args) as progress:
+
                 def log(values: LogRecord) -> None:
                     run.log(values)
                     progress(values)
+
                 train(args, log, progress_update=progress.advance)
     else:
         with TrainingProgress(args) as progress:

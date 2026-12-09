@@ -1,4 +1,5 @@
 """Bound learner dispatch without waiting on the newest scan."""
+
 from collections import deque
 from collections.abc import Iterator
 from typing import NamedTuple
@@ -22,7 +23,9 @@ class ScanPipeline[State, Metrics]:
     def __init__(self) -> None:
         self._pending: deque[Scan[State, Metrics]] = deque()
 
-    def submit(self, version: int, state: State, metrics: Metrics) -> Scan[State, Metrics] | None:
+    def submit(
+        self, version: int, state: State, metrics: Metrics
+    ) -> Scan[State, Metrics] | None:
         self._pending.append(Scan(version, state, metrics))
         if len(self._pending) == 2:
             return self._retire()
