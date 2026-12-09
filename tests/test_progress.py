@@ -11,7 +11,7 @@ def test_progress_and_eval_do_not_change_metrics():
     with TrainingProgress(args, file=output) as progress:
         assert progress.bar.total == 12
         assert progress.trainer.total is None
-        assert progress.trainer.unit == "update"
+        assert progress.trainer.unit == " update"
         progress({"rollout/env_steps": 4, "rollout/episode_return": 2})
         assert progress.bar.n == 0
         values = {
@@ -103,7 +103,7 @@ def test_offline_progress_uses_updates():
         assert progress.bar.total == 5
         assert progress.collector is None
         assert progress.trainer is progress.bar
-        assert progress.bar.unit == "update"
+        assert progress.bar.unit == " update"
         progress.advance(2)
         progress({"env_steps": 0, "updates": 2})
         progress(
@@ -161,4 +161,4 @@ def test_observer_drains_ordered_metrics_on_another_thread():
             observer(record)
     assert [record for _, record in seen] == records
     assert all(thread != caller for thread, _ in seen)
-    assert "128" in output.getvalue()
+    assert "128 update" in output.getvalue()
