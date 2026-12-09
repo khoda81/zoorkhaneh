@@ -208,6 +208,7 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
     if model.policy != "softmax" and (mode != "single-exact" or regret_gap != "squared" or detach_value):
         raise ValueError("simplex policies require single-exact, squared regret and full successor gradients")
     s, a, r, bootstrap, sn = batch
+    metrics = {}
     if model.critic == "direct":
         q, qn = model.apply(params.feature, jnp.stack((s, sn)))
         vn = qn.max(-1)
@@ -231,7 +232,10 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
             else:
                 scores = model.apply(params.actor[0], s)
                 rho = simplex.empirical_replay_prob(s, a, model.action_dim, d.dtype)
-                gap = simplex.gap_surrogate(scores, d, rho, transfer=model.policy == "simplex-transfer")
+                transfer = model.policy == "simplex-transfer"
+                gap = simplex.gap_surrogate(scores, d, rho, transfer=transfer)
+                if transfer:
+                    metrics["replay_multi_action_rate"] = (1 < (0 < rho).sum(-1)).mean()
         elif mode == "single":
             b, lp = draw(model, params.actor, s, key)
             gap = score_cost(regret_cost(_select(d, b), regret_gap), lp)
@@ -256,4 +260,4 @@ def loss(model, params, batch, key, gamma, mode="double", *, detach_value=False,
     bellman = jnp.square(e).mean()
     actor_gap = gap.mean()
     total = bellman + actor_gap
-    return total, {"loss": total, "bellman_loss": bellman, "actor_gap_loss": actor_gap}
+    return total, dict(metrics, loss=total, bellman_loss=bellman, actor_gap_loss=actor_gap)

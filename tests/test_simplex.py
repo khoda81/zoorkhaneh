@@ -56,6 +56,11 @@ def test_empirical_conditional_replay():
     a = jnp.array([0, 1, 2, 1])
     np.testing.assert_allclose(simplex.empirical_replay_prob(s, a, 3, jnp.float32),
                                [[1/3, 2/3, 0], [1/3, 2/3, 0], [0, 0, 1], [1/3, 2/3, 0]], atol=1e-6)
+    key = jax.random.key(0)
+    model = rmrl.Model(2, 3, True, (4,), critic="direct", policy="simplex-transfer")
+    batch = (s, a, jnp.zeros(4), jnp.ones(4, bool), s)
+    _, metrics = rmrl.loss(model, rmrl.init(model, key), batch, key, .99, "single-exact")
+    assert metrics["replay_multi_action_rate"] == .75
 
 
 @pytest.mark.parametrize("policy, magnitude", [("simplex", .5), ("simplex-transfer", 1.5)])
