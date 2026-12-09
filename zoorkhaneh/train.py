@@ -97,6 +97,10 @@ def train(
                     np.int32 if actions.discrete else np.float32,
                 )
                 preloaded = 0
+        if args.mutable_replay:
+            if not hasattr(jax, "new_ref"):
+                raise RuntimeError("--mutable-replay requires a JAX version with new_ref")
+            memory = replay.as_refs(memory)
         update = learner.compile_updates(
             model,
             optimizer,
@@ -202,7 +206,11 @@ def train(
                     break
                 behavior_version = chunk.actor_version
                 steps = chunk.steps
-                memory = replay.append_many(memory, jax.device_put(steps, device))
+                device_steps = jax.device_put(steps, device)
+                if args.mutable_replay:
+                    replay.append_many_ref(memory, device_steps)
+                else:
+                    memory = replay.append_many(memory, device_steps)
                 accepted += int(steps.reward.size)
                 terminated += int(np.count_nonzero(steps.terminated))
                 truncated += int(np.count_nonzero(steps.truncated))
@@ -297,7 +305,9 @@ def train(
                         "collection/terminated": terminated,
                         "collection/truncated": truncated,
                     },
-                    replay_size=int(memory.index.size),
+                    replay_size=int(
+                        memory.index.size[...] if args.mutable_replay else memory.index.size
+                    ),
                     replay_preloaded=preloaded,
                     transitions_per_s=accepted / elapsed,
                     updates_per_s=updates / elapsed,
@@ -318,7 +328,10 @@ def train(
         for updates, _, metrics in scans.drain():
             if offline and progress_update is not None:
                 progress_update(updates)
-        jax.block_until_ready(memory)
+        if args.mutable_replay:
+            jax.block_until_ready(memory.index.size[...])
+        else:
+            jax.block_until_ready(memory)
         log_rollouts()
         if pending is not None:
             pending.result()
@@ -329,7 +342,9 @@ def train(
             "env_steps": accepted,
             "updates": updates,
             "wall_time_s": elapsed,
-            "replay_size": int(memory.index.size),
+            "replay_size": int(
+                memory.index.size[...] if args.mutable_replay else memory.index.size
+            ),
             "replay_preloaded": preloaded,
             "transitions_per_s": accepted / max(elapsed, 1e-9),
             "updates_per_s": updates / max(elapsed, 1e-9),
@@ -359,7 +374,8 @@ def train(
                 )
             )
         if args.save_replay:
-            replay_io.save(args.save_replay, replay_io.export(memory), args.env)
+            snapshot = replay.snapshot_refs(memory) if args.mutable_replay else memory
+            replay_io.save(args.save_replay, replay_io.export(snapshot), args.env)
         return result
     finally:
         stop.set()
