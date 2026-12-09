@@ -17,7 +17,7 @@ class State(NamedTuple):
     key: jax.Array
 
 
-type Update = Callable[[State, replay.Replay], tuple[State, dict[str, jax.Array]]]
+type Update = Callable[[State, replay.Memory], tuple[State, dict[str, jax.Array]]]
 
 
 def init(
@@ -64,7 +64,7 @@ def compile_updates(
         )
 
     def update(
-        state: State, memory: replay.Replay
+        state: State, memory: replay.Memory
     ) -> tuple[State, dict[str, jax.Array]]:
         key, batch = replay.sample(memory, state.key, batch_size)
         key, sub = random.split(key)
@@ -82,7 +82,7 @@ def compile_updates(
         return State(params, opt, key), metrics
 
     @jax.jit
-    def run(state: State, memory: replay.Replay) -> tuple[State, dict[str, jax.Array]]:
+    def run(state: State, memory: replay.Memory) -> tuple[State, dict[str, jax.Array]]:
         state, metrics = lax.scan(
             lambda s, _: update(s, memory), state, None, length=chunk_size
         )
