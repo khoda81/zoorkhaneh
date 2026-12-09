@@ -72,11 +72,10 @@ def init(initial_obs, capacity, action_shape=(), action_dtype=jnp.float32):
 
 
 def _lane_where(mask, yes, no):
-    return jnp.where(mask.reshape(mask.shape + (1,) * (yes.ndim - mask.ndim)),
-                     yes, no)
+    return jnp.where(mask.reshape(mask.shape + (1,) * (yes.ndim - mask.ndim)), yes, no)
 
 
-def append(replay, step):
+def append(replay: Replay, step: Step) -> Replay:
     """One vector step; on closed lanes also append a separate reset node.
 
     next_obs must be the actual post-action observation, not the reset.
