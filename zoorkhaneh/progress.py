@@ -33,7 +33,7 @@ class TrainingProgress:
         self.trainer = tqdm(
             total=args.offline_updates,
             desc=args.env + " training",
-            unit="update",
+            unit=" update",
             position=0 if self.offline else 1,
             dynamic_ncols=True,
             file=file,
