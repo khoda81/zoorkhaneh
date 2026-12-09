@@ -89,7 +89,7 @@ class TrainConfig(NetworkConfig):
     epsilon: float = 0.1
     seed: int = 0
     collect_chunk: int = 32
-    update_chunk: int = 16
+    update_chunk: int = 128
     publish_seconds: float = 1.0
     log_seconds: float = 2.0
     # Evaluation interval in environment steps (online) or updates (offline).
