@@ -73,8 +73,11 @@ def test_async_cpu_smoke(mutable_replay):
     )
     args = replace(args, mutable_replay=mutable_replay)
     records = []
-    accepted = []
-    result = train(args, records.append, progress_update=accepted.append)
+    accepted, completed = [], []
+    result = train(
+        args, records.append, progress_update=accepted.append,
+        training_update=completed.append,
+    )
     assert result["env_steps"] == 64
     assert result["updates"] > 0
     assert result["replay_size"] > 0
@@ -87,6 +90,8 @@ def test_async_cpu_smoke(mutable_replay):
     )
     assert 0 <= result["train/terminal_fraction"] <= 1
     assert accepted[-1] == result["env_steps"]
+    assert completed[-1] == result["updates"]
+    assert all(a < b for a, b in itertools.pairwise(completed))
     assert all(a < b for a, b in itertools.pairwise(accepted))
     assert all(isinstance(n, int) for n in accepted)
 
