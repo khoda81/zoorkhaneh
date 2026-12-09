@@ -12,7 +12,7 @@ import jax
 import numpy as np
 import optax
 
-from . import collector, learner, replay, replay_io, rmrl
+from . import actor_io, collector, learner, replay, replay_io, rmrl
 from .config import TrainConfig, parse_config
 from .dispatch import ScanPipeline
 from .progress import LogRecord, TrainingObserver
@@ -112,6 +112,12 @@ def train(
             detach_value=args.detach_value,
             regret_gap=args.regret_gap,
         )
+        def publish_actor(actor: rmrl.Actor, version: int) -> collector.ActorSnapshot:
+            snapshot = collector.ActorSnapshot(version, collector.cpu_snapshot(actor, cpu))
+            if args.actor_path is not None:
+                actor_io.save(args.actor_path, args.env, model, snapshot)
+            return snapshot
+
         update_tail = None
         if offline_updates is not None:
             tail = offline_updates % args.update_chunk
@@ -131,11 +137,7 @@ def train(
             )
             mailbox = None
         else:
-            mailbox = collector.Mailbox(
-                collector.ActorSnapshot(
-                    0, collector.cpu_snapshot(state.params.actor, cpu)
-                )
-            )
+            mailbox = collector.Mailbox(publish_actor(state.params.actor, 0))
 
         def evaluate_snapshot(actor: rmrl.Actor, v: int, steps: int) -> LogRecord:
             result = collector.evaluate(
@@ -268,9 +270,7 @@ def train(
                 actor = ready_state.params.actor  # immutable, completed scan
                 jax.tree.map(lambda x: x.copy_to_host_async(), actor)
                 pending = workers.submit(
-                    lambda actor, version: collector.ActorSnapshot(
-                        version, collector.cpu_snapshot(actor, cpu)
-                    ),
+                    publish_actor,
                     actor,
                     updates,
                 )
@@ -378,6 +378,8 @@ def train(
                     **{"eval/env_steps": accepted, "eval/actor_version": updates},
                 )
             )
+        if args.actor_path is not None:
+            publish_actor(state.params.actor, updates)
         if args.save_replay:
             snapshot = replay.snapshot_refs(memory) if args.mutable_replay else memory
             replay_io.save(args.save_replay, replay_io.export(snapshot), args.env)
