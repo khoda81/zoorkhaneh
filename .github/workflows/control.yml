@@ -3,12 +3,14 @@ on:
   push:
     paths:
       - "rust/**"
+      - "dashboard/**"
       - Cargo.toml
       - Cargo.lock
       - ".github/workflows/control.yml"
   pull_request:
     paths:
       - "rust/**"
+      - "dashboard/**"
       - Cargo.toml
       - Cargo.lock
       - ".github/workflows/control.yml"
@@ -34,6 +36,15 @@ jobs:
         run: |
           cargo build --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-control --release --target wasm32-unknown-unknown
           spacetime generate --lang rust --bin-path rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm --out-dir rust/control/client/src/module_bindings
+      - uses: oven-sh/setup-bun@v2
+      - name: Check static dashboard
+        working-directory: dashboard
+        run: |
+          bun install
+          bun run generate
+          bun test
+          bun run check
+          bun run build
       - name: Check embedded control client
         run: PYO3_PYTHON="$(uv run --no-sync python -c 'import sys; print(sys.executable)')" cargo check --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-daemon
       - name: Verify idle daemon responds to SIGINT

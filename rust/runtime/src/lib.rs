@@ -8,9 +8,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, mpsc::Receiver};
 use experience::{Event, Schema};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Status {
     pub target: u64,
     pub submitted: u64,
@@ -74,9 +74,7 @@ pub fn run(
     if !persistent && status.replay_size == 0 {
         return Err(pyo3::exceptions::PyValueError::new_err("standalone training requires replay experience"));
     }
-    let mut last_report: Option<Instant> = None;
-    let mut previous_target = None;
-    let mut was_idle = false;
+    let mut last_report = None;
     let mut pending: Option<(u64, Bound<'_, PyAny>)> = None;
 
     loop {
@@ -133,14 +131,9 @@ pub fn run(
         }
         pending = next;
         let idle = (status.submitted >= status.target || status.replay_size == 0) && pending.is_none();
-        if previous_target != Some(status.target)
-            || idle != was_idle
-            || last_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
-        {
+        if last_report != Some(status) {
             report(status);
-            last_report = Some(Instant::now());
-            previous_target = Some(status.target);
-            was_idle = idle;
+            last_report = Some(status);
         }
         if idle {
             if !persistent {

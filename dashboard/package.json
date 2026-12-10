@@ -1,0 +1,19 @@
+{
+  "name": "cerberus-dashboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun --hot --port 8090 ./index.html",
+    "build": "bun build ./index.html --outdir=dist --minify",
+    "generate": "spacetime generate --lang typescript --bin-path ../rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm --out-dir src/module_bindings",
+    "check": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "spacetimedb": "2.17.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.0",
+    "typescript": "^5.9.3"
+  }
+}

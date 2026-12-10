@@ -51,19 +51,16 @@ fn control(
                     if let Some(config) = conn.db.trainer_config().iter().next() {
                         target.store(config.target_updates, Ordering::Release);
                     }
-                    // Copy only the newest report; never queue a history of telemetry.
-                    let now = std::time::Instant::now();
-                    if last_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
-                        let status = latest.lock().expect("status lock").take();
-                        if let Some(s) = status {
-                            if let Err(err) = conn.reducers.report_status(
-                                s.target, s.submitted, s.completed, s.replay_size, s.loss,
-                            ) {
-                                eprintln!("status update failed: {err:?}");
-                                break;
-                            }
-                            last_report = Some(now);
+                    // Copy only the latest state; never hold the lock during network I/O.
+                    let status = *latest.lock().expect("status lock");
+                    if let Some(s) = status.filter(|s| Some(*s) != last_report) {
+                        if let Err(err) = conn.reducers.report_status(
+                            s.target, s.submitted, s.completed, s.replay_size, s.loss,
+                        ) {
+                            eprintln!("status update failed: {err:?}");
+                            break;
                         }
+                        last_report = Some(s);
                     }
                 }
                 thread::sleep(Duration::from_millis(25));
@@ -115,10 +112,8 @@ fn main() -> ExitCode {
     thread::spawn(move || control(uri, database, remote_target, remote_status));
 
     Python::attach(|py| match run(py, &target, chunk, true, None, Some(listen), Some(policy_listen), &args[3..], |s| {
-        // This lock protects a small copy only. Do not wait even for that.
-        if let Ok(mut slot) = latest.try_lock() {
-            *slot = Some(s);
-        }
+        // The control thread holds this lock only to copy a small Status.
+        *latest.lock().expect("status lock") = Some(s);
     }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) if err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) => {

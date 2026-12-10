@@ -41,8 +41,7 @@ Targets are absolute update counts within this process, not increments.
 Setting zero pauses after already submitted chunks finish. A target below
 completed updates never rolls back weights. The daemon stays alive at its target.
 The client retains the last received target on disconnect, reconnects in its
-own thread, then reconciles against the current database target. Routine console logging is disabled. Status is
-coalesced and published at most once per second; reported_at indicates freshness.
+own thread, then reconciles against the current database target. Routine console logging is disabled. Changed status is coalesced in the control thread and published without a one-second throttle; reported_at is the database timestamp.
 
 To verify: start paused, set target 5 with chunk 2 and observe completed=5,
 raise to 9, then set zero and confirm completion stops increasing. While a
@@ -176,21 +175,27 @@ path has been verified and its remaining features migrated.
 
 ## Live dashboard
 
-In another terminal (keep the trainer and collector running):
+The dashboard is a read-only Bun/TypeScript browser application. No Python
+dashboard process, HTTP telemetry proxy, polling, or policy evaluation.
+The browser subscribes directly to the public trainer_status table over
+SpacetimeDB's WebSocket SDK. Generate bindings using the module built above:
 
-    uv run --extra cuda --extra lunar python -m scripts.dashboard
+    cd dashboard
+    bun install
+    bun run generate
+    bun run dev
 
-Open http://127.0.0.1:8090. The independent read-only process polls the
-public trainer_status table and evaluates immutable downloaded policies on CPU
-using fixed seeds (10 episodes per mode by default). For CartPole omit
-the lunar extra if not needed elsewhere in the checkout. Use --eval-episodes
-100 for a more precise estimate, or --no-evaluate for telemetry only.
-Charts use Plotly.js with interactive zoom and hover. The browser loads a pinned
-Plotly.js bundle from cdn.plot.ly; no Python dependency is needed.
-History is bounded and in-memory from dashboard launch, and is exposed as
-JSON at /api/state. No control schema changes or daemon restart are needed.
-Reported updates/s are differences of completed-update counters over local
-poll times. Replay size counts valid edges, not total collected experience.
-Evaluation may compete with collectors for CPU time, and policy download can
-synchronize trainer GPU work. A trainer counter reset clears the history
-when detected; there is no persistent run identifier yet.
+Open http://localhost:8090. The optional query parameters uri and database
+select the SpacetimeDB server and database (defaults: ws://127.0.0.1:3000,
+zoorkhaneh). The development server serves frontend assets only. For static
+hosting, run bun run build and serve dashboard/dist. No trainer credential
+is embedded in the frontend. The database is a trusted local prototype.
+
+History lives in the browser (last 3600 reports); a decreasing completed
+counter clears it. Rates use the database report timestamps, not browser
+arrival times. The control client coalesces intermediate reports on its
+existing frame loop; this is not a durable event log. Plotly.js is loaded
+from the pinned CDN bundle. Evaluation is intentionally omitted for now.
+
+    bun test
+    bun run check

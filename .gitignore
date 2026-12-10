@@ -25,3 +25,7 @@ htmlcov/
 
 /rust/control/target/
 /rust/control/client/src/module_bindings/
+
+# Static dashboard
+/dashboard/node_modules/
+/dashboard/src/module_bindings/
