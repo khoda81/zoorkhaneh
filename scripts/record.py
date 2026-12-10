@@ -8,8 +8,10 @@ import gymnasium as gym
 import numpy as np
 from numpy.typing import ArrayLike
 
-from zoorkhaneh import replay, replay_io
-from zoorkhaneh.collector import ActionSpace
+from zoorkhaneh import replay_io
+
+from zoorkhaneh.engine import replay
+from zoorkhaneh.collectors.gymnasium import ActionSpace
 
 
 def controls(

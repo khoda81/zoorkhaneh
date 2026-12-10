@@ -3,7 +3,9 @@ import jax
 import numpy as np
 import pytest
 
-from zoorkhaneh import actor_io, collector
+from zoorkhaneh import actor_io
+
+from zoorkhaneh.collectors import gymnasium as collector
 from zoorkhaneh.model import ModelSpec
 
 

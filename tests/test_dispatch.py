@@ -2,8 +2,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from zoorkhaneh import replay
-from zoorkhaneh.dispatch import ScanPipeline
+from zoorkhaneh.engine import replay
+from zoorkhaneh.engine.dispatch import ScanPipeline
 
 
 def test_pipeline_waits_for_oldest_only_and_drains(monkeypatch):

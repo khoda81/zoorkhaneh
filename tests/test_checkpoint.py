@@ -9,7 +9,8 @@ import pytest
 
 from scripts.train import parse_train_config
 from tests.settings import make_config
-from zoorkhaneh import actor_io, checkpoint, learner, replay, replay_io
+from zoorkhaneh import actor_io, checkpoint, replay_io
+from zoorkhaneh.engine import learner, replay
 from zoorkhaneh.runtime import train
 
 
@@ -111,7 +112,7 @@ def test_online_resume_and_actor_warm_start(tmp_path, mutable, monkeypatch):
 
     # With no collected transitions the learner cannot update. This isolates
     # actor warm-start from any learning or arbitrary warmup thresholds.
-    from zoorkhaneh import collector
+    from zoorkhaneh.collectors import gymnasium as collector
 
     monkeypatch.setattr(collector, "collect", lambda *a, **kw: 0)
     new_actor = str(tmp_path / "warm.npz")

@@ -4,8 +4,10 @@ import gymnasium as gym
 import numpy as np
 import pytest
 
-from zoorkhaneh import model, replay
-from zoorkhaneh.collector import ActionSpace
+from zoorkhaneh import model
+
+from zoorkhaneh.engine import replay
+from zoorkhaneh.collectors.gymnasium import ActionSpace
 from zoorkhaneh.models.layers import CNNEncoder
 from zoorkhaneh.models.mlp import make_policy
 

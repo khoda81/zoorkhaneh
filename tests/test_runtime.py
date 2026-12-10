@@ -97,7 +97,7 @@ def test_collector_preserves_both_end_flags():
     import jax
     import numpy as np
 
-    from zoorkhaneh import collector
+    from zoorkhaneh.collectors import gymnasium as collector
     from zoorkhaneh.models.mlp import make_policy
 
     class Lane:
@@ -157,7 +157,7 @@ def test_collector_preserves_both_end_flags():
 def test_collector_failure_reaches_training_thread(monkeypatch):
     import pytest
 
-    from zoorkhaneh import collector
+    from zoorkhaneh.collectors import gymnasium as collector
 
     def fail(*_args, **_kwargs):
         raise SystemExit("collector failed")
@@ -174,7 +174,9 @@ def test_preload_and_save_replay(tmp_path, mutable_replay):
     import gymnasium as gym
     import numpy as np
 
-    from zoorkhaneh import replay, replay_io
+    from zoorkhaneh import replay_io
+
+    from zoorkhaneh.engine import replay
 
     path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
     env = gym.make("CartPole-v1")
@@ -226,7 +228,11 @@ def test_preload_and_save_replay(tmp_path, mutable_replay):
 def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
     import numpy as np
 
-    from zoorkhaneh import collector, replay, replay_io
+    from zoorkhaneh import replay_io
+
+    from zoorkhaneh.engine import replay
+
+    from zoorkhaneh.collectors import gymnasium as collector
 
     path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
     # Sampling with replacement permits fewer transitions than the batch size.
@@ -368,7 +374,9 @@ def test_online_single_transition_can_fill_large_batch():
 def test_two_node_trainer_waits_after_truncation_padding(monkeypatch, mutable_replay, recover):
     import numpy as np
 
-    from zoorkhaneh import collector, replay
+    from zoorkhaneh.engine import replay
+
+    from zoorkhaneh.collectors import gymnasium as collector
 
     def collect(envs, initial_obs, actions, policy, mailbox, queue, stop, **kwargs):
         # A chunk ending in padding evicts its own earlier valid edge.

@@ -2,7 +2,9 @@ import jax
 import numpy as np
 import pytest
 
-from zoorkhaneh import replay, replay_io
+from zoorkhaneh import replay_io
+
+from zoorkhaneh.engine import replay
 
 
 def batch():

@@ -5,10 +5,10 @@ import numpy as np
 import optax
 import pytest
 
-from zoorkhaneh import learner, replay
+from zoorkhaneh.engine import learner, replay
 from zoorkhaneh.model import ModelSpec
-from zoorkhaneh.replay_runtime import ReplayRuntime
-from zoorkhaneh.trainer import Policy, Trainer
+from zoorkhaneh.engine.replay_runtime import ReplayRuntime
+from zoorkhaneh.engine.trainer import Policy, Trainer
 
 
 def assert_tree_equal(a, b):

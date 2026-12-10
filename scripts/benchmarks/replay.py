@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import optax
 
-from zoorkhaneh import learner, replay
+from zoorkhaneh.engine import learner, replay
 from zoorkhaneh.models.mlp import make_policy
 
 
