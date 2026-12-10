@@ -43,8 +43,12 @@ type Memory = Replay[jax.Array] | Replay[jax.Ref]
 
 
 def as_refs(memory: Replay) -> Replay[jax.Ref]:
-    """Convert the initialized ring to independently mutable JAX buffers."""
-    return jax.tree.map(jax.new_ref, memory)
+    """Convert the ring to mutable buffers on the observation storage device."""
+    device = memory.storage.obs.device
+    # Uncommitted arrays can migrate to the ambient default device when
+    # converted to refs. Pin every leaf, including the small index arrays.
+    with jax.default_device(device):
+        return jax.tree.map(jax.new_ref, jax.device_put(memory, device))
 
 
 @jax.jit

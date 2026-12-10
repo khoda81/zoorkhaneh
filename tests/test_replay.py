@@ -135,3 +135,24 @@ def test_ref_ring_matches_donated_ring():
         for a, b in zip(ba, bb):
             np.testing.assert_array_equal(a, b)
         key = kb
+
+
+def test_refs_preserve_ring_device_outside_default_context():
+    cpu = jax.devices("cpu")[0]
+    with jax.default_device(cpu):
+        memory = r.init(jax.device_put(np.array([[0.0], [100.0]], np.float32), cpu),
+                        8, (), jnp.int32)
+        steps = jax.tree.map(
+            lambda x: jax.device_put(x[None], cpu), step([1, 101], [2, 3])
+        )
+
+    # On a GPU machine the default backend differs from the ring's CPU.
+    # This reproduces the trainer's original mixed-device Ref failure.
+    with jax.default_device(jax.devices()[0]):
+        mutable = r.as_refs(memory)
+        r.append_many_ref(mutable, steps)
+        snapshot = r.snapshot_refs(mutable)
+    for leaf in jax.tree.leaves(snapshot):
+        assert leaf.device == cpu
+    with jax.default_device(cpu):
+        assert records(snapshot) == [(0, 10, 2, True, 1), (100, 20, 3, True, 101)]

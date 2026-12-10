@@ -129,10 +129,13 @@ def train(
                     np.int32 if actions.discrete else np.float32,
                 )
                 preloaded = 0
-        if args.mutable_replay:
-            if not hasattr(jax, "new_ref"):
-                raise RuntimeError("--mutable-replay requires a JAX version with new_ref")
-            memory = replay.as_refs(memory)
+            # Keep all ring arrays and ref creation on the selected learner
+            # device, even when JAX's process-wide default is different.
+            memory = jax.device_put(memory, device)
+            if args.mutable_replay:
+                if not hasattr(jax, "new_ref"):
+                    raise RuntimeError("--mutable-replay requires a JAX version with new_ref")
+                memory = replay.as_refs(memory)
         update = learner.compile_updates(
             policy,
             optimizer,
