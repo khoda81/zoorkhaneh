@@ -55,17 +55,21 @@ before starting a new process if needed. Policy downloads are available; policy 
 ## Replay head lifecycle
 
 The native runtime now uses a flat four-array replay (observations, actions,
-float32 cumulative rewards, outgoing edge bytes). Host-side HeadReplay owns
-connection-local stream handles. A message carries an observation and an
+float32 cumulative rewards, outgoing edge bytes). Host-side HeadReplay uses connection-local IDs directly from the transport. A message carries an observation and an
 optional incoming Transition(action, reward, is_terminal); None means unlink.
 A terminal message can carry the reset observation, while a truncated episode
 sends the final observation with a nonterminal transition, then an unlink.
 
-On a new or displaced stream, allocate a uniformly random cell. Overwriting
-a cell clears both adjacent edges and evicts any head at that position.
-A displaced stream retains its current observation in host memory. Closing a
-stream drops its head mapping without removing past experience. One batch
-is planned in arrival order, then scattered as unique final writes.
+A head is created only on the first observation. All live heads have an
+observation, a position and a cumulative reward. Allocate uniformly among
+non-head cells; if a writer advances onto another head, immediately relocate
+that head to a free cell and rebase its reward. Overwriting clears both
+adjacent edges. Closing a stream drops its head mapping without removing
+past experience. Close events and messages are applied in queue order, then
+scattered as unique final writes. Replay trusts the transport's validated
+input contract; malformed direct calls are not transactional. Restoring a
+snapshot with active heads reinserts their cached observations as disconnected
+nodes and can evict adjacent snapshot edges.
 
 Sampling is uniform over the whole capacity, including empty cells. Sparse
 archive preloads can therefore have many masked candidates; benchmark before
@@ -120,7 +124,7 @@ observation; a truncation is a bootstrappable message followed by unlink.
 The final terminal message in an archive uses an irrelevant zero node.
 A disconnect ends the chain, including on malformed or partial messages.
 No client-specified tensor sizes or executable serialization are accepted.
-Bounds: 32 concurrent connections, 1 MiB per observation, approximately
+Bounds: at most min(32, replay capacity - 1) concurrent connections, 1 MiB per observation, approximately
 8 MiB queued payloads (at most 256 events). The trainer coalesces up to
 256 events at a scheduling boundary. TCP backpressure applies when full.
 The server does not acknowledge individual writes; connection closure is

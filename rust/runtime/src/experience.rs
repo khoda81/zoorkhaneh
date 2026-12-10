@@ -110,7 +110,9 @@ fn serve(mut stream: TcpStream, id: u64, schema: &Schema, tx: &SyncSender<Event>
     Ok(())
 }
 
-pub fn listen(address: SocketAddr, schema: Schema) -> io::Result<Receiver<Event>> {
+pub fn listen(address: SocketAddr, schema: Schema, head_limit: usize) -> io::Result<Receiver<Event>> {
+    let max_connections = MAX_CONNECTIONS.min(head_limit);
+    assert!(max_connections > 0);
     let listener = TcpListener::bind(address)?;
     eprintln!("experience listener: {}", listener.local_addr()?);
     if !address.ip().is_loopback() {
@@ -124,7 +126,7 @@ pub fn listen(address: SocketAddr, schema: Schema) -> io::Result<Receiver<Event>
         let mut id = 0u64;
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
-            if active.load(Ordering::Acquire) >= MAX_CONNECTIONS {
+            if active.load(Ordering::Acquire) >= max_connections {
                 continue;
             }
             let Some(next) = id.checked_add(1) else { break };

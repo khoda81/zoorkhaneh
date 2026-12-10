@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import jax
 import numpy as np
 
-from ..experience import Message, Transition
+from ..experience import Message
 from . import replay
 
 
@@ -96,19 +96,20 @@ class ReplayRuntime:
             jax.block_until_ready(self.storage)
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class _Head:
-    observation: np.ndarray | None = None
-    position: int | None = None
-    reward: np.float32 = np.float32(0)
+    observation: np.ndarray
+    position: int
+    reward: np.float32
 
 
 class HeadReplay:
-    """One flat device allocation, arbitrary connection-local streams.
+    """One flat device allocation, one owner, one resident head per live stream.
 
-    The single owner serializes writes. A stream ID is only a local handle,
-    not a persistent peer identity. A displaced head retains its last node
-    on the host until the next message. No device read in the write path.
+    Stream IDs come from the transport and are never reused. The first
+    observation creates a head; a close deletes it. A collision relocates
+    the displaced head immediately. There must be one spare cell beyond
+    the number of live heads. No device read in the write path.
     """
 
     def __init__(
@@ -118,7 +119,6 @@ class HeadReplay:
         self._device = storage.storage.obs.device
         self._mutable = mutable
         self._rng = np.random.default_rng(seed)
-        self._next_stream = 0
         self._heads: dict[int, _Head] = {}
         self._owners: dict[int, int] = {}
         self._install(storage)
@@ -127,9 +127,6 @@ class HeadReplay:
         self._edges = np.array(storage.edge, dtype=np.uint8, copy=True)
         self._size = int(np.count_nonzero(self._edges & replay.LINK_BIT))
         self._owners.clear()
-        for head in self._heads.values():
-            head.position = None
-            head.reward = np.float32(0)
         self.storage = replay.as_refs(storage) if self._mutable else storage
 
     @property
@@ -140,58 +137,34 @@ class HeadReplay:
     def capacity(self) -> int:
         return len(self._edges)
 
-    def open_stream(self) -> int:
-        stream = self._next_stream
-        self._next_stream += 1
-        self._heads[stream] = _Head()
-        return stream
-
     def close_stream(self, stream: int) -> None:
-        head = self._heads.pop(stream)
-        if head.position is not None:
+        head = self._heads.pop(stream, None)
+        if head is not None:
             del self._owners[head.position]
-        # The last node has no outgoing edge. Existing experience survives.
+        # A connection may close before sending its first observation.
 
-    def append(self, messages: Iterable[tuple[int, Message]]) -> None:
-        """Apply messages in arrival order, dispatch one coalesced GPU patch.
+    def _free_position(self) -> int:
+        """Uniformly select a non-head cell, without rejection or cascades."""
+        position = int(self._rng.integers(self.capacity - len(self._owners)))
+        for occupied in sorted(self._owners):
+            if occupied > position:
+                break
+            position += 1
+        return position
 
-        Validate the entire input before mutating host state. Repeated writes
-        to a cell collapse to its final value; no ambiguous scatter collisions.
+    def append(self, messages: Iterable[tuple[int, Message | None]]) -> None:
+        """Consume validated, ordered events and dispatch one coalesced patch.
+
+        The caller owns validation and supplies immutable observations and
+        correctly typed actions/rewards. A new stream starts with Unlink;
+        None closes a stream (distinct from a Message with no incoming edge).
+        Violating the input contract is a caller error, not a transactional
+        batch rejection. Repeated cell writes collapse to their final value.
         """
         obs_shape = self.storage.storage.obs.shape[1:]
         obs_dtype = self.storage.storage.obs.dtype
         act_shape = self.storage.storage.act.shape[1:]
         act_dtype = self.storage.storage.act.dtype
-        prepared = []
-        started = set()
-        for stream, message in messages:
-            head = self._heads[stream]
-            observation = np.array(message.observation, dtype=obs_dtype, copy=True)
-            if observation.shape != obs_shape or not np.isfinite(observation).all():
-                raise ValueError("invalid observation")
-            transition = message.edge
-            if transition is not None:
-                if head.observation is None and stream not in started:
-                    raise ValueError("first message must be Unlink")
-                action = np.array(transition.action, copy=True)
-                if (action.shape != act_shape or not np.isfinite(action).all()
-                        or (np.issubdtype(act_dtype, np.integer)
-                            and (not np.issubdtype(action.dtype, np.integer)
-                                 or np.any(action < np.iinfo(act_dtype).min)
-                                 or np.any(action > np.iinfo(act_dtype).max)))):
-                    raise ValueError("invalid action")
-                action = action.astype(act_dtype)
-                reward = np.float32(transition.reward)
-                if not np.isfinite(reward) or not np.isfinite(action).all():
-                    raise ValueError("nonfinite transition")
-                if not isinstance(transition.is_terminal, (bool, np.bool_)):
-                    raise ValueError("is_terminal must be boolean")
-                transition = Transition(action, reward, transition.is_terminal)
-            prepared.append((stream, observation, transition))
-            started.add(stream)
-        if not prepared:
-            return
-
         nodes = {}
         edges = {}
         zero_action = np.zeros(act_shape, act_dtype)
@@ -204,55 +177,65 @@ class HeadReplay:
             edges[position] = (edge, action)
 
         def overwrite(position, observation, reward):
-            other = self._owners.pop(position, None)
-            if other is not None:
-                self._heads[other].position = None
-            # A node contributes to both adjacent transitions, including
-            # terminal incoming edges whose reward depends on this prefix.
+            # Neither a source nor a live head may be silently overwritten.
+            assert position not in self._owners
             edge_at((position - 1) % capacity, replay.EMPTY)
             edge_at(position, replay.EMPTY)
             nodes[position] = (observation, reward)
 
-        def allocate(stream, observation):
-            position = int(self._rng.integers(capacity))
-            overwrite(position, observation, np.float32(0))
-            head = self._heads[stream]
-            head.position = position
-            head.reward = np.float32(0)
+        def place(stream, observation):
+            # Choose before releasing the old position: on displacement the
+            # incoming writer's source and destination are both still owned.
+            position = self._free_position()
+            old = self._heads.get(stream)
+            if old is not None:
+                del self._owners[old.position]
+            head = _Head(observation, position, np.float32(0))
+            overwrite(position, observation, head.reward)
+            self._heads[stream] = head
             self._owners[position] = stream
-            return position
+            return head
 
-        for stream, observation, transition in prepared:
-            head = self._heads[stream]
-            if transition is None and head.position is None:
-                allocate(stream, observation)
-                head.observation = observation
+        for stream, message in messages:
+            if message is None:
+                self.close_stream(stream)
                 continue
-            if head.position is None:
-                allocate(stream, head.observation)
-            src = head.position
-            dst = (src + 1) % capacity
-            # If float32 prefix accumulation would overflow, relocate and
-            # rebase the current source, exactly as for a displaced head.
+            observation, transition = message
+            head = self._heads.get(stream)
+            if head is None:
+                if transition is not None:
+                    raise ValueError("first message must be Unlink")
+                if len(self._heads) >= capacity - 1:
+                    raise ValueError("replay needs one spare cell beyond live heads")
+                place(stream, observation)
+                continue
+
             if transition is not None:
                 with np.errstate(over="ignore"):
                     prefix = np.float32(head.reward + transition.reward)
                 if not np.isfinite(prefix):
-                    del self._owners[src]
-                    src = allocate(stream, head.observation)
-                    dst = (src + 1) % capacity
-                    prefix = transition.reward
+                    # Rebase a copy of the current source, preserving the
+                    # previous chain until ordinary eviction.
+                    head = place(stream, head.observation)
+                    prefix = np.float32(transition.reward)
             else:
                 prefix = np.float32(0)
+
+            src = head.position
+            dst = (src + 1) % capacity
+            displaced = self._owners.get(dst)
+            if displaced is not None:
+                place(displaced, self._heads[displaced].observation)
             del self._owners[src]
             overwrite(dst, observation, prefix)
             if transition is not None:
                 edge_at(src, replay.TERMINAL if transition.is_terminal else replay.LINKED,
                         transition.action)
-            head.position = dst
-            head.observation = observation
-            head.reward = prefix
+            self._heads[stream] = _Head(observation, dst, prefix)
             self._owners[dst] = stream
+
+        if not nodes:
+            return
 
         # Bucket shapes to avoid compiling a new scatter executable for
         # every number of collisions. Padding is dropped by the device.
@@ -300,7 +283,13 @@ class HeadReplay:
             raise ValueError("replay snapshot layout mismatch")
         with jax.default_device(self._device):
             owned = jax.tree.map(lambda x: jax.device_put(x, self._device).copy(), snapshot)
+            # Snapshots contain replay data, not live transport heads. Reinsert
+            # their last observations immediately, as disconnected nodes.
+            # Like ordinary allocations, this can evict adjacent snapshot edges.
+            heads = self._heads
+            self._heads = {}
             self._install(owned)
+            self.append((stream, Message(head.observation)) for stream, head in heads.items())
 
     def synchronize(self) -> None:
         if self._mutable:

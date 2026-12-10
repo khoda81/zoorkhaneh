@@ -3,7 +3,6 @@ mod policy_http;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList};
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, mpsc::Receiver};
 use experience::{Event, Schema};
@@ -60,13 +59,13 @@ pub fn run(
             &spec.getattr("obs_shape")?.extract::<Vec<usize>>()?,
             spec.getattr("num_actions")?.extract()?,
         )?;
-        Some(experience::listen(address, schema)?)
+        let capacity = replay.getattr("capacity")?.extract::<usize>()?;
+        Some(experience::listen(address, schema, capacity - 1)?)
     } else {
         None
     };
     let policy_requests = policy_listen.map(policy_http::listen).transpose()?;
     let mut cached_policy: Option<(u64, policy_http::Snapshot)> = None;
-    let mut streams = HashMap::new();
     let mut status = Status {
         replay_size: replay.getattr("size")?.extract()?,
         ..Status::default()
@@ -109,7 +108,7 @@ pub fn run(
             }
         }
         let ingested = if let Some(rx) = &receiver {
-            drain(py, rx, &replay, &bootstrap, &mut streams)?
+            drain(py, rx, &replay, &bootstrap)?
         } else { false };
         if ingested {
             status.replay_size = replay.getattr("size")?.extract()?;
@@ -162,30 +161,20 @@ fn drain(
     rx: &Receiver<Event>,
     replay: &Bound<'_, PyAny>,
     bootstrap: &Bound<'_, PyModule>,
-    streams: &mut HashMap<u64, u64>,
 ) -> PyResult<bool> {
     let batch = PyList::empty(py);
-    let mut closed = Vec::new();
     let mut bytes = 0usize;
     // Bound the work at each training boundary even with fast producers.
     for event in rx.try_iter().take(256) {
         match event {
             Event::Message(id, frame) => {
-                let stream = if let Some(&stream) = streams.get(&id) {
-                    stream
-                } else {
-                    let stream = replay.call_method0("open_stream")?.extract()?;
-                    streams.insert(id, stream);
-                    stream
-                };
                 bytes += frame.observation.len();
-                batch.append((stream, PyBytes::new(py, &frame.observation),
+                batch.append((id, PyBytes::new(py, &frame.observation),
                               frame.edge, frame.action, frame.reward))?;
             }
             Event::Closed(id) => {
-                if let Some(stream) = streams.remove(&id) {
-                    closed.push(stream);
-                }
+                // Preserve queue order, including closes before new heads.
+                batch.append((id, py.None(), 0u8, 0i32, 0f32))?;
             }
         }
         if bytes >= 8 * 1024 * 1024 { break; }
@@ -193,10 +182,6 @@ fn drain(
     let ingested = !batch.is_empty();
     if ingested {
         bootstrap.getattr("append_experience")?.call1((replay, batch))?;
-    }
-    // IDs are never reused; a close does not affect the stored edges.
-    for stream in closed {
-        replay.call_method1("close_stream", (stream,))?;
     }
     Ok(ingested)
 }

@@ -12,7 +12,7 @@ def start(obs):
 
 
 def step(obs, action=1, reward=1, terminal=False):
-    return Message(np.array([obs], np.float32), Transition(action, reward, terminal))
+    return Message(np.array([obs], np.float32), Transition(np.int32(action), np.float32(reward), terminal))
 
 
 def make(capacity, seed=42, mutable=False):
@@ -30,7 +30,7 @@ def rows(runtime):
 
 
 class Positions:
-    """Force otherwise random allocation locations for collision tests."""
+    """Force ranks among non-head cells for collision tests."""
     def __init__(self, *positions):
         self.positions = iter(positions)
 
@@ -43,12 +43,16 @@ class Positions:
 @pytest.mark.parametrize("mutable", [False, True])
 def test_random_allocation_collision_and_relocation(mutable):
     r = make(8, mutable=mutable)
-    r._rng = Positions(0, 2, 5)
-    a, b = r.open_stream(), r.open_stream()
+    r._rng = Positions(0, 1, 3)
+    a, b = 1, 2
     r.append([(a, start(10)), (b, start(20)),
-              (a, step(11, reward=2)), (a, step(12, reward=3)),
-              (b, step(21, reward=7))])
-    # A overwrote B's head. B's previous observation was kept on the host.
+              (a, step(11, reward=2)), (a, step(12, reward=3))])
+    assert r._heads[b].position == 5
+    assert r._heads[b].observation.item() == 20
+    assert r._heads[b].reward == 0
+    assert r._owners == {2: a, 5: b}
+    r.append([(b, step(21, reward=7))])
+    # A overwrote B's head. B was relocated immediately.
     assert rows(r) == [(10, 1, 2, True, 11), (11, 1, 3, True, 12),
                        (20, 1, 7, True, 21)]
     assert r._heads[a].position == 2 and r._heads[b].position == 6
@@ -60,20 +64,18 @@ def test_random_allocation_collision_and_relocation(mutable):
 @pytest.mark.parametrize("mutable", [False, True])
 def test_terminal_incoming_edge_is_invalidated_by_overwrite(mutable):
     r = make(6, mutable=mutable)
-    r._rng = Positions(0, 1, 3)
-    a, b = r.open_stream(), r.open_stream()
-    r.append([(a, start(10)), (a, step(20, reward=3, terminal=True))])
+    r._rng = Positions(0, 1)
+    a, b = 1, 2
+    r.append([(a, start(10)), (a, step(20, reward=3, terminal=True)), (a, None)])
     assert rows(r) == [(10, 1, 3, False, 0)]
     r.append([(b, start(99))])
     assert rows(r) == []
-    r.append([(a, step(21, reward=5))])
-    assert rows(r) == [(20, 1, 5, True, 21)]
 
 
 def test_wraparound_terminal_truncation_and_unlink():
     r = make(8)
     r._rng = Positions(6)
-    a = r.open_stream()
+    a = 1
     r.append([(a, start(0)), (a, step(1, reward=2)),
               (a, step(10, reward=3, terminal=True)),
               (a, step(11, reward=4)), (a, start(20)),
@@ -95,12 +97,10 @@ def test_wraparound_terminal_truncation_and_unlink():
         assert (obs, act, rew, boot, next_obs) in known
 
 
-@pytest.mark.parametrize("capacity", [2, 7, 31])
+@pytest.mark.parametrize("capacity", [6, 7, 31])
 @pytest.mark.parametrize("mutable", [False, True])
 def test_coalesced_matches_sequential_and_never_invents_edges(capacity, mutable):
     bulk, serial = make(capacity, mutable=mutable), make(capacity)
-    streams = [bulk.open_stream() for _ in range(5)]
-    assert streams == [serial.open_stream() for _ in range(5)]
     rng = np.random.default_rng(42)
     previous = {}
     evidence = set()
@@ -126,31 +126,55 @@ def test_coalesced_matches_sequential_and_never_invents_edges(capacity, mutable)
         for a, b in zip(jax.tree.leaves(bulk.snapshot()), jax.tree.leaves(serial.snapshot())):
             np.testing.assert_array_equal(a, b)
         topology = np.asarray(bulk.snapshot().edge)
+        assert len(bulk._heads) == len(bulk._owners) == len(previous)
+        snapshot = bulk.snapshot()
         for pos, stream in bulk._owners.items():
-            assert bulk._heads[stream].position == pos
+            head = bulk._heads[stream]
+            assert head.position == pos
             assert topology[pos] == replay.EMPTY
+            np.testing.assert_array_equal(np.asarray(snapshot.storage.obs)[pos], head.observation)
+            assert np.asarray(snapshot.storage.reward)[pos] == head.reward
 
 
-def test_rejected_batch_is_atomic_and_disconnected_stream_is_not_reused():
-    r = make(16)
+@pytest.mark.parametrize("mutable", [False, True])
+def test_first_message_close_and_restore(mutable):
+    r = make(16, mutable=mutable)
     r._rng = Positions(0, 5, 10)
-    a = r.open_stream()
+    a, b = 1, 2
+    # Connecting/closing without sending a node never creates a head.
+    r.append([(99, None)])
+    assert not r._heads and not r._owners
     with pytest.raises(ValueError, match="first message"):
         r.append([(a, step(1))])
-    with pytest.raises(ValueError, match="invalid observation"):
-        r.append([(a, start(0)), (a, Message(np.zeros(2), Transition(0, 1, False)))])
-    assert r._heads[a].observation is None and r.size == 0
-    r.append([(a, start(0)), (a, step(1))])
+    assert not r._heads and r.size == 0
+    r.append([(a, start(0)), (a, step(1)), (a, None)])
     snapshot = r.snapshot()
-    r.close_stream(a)
-    b = r.open_stream()
-    assert a != b
-    with pytest.raises(ValueError, match="first message"):
-        r.append([(b, step(2))])
-    assert rows(r) == [(0, 1, 1, True, 1)]
     r.append([(b, start(100)), (b, step(101))])
     r.restore(snapshot)
     assert rows(r) == [(0, 1, 1, True, 1)]
-    assert r._heads[b].position is None
+    assert r._heads[b].position == 10
+    assert r._heads[b].reward == 0
     r.append([(b, step(102))])
     assert (101, 1, 1, True, 102) in rows(r)
+
+
+@pytest.mark.parametrize("mutable", [False, True])
+def test_spare_cell_and_ordered_close(mutable):
+    r = make(2, mutable=mutable)
+    r.append([(1, start(10)), (1, step(11))])
+    with pytest.raises(ValueError, match="spare cell"):
+        r.append([(2, start(20))])
+    assert rows(r) == [(10, 1, 1, True, 11)]
+    r.append([(1, None), (2, start(20)), (2, step(21)), (2, None)])
+    assert rows(r) == [(20, 1, 1, True, 21)]
+    assert not r._heads and not r._owners
+
+
+@pytest.mark.parametrize("mutable", [False, True])
+def test_rebase_on_prefix_overflow(mutable):
+    r = make(8, mutable=mutable)
+    r._rng = Positions(0, 3)
+    big = np.finfo(np.float32).max
+    r.append([(1, start(10)), (1, step(11, reward=big)), (1, step(12, reward=big))])
+    assert rows(r) == [(10, 1, big, True, 11), (11, 1, big, True, 12)]
+    assert r._heads[1].reward == big

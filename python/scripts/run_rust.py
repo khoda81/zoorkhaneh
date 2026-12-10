@@ -114,15 +114,16 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
     return trainer, env_id
 
 
-def append_experience(replay, frames: list[tuple[int, bytes, int, int, float]]) -> None:
-    """Decode validated TCP frames; the owner performs one coalesced append."""
+def append_experience(replay, frames: list[tuple[int, bytes | None, int, int, float]]) -> None:
+    """Decode validated TCP events in order; None payload denotes a close."""
     import numpy as np
     from zoorkhaneh.experience import Message, Transition
 
     shape = replay.storage.storage.obs.shape[1:]
     replay.append(
-        (stream, Message(np.frombuffer(obs, dtype="<f4").reshape(shape),
-                         None if edge == 0 else Transition(action, reward, edge == 2)))
+        (stream, None if obs is None else
+         Message(np.frombuffer(obs, dtype="<f4").reshape(shape),
+                 None if edge == 0 else Transition(np.int32(action), np.float32(reward), edge == 2)))
         for stream, obs, edge, action, reward in frames
     )
 
