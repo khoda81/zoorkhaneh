@@ -2,21 +2,23 @@
 
 import os
 
-from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
 
 import gymnasium as gym
 import numpy as np
+from pydantic.dataclasses import dataclass
+
+from zoorkhaneh.config import CONFIG, Seed, parse_config
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, config=CONFIG)
 class ViewConfig:
     actor_path: str
     sample: bool = False
     # For latent Q, sample one Gaussian latent at each episode reset.
     latent_per_episode: bool = False
-    seed: int | None = None
+    seed: Seed | None = None
 
 
 def main() -> None:
@@ -25,7 +27,6 @@ def main() -> None:
     import jax
 
     from zoorkhaneh import actor_io, collector
-    from zoorkhaneh.config import parse_config
     from zoorkhaneh.rng import resolve_seed, spawn_seeds
 
     args = parse_config(ViewConfig)

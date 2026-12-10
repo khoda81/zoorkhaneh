@@ -25,6 +25,11 @@ seed, learner RNG and optimizer; collection starts with independent
 restart streams. Explicit seeds reproduce random streams, not asynchronous
 scheduling.
 
+Trainer and viewer configurations are strict Pydantic dataclasses.
+Field annotations declare numeric bounds; cross-field relationships are
+validated separately. Tyro still supplies the command line, and standard
+dataclass operations (asdict, replace) continue to work.
+
 ## Module structure
 
 - algorithms/discrete.py: single-example encoder/decoder contracts, action
