@@ -43,13 +43,13 @@ def test_legacy_latent_snapshot_matches_original_forward(tmp_path, module, obs_d
         # The old latent actor held one Weights object: convolutional layers
         # followed by dense layers, with an empty normalization tuple.
         affine = (*params.encoder, *params.decoder)
-        metadata = dict(
-            format=1, env="example-v0", version=7,
-            model=dict(obs_dim=obs_dim, action_dim=5, discrete=True,
-                       architecture=architecture, hidden=hidden,
-                       initializer="native", critic="latent", latent_dim=1),
-            layout=[(len(affine), 0)],
-        )
+        metadata = {
+            "format": 1, "env": "example-v0", "version": 7,
+            "model": {"obs_dim": obs_dim, "action_dim": 5, "discrete": True,
+                       "architecture": architecture, "hidden": hidden,
+                       "initializer": "native", "critic": "latent", "latent_dim": 1},
+            "layout": [(len(affine), 0)],
+        }
         path = tmp_path / "legacy.npz"
         np.savez(path, *(np.asarray(x) for pair in affine for x in pair),
                  metadata=np.asarray(json.dumps(metadata)))
@@ -100,6 +100,7 @@ def test_box_metadata_roundtrip():
 
 def test_model_factory_receives_observation_space(monkeypatch):
     from types import SimpleNamespace
+
     from zoorkhaneh import model
     from zoorkhaneh.models.mlp import make_policy
 

@@ -83,10 +83,10 @@ def save(
     path.parent.mkdir(parents=True, exist_ok=True)
     if args.mutable_replay:
         memory = replay.snapshot_refs(memory)
-    meta = dict(
-        format=2, config=asdict(args), counters=asdict(counters),
-        key_impl=str(jax.random.key_impl(state.key)),
-    )
+    meta = {
+        "format": 2, "config": asdict(args), "counters": asdict(counters),
+        "key_impl": str(jax.random.key_impl(state.key)),
+    }
     leaves = jax.tree.leaves((state.params, state.optimizer))
     arrays = {f"state_{i}": np.asarray(x) for i, x in enumerate(leaves)}
     arrays.update({f"replay_{i}": np.asarray(x) for i, x in enumerate(jax.tree.leaves(memory))})

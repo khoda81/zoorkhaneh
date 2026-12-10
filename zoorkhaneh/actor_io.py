@@ -25,7 +25,7 @@ class ActorFile(NamedTuple):
 def save(path: str | Path, env: str, model: ModelSpec, snapshot: collector.ActorSnapshot) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    metadata = dict(format=3, env=env, model=asdict(model), version=snapshot.version)
+    metadata = {"format": 3, "env": env, "model": asdict(model), "version": snapshot.version}
     arrays = [np.asarray(x) for x in jax.tree.leaves(snapshot.actor)]
     tmp = None
     try:

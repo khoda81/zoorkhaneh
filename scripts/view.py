@@ -1,7 +1,6 @@
 """Render a live, independent CPU actor from atomically replaced snapshots."""
 
 import os
-
 from pathlib import Path
 from time import monotonic, sleep
 

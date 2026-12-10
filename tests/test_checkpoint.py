@@ -7,9 +7,9 @@ import numpy as np
 import optax
 import pytest
 
-from zoorkhaneh import actor_io, checkpoint, collector, learner, replay, replay_io
-from zoorkhaneh.config import TrainConfig
 from scripts.train import parse_train_config
+from zoorkhaneh import actor_io, checkpoint, learner, replay, replay_io
+from zoorkhaneh.config import TrainConfig
 from zoorkhaneh.trainer import train
 
 

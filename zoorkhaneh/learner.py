@@ -41,10 +41,10 @@ def compile_updates(
         loss, grads = jax.value_and_grad(objective)(state.params, batch, sub)
         updates, opt = optimizer.update(grads, state.optimizer, state.params)
         params = optax.apply_updates(state.params, updates)
-        return State(params, opt, key), dict(
-            loss=loss, grad_norm=optax.global_norm(grads),
-            terminal_fraction=jnp.mean(~batch.bootstrap),
-        )
+        return State(params, opt, key), {
+            "loss": loss, "grad_norm": optax.global_norm(grads),
+            "terminal_fraction": jnp.mean(~batch.bootstrap),
+        }
 
     @jax.jit
     def run(state: State, memory: replay.Memory):
