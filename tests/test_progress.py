@@ -9,7 +9,7 @@ def test_progress_and_eval_do_not_change_metrics():
     output = StringIO()
     args = make_config(gamma=0.99, env="CartPole-v1", steps=9, envs=4)
     with TrainingProgress(args, file=output) as progress:
-        assert progress.bar.total == 12
+        assert progress.bar.total == 9
         assert progress.trainer.total is None
         assert progress.trainer.unit == " update"
         progress({"rollout/env_steps": 4, "rollout/episode_return": 2})
@@ -47,7 +47,7 @@ def test_progress_and_eval_do_not_change_metrics():
         assert progress.stats["return"] == "20.0"
         progress({"env_steps": 12, "updates": 128})
         progress({"env_steps": 12, "updates": 128})
-        assert progress.bar.n == 12
+        assert progress.bar.n == 9
         assert progress.trainer.n == 128
         progress(
             {

@@ -84,7 +84,7 @@ def export(memory: replay.Replay) -> replay.Batch[np.ndarray]:
     lanes = int(i.lanes)
     spacing = capacity // lanes
     positions = (
-        int(i.cursor) + 1 + np.arange(lanes, dtype=np.int64)[:, None] * spacing
+        int(i.cursor) - spacing + 1 + np.arange(lanes, dtype=np.int64)[:, None] * spacing
         + np.arange(spacing)
     ) % capacity
     src = positions[(i.edge[positions] & replay.LINK_BIT) != 0]

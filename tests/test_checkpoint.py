@@ -34,7 +34,7 @@ def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
         obs = jnp.zeros((2, 4))
         memory = replay.append(replay.init(obs, 16, (), np.int32), replay.Step(
             jnp.zeros(2, jnp.int32), jnp.ones(2), obs + 1,
-            jnp.zeros(2, bool), jnp.zeros(2, bool), obs + 1,
+            jnp.zeros(2, bool), jnp.zeros(2, bool), jnp.ones(2, bool),
         ))
         active = replay.as_refs(memory) if mutable else memory
         update = learner.compile_updates(model, opt, args.gamma, 4, 2)
@@ -62,7 +62,7 @@ def test_restart_lanes_preserves_old_successor_and_no_fake_transition():
         obs = jnp.full((2, 1), n + 1, dtype=jnp.float32)
         memory = replay.append(memory, replay.Step(
             jnp.zeros(2, jnp.int32), jnp.ones(2), obs,
-            jnp.zeros(2, bool), jnp.zeros(2, bool), obs,
+            jnp.zeros(2, bool), jnp.zeros(2, bool), jnp.ones(2, bool),
         ))
     old = replay_io.export(memory)
     fresh = jnp.full((2, 1), 100.0)
@@ -74,7 +74,7 @@ def test_restart_lanes_preserves_old_successor_and_no_fake_transition():
     assert np.all(after.reward == 1)
     restarted = replay.append(restarted, replay.Step(
         jnp.zeros(2, jnp.int32), jnp.full(2, 3.0), fresh + 1,
-        jnp.zeros(2, bool), jnp.zeros(2, bool), fresh + 1,
+        jnp.zeros(2, bool), jnp.zeros(2, bool), jnp.ones(2, bool),
     ))
     after = replay_io.export(restarted)
     mask = after.obs[:, 0] == 100
@@ -184,6 +184,18 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
             arrays = {name: archive[name] for name in archive.files}
         meta = json.loads(arrays["metadata"].item())
         meta["format"] = 1
+        # Construct the old independent time-major layout, with different heads.
+        edge = np.zeros((8, 2), np.uint8)
+        edge[0, 0] = edge[2, 1] = replay.LINKED
+        old_obs = np.zeros((8, 2, 4), np.float32)
+        old_obs[1, 0] = old_obs[3, 1] = 1
+        old_reward = np.zeros((8, 2), np.float32)
+        old_reward[1, 0] = 2
+        old_reward[3, 1] = 3
+        old_values = (edge, np.array([2, 4], np.int32), np.int32(4), np.int32(2),
+                      old_obs, np.zeros((8, 2), np.int32), old_reward)
+        arrays.pop("replay_7")
+        arrays.update({f"replay_{i}": value for i, value in enumerate(old_values)})
         config = asdict(args)
         config.pop("model")
         config.update(critic="latent", architecture="silu", hidden=[64, 64],
@@ -197,6 +209,10 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
         assert "warmup" not in migrated and "epsilon" not in migrated
         restored, ring, _ = checkpoint.restore(path, args, template, 4, (), np.int32, cpu)
         assert_tree_equal(restored.params, template.params)
-        assert_tree_equal(ring, memory)
+        exported = replay_io.export(ring)
+        np.testing.assert_array_equal(exported.reward, [2, 3])
+        np.testing.assert_array_equal(exported.obs, np.zeros((2, 4)))
+        np.testing.assert_array_equal(exported.next_obs, np.ones((2, 4)))
+        assert int(ring.index.cursor) == 7
         for a, b in zip(jax.tree.leaves(restored.optimizer), jax.tree.leaves(moments)):
             np.testing.assert_array_equal(a, b)

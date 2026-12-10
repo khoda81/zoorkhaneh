@@ -22,7 +22,7 @@ def rows(b):
             np.asarray(b.act).tolist(),
             np.asarray(b.reward),
             np.asarray(b.bootstrap),
-            np.asarray(b.next_obs)[:, 0],
+            np.where(b.bootstrap, np.asarray(b.next_obs)[:, 0], 0),
         )
     )
 
@@ -52,14 +52,14 @@ def test_roundtrip_and_live_append(tmp_path, lanes):
         initial + 1,
         np.zeros(lanes, bool),
         np.zeros(lanes, bool),
-        initial + 1,
+        np.ones(lanes, bool),
     )
     m = jax.jit(replay.append)(m, step)
     assert rows(replay_io.export(m)) == sorted(
         rows(b) + [(float(s[0]), 0, 1.0, True, float(s[0] + 1)) for s in initial]
     )
     _, drawn = replay.sample(m, jax.random.key(1), 128)
-    assert set(np.asarray(drawn.obs)[:, 0]) <= set(
+    assert set(np.asarray(drawn.obs)[:, :-1, 0][np.asarray(drawn.valid)]) <= set(
         np.asarray(replay_io.export(m).obs)[:, 0]
     )
 
@@ -79,8 +79,8 @@ def test_continuous_and_capacity(tmp_path):
         discrete=False,
         device=cpu,
     )
-    for x, y in zip(replay_io.export(m), b):
-        np.testing.assert_array_equal(x, y)
+    assert rows(replay_io.export(m)) == rows(b)
+    np.testing.assert_array_equal(replay_io.export(m).next_obs[~b.bootstrap], 0)
     with pytest.raises(ValueError, match="normalized"):
         replay_io.save(path, b._replace(act=b.act * 2), "env")
 
@@ -95,7 +95,7 @@ def test_full_ring_export_and_seed():
             np.array([[t + 1]], np.float32),
             np.array([False]),
             np.array([False]),
-            np.array([[t + 1]], np.float32),
+            np.array([True]),
         )
         m = jax.jit(replay.append)(m, step)
     b = replay_io.export(m)

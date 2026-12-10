@@ -134,8 +134,10 @@ def test_collector_preserves_both_end_flags():
     )
     chunks = [incoming.get_nowait().steps for _ in range(incoming.qsize())]
     episodes = [events.get_nowait() for _ in range(events.qsize())]
-    assert collected == 18
-    assert len(episodes) == 9
+    assert 18 <= collected < 21
+    assert collected == sum(int(c.valid.sum()) for c in chunks)
+    assert sum(int((~c.valid).sum()) for c in chunks) > 0
+    assert len(episodes) == 8
     assert (
         sum(int(c.terminated.sum()) for c in chunks)
         == sum(e.terminated for e in episodes)
@@ -144,7 +146,7 @@ def test_collector_preserves_both_end_flags():
     assert (
         sum(int(c.truncated.sum()) for c in chunks)
         == sum(e.truncated for e in episodes)
-        == 6
+        == 5
     )
     assert sum(e.terminated and e.truncated for e in episodes) == 3
     assert all(e.length == 2 and e.episode_return == 2.0 for e in episodes)
@@ -283,8 +285,11 @@ def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
     assert evaluations[-1]["eval/actor_version"] == 5
     assert all(r["eval/env_steps"] == 0 for r in evaluations)
     assert not any("rollout/env_steps" in r for r in records)
-    for actual, expected in zip(replay_io.load(output, "CartPole-v1"), b):
+    exported = replay_io.load(output, "CartPole-v1")
+    for actual, expected in zip(exported[:-1], b[:-1]):
         np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(exported.next_obs[b.bootstrap], b.next_obs[b.bootstrap])
+    np.testing.assert_array_equal(exported.next_obs[~b.bootstrap], 0)
 
 
 def test_frozen_requires_replay():

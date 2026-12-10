@@ -85,3 +85,10 @@ def test_single_lane_and_automatic_device_defaults():
     assert config.device is None
     cli = parse_config(TrainConfig, train_argv([], omit=("envs", "device")))
     assert cli == config
+
+
+def test_temporal_size_defaults_to_one():
+    assert make_config().temporal_size == 1
+    assert parse_training(["--temporal-size", "8"]).temporal_size == 8
+    with pytest.raises(ValidationError):
+        make_config(temporal_size=0)

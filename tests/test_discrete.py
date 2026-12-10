@@ -17,16 +17,19 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
     )
     params = policy.init(jax.random.key(0))
     obs = jax.random.normal(jax.random.key(1), (2, obs_dim))
-    batch = replay.Batch(obs, jnp.array([0, 2]), jnp.array([1., -1.]),
-                         jnp.array([True, False]), -obs)
+    batch = replay.TemporalBatch(
+        jnp.stack((obs, -obs), axis=1), jnp.array([[0], [2]]),
+        jnp.array([[0., 1.], [0., -1.]]),
+        jnp.array([[replay.LINKED], [replay.TERMINAL]], jnp.uint8),
+    )
     key = jax.random.key(2)
     latents = jax.random.normal(key, (2, latent_dim))
 
     def reference(p):
         values = jax.vmap(policy.action_values, in_axes=(None, 0, 0))(p, obs, latents)
         next_values = jax.vmap(policy.action_values, in_axes=(None, 0, 0))(p, -obs, latents)
-        return jnp.mean((batch.reward + .99 * jnp.where(batch.bootstrap, next_values.max(-1), 0.)
-                         - values[jnp.arange(2), batch.act])**2)
+        return jnp.mean((batch.reward[:, 0] + .99 * jnp.where(batch.bootstrap[:, 0], next_values.max(-1), 0.)
+                         - values[jnp.arange(2), batch.act[:, 0]])**2)
 
     actual, grads = jax.jit(jax.value_and_grad(lambda p: policy.loss(p, batch, key, .99)))(params)
     expected, ref_grads = jax.value_and_grad(reference)(params)
@@ -46,3 +49,37 @@ def test_invalid_policy_dimensions(num_actions, obs_shape, latent_dim):
             num_actions, IdentityEncoder(obs_shape),
             lambda e, d, n: DenseDecoder(e, d, n, (8, 8)), latent_dim,
         )
+
+
+def test_temporal_gradient_matches_individual_masked_residuals():
+    policy = DiscretePolicy.create(
+        3, IdentityEncoder((4,)), lambda e, d, n: DenseDecoder(e, d, n, (8, 8))
+    )
+    params = policy.init(jax.random.key(0))
+    key = jax.random.key(1)
+    obs = jax.random.normal(jax.random.key(2), (2, 5, 4))
+    batch = replay.TemporalBatch(
+        obs, jnp.array([[0, 1, -999, 2], [2, 0, 1, -999]]),
+        jnp.array([[0., 2., 4., 0., 3.], [0., -1., 3., 5., 0.]]),
+        jnp.array([[3, 2, 0, 3], [3, 3, 2, 0]], jnp.uint8),
+    )
+    latents = policy.sample_latents(key, (2,), obs.dtype)
+
+    def reference(p):
+        terms = [
+            policy.residual(p, obs[b, t], batch.act[b, t], batch.reward[b, t],
+                            batch.bootstrap[b, t], obs[b, t + 1], latents[b], .99)**2
+            for b, t in [(0, 0), (0, 1), (0, 3), (1, 0), (1, 1), (1, 2)]
+        ]
+        return sum(terms) / 8
+
+    loss, grad = jax.jit(jax.value_and_grad(lambda p: policy.loss(p, batch, key, .99)))(params)
+    want, want_grad = jax.value_and_grad(reference)(params)
+    np.testing.assert_allclose(loss, want, rtol=1e-5, atol=1e-6)
+    for a, b in zip(jax.tree.leaves(grad), jax.tree.leaves(want_grad)):
+        np.testing.assert_allclose(a, b, rtol=1e-4, atol=1e-6)
+
+    empty = batch._replace(edge=jnp.zeros_like(batch.edge))
+    loss, grad = jax.value_and_grad(lambda p: policy.loss(p, empty, key, .99))(params)
+    assert loss == 0
+    assert all(np.all(np.asarray(x) == 0) for x in jax.tree.leaves(grad))
