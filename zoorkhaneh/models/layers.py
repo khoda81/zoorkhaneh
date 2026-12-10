@@ -31,8 +31,8 @@ class CNNEncoder:
     @property
     def side(self) -> int:
         side = isqrt(prod(self.obs_shape))
-        if side < 8 or side * side != prod(self.obs_shape):
-            raise ValueError("CNN requires square grayscale observations")
+        assert 8 <= side
+        assert side * side == prod(self.obs_shape)
         return side
 
     @property

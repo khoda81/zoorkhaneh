@@ -72,11 +72,10 @@ def train(
         for _ in range(1 if offline else args.envs):
             envs.append(gym.make(args.env))
         space = envs[0].observation_space
-        if not isinstance(space, gym.spaces.Box) or len(space.shape) != 1:
-            raise ValueError("v1 supports flat Box observations")
+        assert isinstance(space, gym.spaces.Box)
+        assert len(space.shape) == 1
         actions = collector.ActionSpace(envs[0].action_space)
-        if not actions.discrete:
-            raise ValueError("the learner currently supports discrete action spaces only")
+        assert actions.discrete
         if offline:
             # Unlinked live heads are unused in frozen replay. No rollouts or resets.
             initial = np.zeros((args.envs, *space.shape), np.float32)

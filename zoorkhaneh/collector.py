@@ -17,17 +17,14 @@ from .rng import spawn_seeds
 
 class ActionSpace:
     def __init__(self, space: gym.Space) -> None:
-        if not (
-            (isinstance(space, gym.spaces.Discrete) and space.start == 0)
-            or (
-                isinstance(space, gym.spaces.Box)
-                and len(space.shape) == 1
-                and np.isfinite(space.low).all()
-                and np.isfinite(space.high).all()
-                and np.all(space.low < space.high)
-            )
-        ):
-            raise ValueError("expected zero-based Discrete or bounded flat Box actions")
+        assert isinstance(space, (gym.spaces.Discrete, gym.spaces.Box))
+        if isinstance(space, gym.spaces.Discrete):
+            assert space.start == 0
+        else:
+            assert len(space.shape) == 1
+            assert np.isfinite(space.low).all()
+            assert np.isfinite(space.high).all()
+            assert np.all(space.low < space.high)
         self._space = space
 
     @property

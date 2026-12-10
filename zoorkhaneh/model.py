@@ -76,8 +76,8 @@ class ModelSpec:
         if observation_space is None:
             observation_space = self.observation_space()
         policy = import_module(self.module).make_policy(observation_space, self.num_actions)
-        if not isinstance(policy, DiscretePolicy) or policy.num_actions != self.num_actions:
-            raise ValueError("model module must return a matching DiscretePolicy")
+        assert isinstance(policy, DiscretePolicy)
+        assert policy.num_actions == self.num_actions
         return policy
 
 

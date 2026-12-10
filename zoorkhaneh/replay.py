@@ -83,10 +83,10 @@ def init(
     """Capacity counts nodes, including resets, and must divide into lanes."""
     initial_obs = jnp.asarray(initial_obs)
     lanes = initial_obs.shape[0]
-    if lanes < 1 or capacity % lanes or capacity // lanes < 3:
-        raise ValueError("capacity must be divisible by lanes, >=3 nodes/lane")
-    if 2**31 <= capacity:
-        raise ValueError("capacity must fit in signed int32")
+    assert 0 < lanes
+    assert capacity % lanes == 0
+    assert 3 <= capacity // lanes
+    assert capacity < 2**31
     shape = (capacity // lanes, lanes)
     return Replay(
         Index(
