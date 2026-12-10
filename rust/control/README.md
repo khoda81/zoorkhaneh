@@ -4,12 +4,12 @@ One daemon per database, initially paused until a subscription delivers a target
 This is a trusted local prototype: public read access and public reducers, no
 authorization yet. Bind the server to loopback; do not expose it to other users.
 
-Use SpacetimeDB CLI/server version **2.11.0**, matching the pinned Rust crates.
+Use SpacetimeDB CLI/server version **2.17.0**, matching the pinned Rust crates.
 Install the CLI from https://spacetimedb.com/docs/getting-started/ and select
 that version:
 
-    spacetime version install 2.11.0
-    spacetime version use 2.11.0
+    spacetime version install 2.17.0
+    spacetime version use 2.17.0
 
 Run the server in a separate terminal:
 

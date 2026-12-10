@@ -3,5 +3,5 @@ members = ["module", "client"]
 resolver = "3"
 
 [workspace.dependencies]
-spacetimedb = "=2.11.0"
-spacetimedb-sdk = "=2.11.0"
+spacetimedb = "=2.17.0"
+spacetimedb-sdk = "=2.17.0"
