@@ -74,6 +74,12 @@ class TrainConfig(NetworkConfig):
     load_replay: tyro.conf.UseAppendAction[tuple[str, ...]] = ()
     # Save the final replay as an NPZ archive.
     save_replay: str | None = None
+    # Full learner/replay checkpoint; periodic and on normal completion.
+    checkpoint_path: str | None = None
+    checkpoint_every: int = 10000
+    resume: str | None = None
+    # Warm-start published weights only, with a fresh optimizer and replay.
+    init_actor: str | None = None
     batch_size: int = 128
     warmup: int = 1024
     gamma: float = 0.99
@@ -123,6 +129,7 @@ class TrainConfig(NetworkConfig):
             or self.capacity // self.envs < 3
             or 2**31 <= self.capacity
             or self.warmup < 0
+            or self.checkpoint_every < 0
             or self.policy_bins < 2
             or self.eval_every < 0
             or self.eval_episodes < 0
@@ -134,10 +141,12 @@ class TrainConfig(NetworkConfig):
             )
         ):
             raise ValueError("invalid configuration")
+        if self.resume is not None and (self.load_replay or self.init_actor is not None):
+            raise ValueError("--resume cannot be combined with --load-replay or --init-actor")
         if self.offline_updates is not None and self.actor_path is not None:
             raise ValueError("--actor-path currently requires online collection")
         if self.offline_updates is not None and (
-            self.offline_updates < 1 or not self.load_replay
+            self.offline_updates < 1 or not (self.load_replay or self.resume)
         ):
             raise ValueError(
                 "--offline-updates requires a positive budget and --load-replay"
