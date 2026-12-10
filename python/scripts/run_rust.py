@@ -119,6 +119,14 @@ def append_experience(replay, frames: list[tuple[int, bytes, int, int, float]]) 
     )
 
 
+def policy_bytes(trainer: Trainer, env_id: str, version: int) -> bytes:
+    from zoorkhaneh import actor_io
+    from zoorkhaneh.collectors.gymnasium import ActorSnapshot
+
+    snapshot = trainer.policy_snapshot()
+    return actor_io.dumps(env_id, snapshot.spec, ActorSnapshot(version, snapshot.params))
+
+
 def save_actor(trainer: Trainer, env_id: str, path: str, version: int) -> None:
     from zoorkhaneh import actor_io
     from zoorkhaneh.collectors.gymnasium import ActorSnapshot

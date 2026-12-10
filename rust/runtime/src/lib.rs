@@ -1,10 +1,11 @@
 mod experience;
+mod policy_http;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::mpsc::Receiver;
+use std::sync::{Arc, mpsc::Receiver};
 use experience::{Event, Schema};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -27,6 +28,7 @@ pub fn run(
     persistent: bool,
     output: Option<&str>,
     listen: Option<SocketAddr>,
+    policy_listen: Option<SocketAddr>,
     args: &[String],
     mut report: impl FnMut(Status),
 ) -> PyResult<()> {
@@ -50,6 +52,8 @@ pub fn run(
     } else {
         None
     };
+    let policy_requests = policy_listen.map(policy_http::listen).transpose()?;
+    let mut cached_policy: Option<(u64, policy_http::Snapshot)> = None;
     let mut streams = HashMap::new();
     let mut status = Status {
         replay_size: replay.getattr("size")?.extract()?,
@@ -64,6 +68,30 @@ pub fn run(
     let mut pending: Option<(u64, Bound<'_, PyAny>)> = None;
 
     loop {
+        if let Some(rx) = &policy_requests {
+            let requests: Vec<_> = rx.try_iter().take(8).collect();
+            if !requests.is_empty() {
+                if cached_policy.as_ref().is_none_or(|(version, _)| *version != status.submitted) {
+                    // The parameters correspond to the submitted boundary.
+                    // Converting to bytes waits for those immutable arrays.
+                    let result = bootstrap.getattr("policy_bytes")?
+                        .call1((&trainer, &env_id, status.submitted));
+                    match result {
+                        Ok(data) => {
+                            let bytes = data.cast::<PyBytes>()?;
+                            cached_policy = Some((status.submitted, Arc::from(bytes.as_bytes())));
+                        }
+                        Err(err) => {
+                            err.print(py);
+                            cached_policy = None;
+                        }
+                    }
+                }
+                for request in requests {
+                    let _ = request.try_send(cached_policy.as_ref().map(|(_, bytes)| bytes.clone()));
+                }
+            }
+        }
         let ingested = if let Some(rx) = &receiver {
             drain(py, rx, &replay, &bootstrap, &mut streams)?
         } else { false };

@@ -1,12 +1,13 @@
 """Atomic inference snapshots with explicit model module identity."""
 
+import io
 import json
 import os
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import NamedTuple
+from typing import BinaryIO, NamedTuple
 
 import gymnasium as gym
 import jax
@@ -22,16 +23,26 @@ class ActorFile(NamedTuple):
     snapshot: collector.ActorSnapshot
 
 
+def _write(file: BinaryIO, env: str, model: ModelSpec, snapshot: collector.ActorSnapshot) -> None:
+    metadata = {"format": 3, "env": env, "model": asdict(model), "version": snapshot.version}
+    arrays = [np.asarray(x) for x in jax.tree.leaves(snapshot.actor)]
+    np.savez(file, *arrays, metadata=np.asarray(json.dumps(metadata)))
+
+
+def dumps(env: str, model: ModelSpec, snapshot: collector.ActorSnapshot) -> bytes:
+    file = io.BytesIO()
+    _write(file, env, model, snapshot)
+    return file.getvalue()
+
+
 def save(path: str | Path, env: str, model: ModelSpec, snapshot: collector.ActorSnapshot) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    metadata = {"format": 3, "env": env, "model": asdict(model), "version": snapshot.version}
-    arrays = [np.asarray(x) for x in jax.tree.leaves(snapshot.actor)]
     tmp = None
     try:
         with NamedTemporaryFile(dir=path.parent, delete=False) as file:
             tmp = Path(file.name)
-            np.savez(file, *arrays, metadata=np.asarray(json.dumps(metadata)))
+            _write(file, env, model, snapshot)
         os.replace(tmp, path)
     finally:
         if tmp is not None:
@@ -47,7 +58,7 @@ def _layout(model: ModelSpec, cpu: jax.Device):
 
 
 def load(
-    path: str | Path, cpu: jax.Device, *,
+    path: str | Path | BinaryIO, cpu: jax.Device, *,
     observation_space: gym.spaces.Box | None = None,
 ) -> ActorFile:
     """Only load trusted files: model module names refer to executable Python."""
@@ -75,3 +86,8 @@ def load(
             restored.append(jax.device_put(value, cpu))
         actor = tree.unflatten(restored)
     return ActorFile(metadata["env"], model, collector.ActorSnapshot(metadata["version"], actor))
+
+
+def loads(data: bytes, cpu: jax.Device) -> ActorFile:
+    """Load a trusted in-memory snapshot; model modules are executable code."""
+    return load(io.BytesIO(data), cpu)

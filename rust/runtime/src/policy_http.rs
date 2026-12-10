@@ -1,0 +1,127 @@
+//! Small, read-only HTTP endpoint for the trusted local prototype.
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+    mpsc::{self, Receiver, SyncSender, TrySendError},
+};
+use std::thread;
+use std::time::Duration;
+
+pub type Snapshot = Arc<[u8]>;
+pub type Request = SyncSender<Option<Snapshot>>;
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+fn reply(stream: &mut TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
+    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
+    stream.write_all(body)
+}
+
+fn serve(mut stream: TcpStream, requests: &SyncSender<Request>) -> io::Result<()> {
+    stream.set_read_timeout(Some(TIMEOUT))?;
+    stream.set_write_timeout(Some(TIMEOUT))?;
+    // Only a bounded header is accepted; no request body or keep-alive.
+    let mut header = Vec::new();
+    {
+        let mut reader = BufReader::new(&stream);
+        loop {
+            let data = reader.fill_buf()?;
+            if data.is_empty() { return Ok(()); }
+            let mut used = 0;
+            for &byte in data {
+                header.push(byte);
+                used += 1;
+                if header.len() > 8192 {
+                    drop(reader);
+                    return reply(&mut stream, "431 Request Header Fields Too Large", b"");
+                }
+                if header.ends_with(b"\r\n\r\n") { break; }
+            }
+            reader.consume(used);
+            if header.ends_with(b"\r\n\r\n") { break; }
+        }
+    }
+    let Ok(header) = std::str::from_utf8(&header) else {
+        return reply(&mut stream, "400 Bad Request", b"");
+    };
+    let mut parts = header.lines().next().unwrap_or("").split_ascii_whitespace();
+    let (method, path, version) = (parts.next(), parts.next(), parts.next());
+    if parts.next().is_some() || !matches!(version, Some("HTTP/1.0" | "HTTP/1.1")) {
+        return reply(&mut stream, "400 Bad Request", b"");
+    }
+    if method != Some("GET") {
+        return reply(&mut stream, "405 Method Not Allowed", b"");
+    }
+    if path != Some("/policy") {
+        return reply(&mut stream, "404 Not Found", b"");
+    }
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    match requests.try_send(tx) {
+        Ok(()) => {}
+        Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+            return reply(&mut stream, "503 Service Unavailable", b"");
+        }
+    }
+    match rx.recv_timeout(TIMEOUT) {
+        Ok(Some(bytes)) => reply(&mut stream, "200 OK", &bytes),
+        _ => reply(&mut stream, "503 Service Unavailable", b""),
+    }
+}
+
+pub fn listen(address: SocketAddr) -> io::Result<Receiver<Request>> {
+    let listener = TcpListener::bind(address)?;
+    eprintln!("policy endpoint: http://{}/policy", listener.local_addr()?);
+    if !address.ip().is_loopback() {
+        eprintln!("warning: policy endpoint is unauthenticated");
+    }
+    let (tx, rx) = mpsc::sync_channel(8);
+    let active = Arc::new(AtomicUsize::new(0));
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            if active.load(Ordering::Acquire) >= 8 { continue; }
+            active.fetch_add(1, Ordering::AcqRel);
+            let (requests, active) = (tx.clone(), active.clone());
+            thread::spawn(move || {
+                let _ = serve(stream, &requests);
+                active.fetch_sub(1, Ordering::AcqRel);
+            });
+        }
+    });
+    Ok(rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    #[test]
+    fn download_and_invalid_path() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                serve(stream, &tx).unwrap();
+            }
+        });
+        let owner = thread::spawn(move || {
+            rx.recv().unwrap().send(Some(Arc::from(&b"snapshot"[..]))).unwrap();
+        });
+        for (path, status) in [("/policy", "200 OK"), ("/unknown", "404 Not Found")] {
+            let mut client = TcpStream::connect(address).unwrap();
+            client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut bytes = String::new();
+            client.read_to_string(&mut bytes).unwrap();
+            assert!(bytes.starts_with(&format!("HTTP/1.1 {status}")));
+            if path == "/policy" { assert!(bytes.ends_with("\r\n\r\nsnapshot")); }
+        }
+        owner.join().unwrap();
+        server.join().unwrap();
+    }
+}
