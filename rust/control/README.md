@@ -50,7 +50,7 @@ long target is active, stop the database and verify that completed updates have 
 
 This is not yet a persistent trainer identity: restarting the daemon resets
 local update counters, while the database target survives. Reset target to zero
-before starting a new process if needed. Policy downloads are available; policy upload and optimizer-inclusive snapshots are not yet implemented. Ctrl+C terminates the daemon without saving a snapshot.
+before starting a new process if needed. Policy downloads are available; policy upload and optimizer-inclusive snapshots are not yet implemented. Ctrl+C interrupts the native owner at a scheduling boundary and exits without saving a snapshot. A blocking JAX operation may delay signal processing.
 
 
 ## Replay head lifecycle

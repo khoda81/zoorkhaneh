@@ -141,3 +141,43 @@ def test_policy_bytes_match_current_weights(offline_args):
     for a, b in zip(jax.tree.leaves(engine.policy.params),
                     jax.tree.leaves(snapshot.snapshot.actor)):
         np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.skipif(
+    os.environ.get("ZOORKHANEH_TEST_CONTROL") != "1" or os.name != "posix",
+    reason="opt-in native daemon SIGINT integration",
+)
+def test_idle_daemon_exits_on_sigint(offline_args, tmp_path):
+    import signal
+    import time
+
+    # No database server required: the control thread retries in isolation.
+    # Ephemeral ports avoid collisions with unrelated services.
+    env = dict(os.environ, ZOORKHANEH_EXPERIENCE_ADDR="127.0.0.1:0",
+               ZOORKHANEH_POLICY_ADDR="127.0.0.1:0")
+    log = tmp_path / "daemon.log"
+    with log.open("wb") as out:
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "scripts.run_rust", "--control",
+             "http://127.0.0.1:1", "test", "2", *offline_args[2:]],
+            stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 300
+            while b"policy endpoint:" not in log.read_bytes():
+                if proc.poll() is not None or time.monotonic() >= deadline:
+                    pytest.fail(log.read_text(errors="replace"))
+                time.sleep(.1)
+            os.killpg(proc.pid, signal.SIGINT)
+            proc.wait(timeout=10)
+            deadline = time.monotonic() + 5
+            while b"interrupted" not in log.read_bytes() and time.monotonic() < deadline:
+                time.sleep(.05)
+            assert b"interrupted" in log.read_bytes(), log.read_text(errors="replace")
+        finally:
+            # Even a failed test must not leave the trainer listening.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=10)

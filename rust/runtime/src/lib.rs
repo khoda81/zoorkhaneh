@@ -19,6 +19,14 @@ pub struct Status {
     pub loss: Option<f64>,
 }
 
+// PyO3 initializes CPython with Py_InitializeEx(0), so install the
+// normal Python SIGINT handler explicitly on the main interpreter thread.
+fn install_interrupt_handler(py: Python<'_>) -> PyResult<()> {
+    let signal = py.import("signal")?;
+    signal.call_method1("signal", (signal.getattr("SIGINT")?, signal.getattr("default_int_handler")?))?;
+    Ok(())
+}
+
 // Both entry points own the same Python Trainer and use the same device pipeline.
 // The target can change at chunk boundaries; submitted work is never canceled.
 pub fn run(
@@ -33,12 +41,16 @@ pub fn run(
     mut report: impl FnMut(Status),
 ) -> PyResult<()> {
     assert!(chunk > 0);
+    install_interrupt_handler(py)?;
     let bootstrap = py.import("scripts.run_rust")?;
     let loaded = bootstrap
         .getattr("create_trainer")?
         .call1((PyList::new(py, args)?,))?;
     let trainer = loaded.get_item(0)?;
     let env_id = loaded.get_item(1)?;
+    py.check_signals()?;
+    // Libraries imported by trainer initialization may install handlers.
+    install_interrupt_handler(py)?;
     let block = py.import("jax")?.getattr("block_until_ready")?;
     let replay = trainer.getattr("replay")?;
     let receiver = if let Some(address) = listen {
@@ -68,6 +80,9 @@ pub fn run(
     let mut pending: Option<(u64, Bound<'_, PyAny>)> = None;
 
     loop {
+        // Rust owns the loop even when Python is idle. Sleeping with the
+        // GIL released does not itself run pending Python signal handlers.
+        py.check_signals()?;
         if let Some(rx) = &policy_requests {
             let requests: Vec<_> = rx.try_iter().take(8).collect();
             if !requests.is_empty() {
@@ -82,6 +97,9 @@ pub fn run(
                             cached_policy = Some((status.submitted, Arc::from(bytes.as_bytes())));
                         }
                         Err(err) => {
+                            if err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
+                                return Err(err);
+                            }
                             err.print(py);
                             cached_policy = None;
                         }

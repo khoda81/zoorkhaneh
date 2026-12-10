@@ -36,3 +36,7 @@ jobs:
           spacetime generate --lang rust --bin-path rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm --out-dir rust/control/client/src/module_bindings
       - name: Check embedded control client
         run: PYO3_PYTHON="$(uv run --no-sync python -c 'import sys; print(sys.executable)')" cargo check --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-daemon
+      - name: Verify idle daemon responds to SIGINT
+        run: uv run --no-sync pytest -q tests/test_embedding.py -k idle_daemon_exits_on_sigint
+        env:
+          ZOORKHANEH_TEST_CONTROL: "1"

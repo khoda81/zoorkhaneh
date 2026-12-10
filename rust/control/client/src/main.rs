@@ -121,6 +121,10 @@ fn main() -> ExitCode {
         }
     }) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err) if err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) => {
+            eprintln!("interrupted");
+            ExitCode::from(130)
+        }
         Err(err) => {
             err.print(py);
             ExitCode::FAILURE
