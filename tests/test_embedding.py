@@ -1,0 +1,71 @@
+import os
+import subprocess
+import sys
+
+import gymnasium as gym
+import jax
+import numpy as np
+import pytest
+
+from zoorkhaneh import actor_io, embedding, replay_io
+from zoorkhaneh.collectors.gymnasium import ActorSnapshot
+from zoorkhaneh.experience import Batch
+from zoorkhaneh.model import ModelSpec
+
+
+@pytest.fixture
+def offline_args(tmp_path):
+    cpu = jax.devices("cpu")[0]
+    spec = ModelSpec.from_space(
+        "zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,), dtype=np.float32), 2
+    )
+    actor = tmp_path / "input.npz"
+    archive = tmp_path / "replay.npz"
+    with jax.default_device(cpu):
+        params = spec.build().init(jax.random.key(42))
+    actor_io.save(actor, "example-v0", spec, ActorSnapshot(9, params))
+    replay_io.save(
+        archive,
+        Batch(np.zeros((3, 4), np.float32), np.array([0, 1, 0], np.int32),
+              np.ones(3, np.float32), np.zeros(3, bool), np.zeros((3, 4), np.float32)),
+        "example-v0",
+    )
+    return [
+        "--init-actor", str(actor), "--load-replay", str(archive),
+        "--lane-capacity", "8", "--batch-size", "8", "--temporal-size", "2",
+        "--gamma", ".99", "--lr", ".003", "--optimizer", "adam",
+        "--seed", "42", "--device", "cpu",
+    ]
+
+
+def test_embedding_factory_and_actor_save(offline_args, tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("offline embedding must not create an environment")
+
+    monkeypatch.setattr(gym, "make", forbidden)
+    engine, env_id = embedding.create_trainer(offline_args)
+    assert engine.replay.size == 3
+    engine.update(2)
+    output = tmp_path / "trained.npz"
+    embedding.save_actor(engine, env_id, str(output), 2)
+    actual = actor_io.load(output, jax.devices("cpu")[0])
+    assert actual.snapshot.version == 2
+    for a, b in zip(jax.tree.leaves(actual.snapshot.actor), jax.tree.leaves(engine.policy.params)):
+        np.testing.assert_array_equal(a, b)
+
+
+@pytest.mark.skipif(os.environ.get("ZOORKHANEH_TEST_RUST") != "1", reason="opt-in Rust integration")
+def test_rust_runs_exact_target_and_matches_python(offline_args, tmp_path):
+    output = tmp_path / "rust.npz"
+    result = subprocess.run(
+        [sys.executable, "-m", "scripts.run_rust", "5", "2", str(output), *offline_args],
+        check=True, capture_output=True, text=True, timeout=360,
+    )
+    assert "updates=5 target=5" in result.stdout
+    actual = actor_io.load(output, jax.devices("cpu")[0])
+    assert actual.snapshot.version == 5
+    engine, _ = embedding.create_trainer(offline_args)
+    for count in (2, 2, 1):
+        engine.update(count)
+    for a, b in zip(jax.tree.leaves(actual.snapshot.actor), jax.tree.leaves(engine.policy.params)):
+        np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-7)

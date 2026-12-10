@@ -197,3 +197,33 @@ JAX parameter pytrees and the shared temporal experience contract. The engine us
 The existing CLI's model factory continues to validate the concrete DiscretePolicy.
 The current learner remains scalar-loss/Optax based; algorithms requiring other
 update semantics are not yet supported.
+
+
+## Embedded Rust runtime (initial offline milestone)
+
+The Cargo workspace contains one executable. It embeds the installed Python
+package through PyO3; Python still owns JAX buffers, replay and optimization.
+Rust owns the update target, chunk scheduling and completion reporting.
+There is no network connection, database, collector or Python training loop.
+
+Install a Rust toolchain and use the uv environment to build and launch:
+
+    uv sync --extra cuda
+    uv run python -m scripts.run_rust 10000 128 trained.npz --init-actor actor.npz --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu
+
+The three positional arguments are target updates, update chunk, and output
+actor path. The actor and replay must describe the same environment. Capacity
+must fit the full archive in one frozen stream. This is a weights-only
+warm start, with a fresh optimizer and PRNG; actor output has the new run's
+completed update count. The launcher passes the active Python environment
+and library path to Cargo/CPython, rather than relying on a global Python.
+Choose CPU with --device cpu. The CUDA extra is unnecessary for CPU-only runs.
+
+The loop dispatches at most two scans and retires them in order, preserving
+the last partial chunk. Progress measures completed optimizer updates;
+throughput includes first-time JAX compilation but excludes saving the actor.
+The original online Python CLI remains unchanged.
+
+To run the cross-language integration test (requires Cargo):
+
+    ZOORKHANEH_TEST_RUST=1 uv run pytest -q tests/test_embedding.py

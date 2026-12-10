@@ -10,3 +10,15 @@ jobs:
           enable-cache: true
       - run: uv sync
       - run: uv run --no-sync pytest -q
+  embedded-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync
+      - run: rustup toolchain install stable --profile minimal
+      - run: uv run --no-sync pytest -q tests/test_embedding.py
+        env:
+          ZOORKHANEH_TEST_RUST: "1"
