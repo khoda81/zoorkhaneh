@@ -1,8 +1,8 @@
 """Latent-conditioned discrete action values and full Bellman residuals."""
 
 from collections.abc import Callable
-from typing import Any, NamedTuple, Protocol
 from dataclasses import dataclass
+from typing import Any, NamedTuple, Protocol
 
 import jax
 import jax.numpy as jnp
@@ -47,10 +47,11 @@ class DiscretePolicy:
     @classmethod
     def create(
         cls, num_actions: int, encoder: Encoder,
-        make_decoder: DecoderFactory, latent_dim: int,
+        make_decoder: DecoderFactory, latent_dim: int=1,
     ) -> "DiscretePolicy":
-        if num_actions < 1 or encoder.embed_dim < 1 or latent_dim < 0:
-            raise ValueError("invalid policy dimensions")
+        assert 0 < num_actions and 0 < encoder.embed_dim and 0 < latent_dim, \
+            "invalid policy dimensions"
+
         return cls(
             num_actions, encoder,
             make_decoder(encoder.embed_dim, latent_dim, num_actions),
