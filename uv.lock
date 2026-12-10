@@ -1377,6 +1377,7 @@ dependencies = [
     { name = "numpy" },
     { name = "optax" },
     { name = "tqdm" },
+    { name = "typeguard" },
     { name = "tyro" },
 ]
 
@@ -1410,6 +1411,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2,<3" },
     { name = "optax", specifier = ">=0.2.4,<1" },
     { name = "tqdm", specifier = ">=4.66,<5" },
+    { name = "typeguard", specifier = ">=4.7,<5" },
     { name = "tyro", specifier = ">=1.0.17,<2" },
     { name = "wandb", marker = "extra == 'wandb'" },
 ]

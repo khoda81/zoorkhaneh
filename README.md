@@ -43,10 +43,14 @@ A model module exports make_policy(observation_space, num_actions) returning a
 DiscretePolicy, e.g.:
 
 ```python
+import gymnasium as gym
+from typeguard import typechecked
+
 from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.models.layers import IdentityEncoder, DenseDecoder
 
-def make_policy(observation_space, num_actions):
+@typechecked
+def make_policy(observation_space: gym.spaces.Box, num_actions: int) -> DiscretePolicy:
     return DiscretePolicy.create(
         num_actions, IdentityEncoder(observation_space.shape),
         lambda embed_dim, latent_dim, n: DenseDecoder(embed_dim, latent_dim, n, (128, 128)),
@@ -55,6 +59,7 @@ def make_policy(observation_space, num_actions):
 ```
 
 The model factory receives the Gymnasium observation space, not just its shape.
+Use @typechecked to enforce the factory's annotated space type at runtime.
 The trainer still supports flat Box observations only.
 Encoder and decoder each implement init(rng_key) and apply(params, ...).
 Single-example inputs use their natural shapes; batching is composed with

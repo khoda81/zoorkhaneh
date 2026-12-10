@@ -1,0 +1,28 @@
+import gymnasium as gym
+import pytest
+from typeguard import TypeCheckError
+
+from zoorkhaneh.models import carracing, mlp
+
+
+@pytest.mark.parametrize("factory", [mlp.make_policy, carracing.make_policy])
+@pytest.mark.parametrize("space", [
+    gym.spaces.Discrete(4),
+    gym.spaces.MultiDiscrete([2, 3]),
+    gym.spaces.Dict({"obs": gym.spaces.Box(-1, 1, (4,))}),
+    (1024,),
+])
+def test_model_factory_rejects_incompatible_space(factory, space):
+    with pytest.raises(TypeCheckError, match="observation_space"):
+        factory(space, 5)
+
+
+@pytest.mark.parametrize("factory", [mlp.make_policy, carracing.make_policy])
+def test_model_factory_checks_num_actions(factory):
+    with pytest.raises(TypeCheckError, match="num_actions"):
+        factory(gym.spaces.Box(0, 1, (1024,)), 5.0)
+
+
+@pytest.mark.parametrize("factory", [mlp.make_policy, carracing.make_policy])
+def test_model_factory_accepts_box(factory):
+    assert factory(gym.spaces.Box(0, 1, (1024,)), 5).num_actions == 5

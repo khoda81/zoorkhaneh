@@ -16,6 +16,7 @@ dependencies = [
     "numpy>=2,<3",
     "gymnasium>=1,<2",
     "tqdm>=4.66,<5",
+    "typeguard>=4.7,<5",
     "tyro>=1.0.17,<2",
 ]
 
