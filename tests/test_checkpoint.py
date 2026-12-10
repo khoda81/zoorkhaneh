@@ -1,0 +1,139 @@
+from dataclasses import replace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+import pytest
+
+from zoorkhaneh import actor_io, checkpoint, collector, learner, replay, replay_io
+from zoorkhaneh.config import TrainConfig
+from zoorkhaneh.train import parse_train_config, train
+
+
+def assert_tree_equal(a, b):
+    assert jax.tree.structure(a) == jax.tree.structure(b)
+    for x, y in zip(jax.tree.leaves(a), jax.tree.leaves(b)):
+        np.testing.assert_array_equal(x, y)
+
+
+@pytest.mark.parametrize("mutable", [False, True])
+def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
+    args = TrainConfig(
+        device="cpu", envs=2, capacity=16, hidden=(8, 8),
+        critic="latent", mutable_replay=mutable, batch_size=4, update_chunk=2,
+    )
+    model = args.model(4, 2, True, critic=args.critic, latent_dim=args.latent_dim)
+    opt = optax.adam(args.lr)
+    cpu = jax.devices("cpu")[0]
+    with jax.default_device(cpu):
+        state = learner.init(model, opt, jax.random.key(42))
+        obs = jnp.zeros((2, 4))
+        memory = replay.append(replay.init(obs, 16, (), np.int32), replay.Step(
+            jnp.zeros(2, jnp.int32), jnp.ones(2), obs + 1,
+            jnp.zeros(2, bool), jnp.zeros(2, bool), obs + 1,
+        ))
+        active = replay.as_refs(memory) if mutable else memory
+        update = learner.compile_updates(model, opt, args.gamma, 4, 2, args.mode)
+        state, _ = update(state, active)
+        path = tmp_path / "run.ckpt"
+        counters = checkpoint.Counters(env_steps=2, updates=2, wall_time_s=3.0)
+        checkpoint.save(path, args, state, active, counters)
+        loaded, ring, actual = checkpoint.restore(
+            path, args, learner.init(model, opt, jax.random.key(0)), 4, (), np.int32, cpu
+        )
+        assert actual == counters
+        assert_tree_equal((loaded.params, loaded.optimizer), (state.params, state.optimizer))
+        np.testing.assert_array_equal(jax.random.key_data(loaded.key), jax.random.key_data(state.key))
+        assert_tree_equal(ring, memory)
+        resumed = replay.as_refs(ring) if mutable else ring
+        expected, _ = update(state, active)
+        actual, _ = update(loaded, resumed)
+        assert_tree_equal((actual.params, actual.optimizer), (expected.params, expected.optimizer))
+        np.testing.assert_array_equal(jax.random.key_data(actual.key), jax.random.key_data(expected.key))
+
+
+def test_restart_lanes_preserves_old_successor_and_no_fake_transition():
+    memory = replay.init(jnp.zeros((2, 1)), 8, (), np.int32)
+    for n in range(7):
+        obs = jnp.full((2, 1), n + 1, dtype=jnp.float32)
+        memory = replay.append(memory, replay.Step(
+            jnp.zeros(2, jnp.int32), jnp.ones(2), obs,
+            jnp.zeros(2, bool), jnp.zeros(2, bool), obs,
+        ))
+    old = replay_io.export(memory)
+    fresh = jnp.full((2, 1), 100.0)
+    restarted = replay.restart_lanes(memory, fresh)
+    after = replay_io.export(restarted)
+    assert len(after.reward) == len(old.reward) - 2
+    assert np.all(after.next_obs < 100)
+    assert np.all(after.next_obs - after.obs == 1)
+    assert np.all(after.reward == 1)
+    restarted = replay.append(restarted, replay.Step(
+        jnp.zeros(2, jnp.int32), jnp.full(2, 3.0), fresh + 1,
+        jnp.zeros(2, bool), jnp.zeros(2, bool), fresh + 1,
+    ))
+    after = replay_io.export(restarted)
+    mask = after.obs[:, 0] == 100
+    assert mask.sum() == 2
+    assert np.all(after.next_obs[mask] == 101)
+    assert np.all(after.reward[mask] == 3)
+
+
+@pytest.mark.parametrize("mutable", [False, True])
+def test_online_resume_and_actor_warm_start(tmp_path, mutable):
+    path = str(tmp_path / "run.ckpt")
+    actor = str(tmp_path / "actor.npz")
+    args = TrainConfig(
+        device="cpu", envs=2, capacity=128, hidden=(8, 8), steps=64,
+        batch_size=4, warmup=4, collect_chunk=4, update_chunk=2,
+        eval_episodes=0, mutable_replay=mutable, checkpoint_path=path,
+        checkpoint_every=16, actor_path=actor, critic="latent",
+    )
+    first = train(args, lambda _: None)
+    saved = checkpoint.metadata(path)["counters"]
+    assert saved["env_steps"] == first["env_steps"] == 64
+    assert saved["updates"] == first["updates"]
+    resumed = parse_train_config(["--resume", path, "--steps", "128"])
+    assert resumed.critic == "latent" and resumed.hidden == (8, 8)
+    assert resumed.capacity == 128 and resumed.mutable_replay == mutable
+    result = train(resumed, lambda _: None)
+    assert result["env_steps"] == 128
+    assert result["updates"] > first["updates"]
+    assert result["replay_size"] > first["replay_size"]
+    assert checkpoint.metadata(path)["counters"]["updates"] == result["updates"]
+    loaded = actor_io.load(actor, jax.devices("cpu")[0])
+    assert loaded.snapshot.version == result["updates"]
+
+    # A run shorter than warmup makes no optimizer updates. Published weights
+    # should therefore be exactly the previous latent Q network.
+    new_actor = str(tmp_path / "warm.npz")
+    warm = replace(
+        args, steps=2, warmup=1024, checkpoint_path=None,
+        init_actor=actor, actor_path=new_actor,
+    )
+    assert train(warm, lambda _: None)["updates"] == 0
+    warmed = actor_io.load(new_actor, jax.devices("cpu")[0])
+    assert_tree_equal(warmed.snapshot.actor, loaded.snapshot.actor)
+
+
+def test_offline_resume_exact_budget(tmp_path):
+    demo, path = str(tmp_path / "demo.npz"), str(tmp_path / "run.ckpt")
+    batch = replay.Batch(
+        np.zeros((4, 4), np.float32), np.zeros(4, np.int32),
+        np.ones(4, np.float32), np.ones(4, bool), np.ones((4, 4), np.float32),
+    )
+    replay_io.save(demo, batch, "CartPole-v1")
+    args = TrainConfig(
+        device="cpu", envs=2, capacity=32, hidden=(8, 8), batch_size=4,
+        update_chunk=2, offline_updates=5, load_replay=(demo,),
+        eval_episodes=0, checkpoint_path=path, checkpoint_every=2,
+    )
+    first = train(args, lambda _: None)
+    assert first["updates"] == 5
+    resumed = parse_train_config(["--resume", path, "--offline-updates", "8"])
+    assert not resumed.load_replay
+    second = train(resumed, lambda _: None)
+    assert second["updates"] == 8
+    assert second["replay_size"] == first["replay_size"]
+    assert second["env_steps"] == 0
