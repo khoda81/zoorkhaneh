@@ -27,7 +27,7 @@ class Counters:
 # These settings define the learner, environment and replay layout. Runtime
 # scheduling, logging, target budgets and backend may change on resume.
 COMPATIBLE = (
-    "env", "envs", "capacity", "model", "optimizer", "lr", "gamma",
+    "env", "envs", "lane_capacity", "model", "optimizer", "lr", "gamma",
 )
 
 
@@ -45,6 +45,17 @@ def metadata(path: str | Path) -> dict:
 
 def saved_config(meta: dict) -> dict:
     config = dict(meta["config"])
+    # Versions 1–3 originally recorded total capacity. The storage layout
+    # is unchanged by the configuration rename.
+    if "capacity" in config:
+        total = config.pop("capacity")
+        lanes = config["envs"]
+        if lanes <= 0 or total % lanes:
+            raise ValueError("invalid legacy checkpoint replay capacity")
+        lane_capacity = total // lanes
+        if config.get("lane_capacity", lane_capacity) != lane_capacity:
+            raise ValueError("conflicting checkpoint capacity settings")
+        config["lane_capacity"] = lane_capacity
     if meta["format"] == 1:
         if config.get("detach_value"):
             raise ValueError("legacy semi-gradient checkpoints require latent-q")
@@ -139,7 +150,7 @@ def restore(
             jax.device_put(archive["key"], device), impl=meta["key_impl"]
         )
         if meta["format"] == 3:
-            shape = (args.capacity,)
+            shape = (args.lane_capacity * args.envs,)
             specs = (
                 (shape, np.uint8), ((), np.int32), ((), np.int32),
                 ((), np.int32), ((), np.int32),
@@ -154,7 +165,7 @@ def restore(
             # Old time-major rings had independent head positions. Rotate
             # each lane to end at its live node, then flatten lane-major.
             # All valid edges and their exact stored cumulative rewards survive.
-            shape = (args.capacity // args.envs, args.envs)
+            shape = (args.lane_capacity, args.envs)
             specs = (
                 (shape, np.uint8), ((args.envs,), np.int32),
                 ((), np.int32), ((), np.int32),
@@ -170,7 +181,7 @@ def restore(
             lanes = np.arange(args.envs)[:, None]
             def flatten(x):
                 host = np.asarray(x)
-                return host[rows, lanes].reshape((args.capacity, *host.shape[2:]))
+                return host[rows, lanes].reshape((args.lane_capacity * args.envs, *host.shape[2:]))
             memory = jax.device_put(replay.Replay(
                 replay.Index(flatten(edge), np.int32(spacing - 1), np.int32(spacing),
                              np.int32(args.envs), np.asarray(size)),

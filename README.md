@@ -8,18 +8,18 @@ Historical algorithms and their experiments remain in Git history.
 ## Run
 
     uv sync --extra cuda --extra lunar --extra wandb
-    uv run zoorkhaneh --env LunarLander-v3 --model zoorkhaneh.models.mlp --device gpu --envs 8 --capacity 1000000 --batch-size 128 --gamma 0.99 --lr 0.003 --optimizer adam --collect-chunk 32 --update-chunk 128 --publish-seconds 1 --log-seconds 2 --steps 1000000 --eval-every 5000 --eval-episodes 10 --wandb
+    uv run zoorkhaneh --env LunarLander-v3 --model zoorkhaneh.models.mlp --device gpu --envs 8 --lane-capacity 125000 --batch-size 128 --gamma 0.99 --lr 0.003 --optimizer adam --collect-chunk 32 --update-chunk 128 --publish-seconds 1 --log-seconds 2 --steps 1000000 --eval-every 5000 --eval-episodes 10 --wandb
 
 For the existing discrete grayscale CarRacing experiment:
 
-    uv run zoorkhaneh --env zoorkhaneh.envs:CarRacingCNN-v3 --model zoorkhaneh.models.carracing --device gpu --envs 8 --capacity 65536 --batch-size 64 --gamma 0.99 --lr 0.003 --optimizer adam --collect-chunk 32 --update-chunk 128 --publish-seconds 1 --log-seconds 2 --steps 1000000 --checkpoint-every 10000 --actor-path actor.npz --checkpoint-path run.ckpt --wandb
+    uv run zoorkhaneh --env zoorkhaneh.envs:CarRacingCNN-v3 --model zoorkhaneh.models.carracing --device gpu --envs 8 --lane-capacity 8192 --batch-size 64 --gamma 0.99 --lr 0.003 --optimizer adam --collect-chunk 32 --update-chunk 128 --publish-seconds 1 --log-seconds 2 --steps 1000000 --checkpoint-every 10000 --actor-path actor.npz --checkpoint-path run.ckpt --wandb
 
 The CNN uses 32x32 grayscale observations, three strided convolutions
 and two 256-wide dense layers. The MLP uses two 64-wide dense layers.
 Both use one Gaussian latent explicitly, defined in their model modules.
 
 New runs require explicit experiment and runtime parameters, including
---gamma, --lr, --optimizer, --capacity, --batch-size,
+--gamma, --lr, --optimizer, --lane-capacity, --batch-size,
 --collect-chunk, --update-chunk, --publish-seconds and --log-seconds.
 One environment lane is the default; device selection defaults to JAX's automatic backend.
 Collection samples the latent-conditioned policy without epsilon exploration or warmup.
@@ -131,21 +131,23 @@ uses a single invalid reset tick to rebase the cumulative reward. Reported
 environment steps count actual actions, not padding ticks.
 Version 3 checkpoints store the flat ring; versions 1 and 2 are migrated
 by rotating each legacy lane and flattening it without discarding edges. For frozen replay, --offline-updates gives the total learner
-update budget. Replay capacity counts nodes, including resets, and must
-be divisible by the number of collectors. Truncation still bootstraps.
+update budget. Replay lane capacity counts nodes per collector stream, including reset
+nodes. Total allocation is lane_capacity * envs. Truncation still bootstraps.
+Old checkpoints storing total capacity are migrated automatically; for new
+commands replace --capacity N with --lane-capacity (N / envs).
 
 ## Tests
 
     uv run pytest -q
-    uv run --extra cuda python -m benchmarks.replay --device gpu --gamma 0.99 --lr 0.003 --capacity 1000000 --lanes 32 --batch-size 256 --chunk 32 --iterations 100 --update-chunk 16
+    uv run --extra cuda python -m scripts.benchmarks.replay --device gpu --gamma 0.99 --lr 0.003 --lane-capacity 31250 --lanes 32 --batch-size 256 --chunk 32 --iterations 100 --update-chunk 16
 
 The scheduling/collector topology is unchanged by the configuration refactor.
 
 
 ## Cumulative reward precision
 
-    uv run python -m benchmarks.reward_precision --steps 100000 --seed 0 --env CartPole-v1 --env Pendulum-v1
-    uv run --extra lunar python -m benchmarks.reward_precision --steps 100000 --seed 0 --env LunarLander-v3
+    uv run python -m scripts.benchmarks.reward_precision --steps 100000 --seed 0 --env CartPole-v1 --env Pendulum-v1
+    uv run --extra lunar python -m scripts.benchmarks.reward_precision --steps 100000 --seed 0 --env LunarLander-v3
 
 The probe compares recovered float32 immediate rewards with their original
 float32 values on random-policy trajectories. It reports both the previous

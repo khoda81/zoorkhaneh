@@ -99,7 +99,7 @@ def export(memory: replay.Replay) -> replay.Batch[np.ndarray]:
 
 def seed(
     initial_obs: ArrayLike,
-    capacity: int,
+    lane_capacity: int,
     batch: replay.Batch[ArrayLike],
     *,
     action_dim: int,
@@ -115,8 +115,8 @@ def seed(
     initial_obs = np.asarray(initial_obs, np.float32)
     lanes = len(initial_obs)
     assert 0 < lanes
-    assert capacity % lanes == 0, "capacity must divide into equal lanes"
-    assert 3 <= capacity // lanes, "each lane needs source, successor and reset nodes"
+    assert 3 <= lane_capacity, "each lane needs source, successor and reset nodes"
+    capacity = lanes * lane_capacity
     assert capacity < 2**31, "ring indices use signed int32"
     if obs.shape[1:] != initial_obs.shape[1:]:
         raise ValueError(f"obs: expected observation shape {initial_obs.shape[1:]}, got {obs.shape[1:]}")
@@ -125,7 +125,7 @@ def seed(
         raise ValueError(f"act: expected action shape {action_shape}, got {act.shape[1:]}")
     if discrete and (np.any(act < 0) or np.any(action_dim <= act)):
         raise ValueError(f"act: expected indices in [0, {action_dim}), got range [{act.min()}, {act.max()}]")
-    spacing = capacity // lanes
+    spacing = lane_capacity
     edge = np.zeros(capacity, np.uint8)
     storage = replay.Storage(
         np.zeros((capacity, *obs.shape[1:]), np.float32),
@@ -149,7 +149,7 @@ def seed(
         if spacing <= end:
             raise ValueError(
                 f"replay archive does not fit in lane {lane}: "
-                f"needs at least {end + 1} nodes, has {spacing}; increase --capacity"
+                f"needs at least {end + 1} nodes, has {spacing}; increase --lane-capacity"
             )
         cursor = max(cursor, end)
         segments.append((indices, gaps, positions, end))

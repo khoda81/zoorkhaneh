@@ -101,11 +101,11 @@ def init(
     action_shape: tuple[int, ...] = (),
     action_dtype: DTypeLike = jnp.float32,
 ) -> Replay:
-    """Capacity counts nodes, divided equally between synchronized heads."""
+    """Allocate lane_capacity nodes per synchronized write head."""
     initial_obs = jnp.asarray(initial_obs)
     lanes = initial_obs.shape[0]
     assert 0 < lanes
-    assert 3<= lane_capacity, "each head needs source, successor and reset space"
+    assert 3 <= lane_capacity, "each head needs source, successor and reset space"
     capacity = lanes * lane_capacity
     assert capacity < 2**31, "ring indices use signed int32"
     heads = jnp.arange(lanes) * lane_capacity

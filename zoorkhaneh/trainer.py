@@ -70,7 +70,7 @@ def _initialize(
         batch = replay.Batch(*(np.concatenate(xs) for xs in zip(*batches)))
         memory = replay_io.seed(
             initial,
-            args.capacity,
+            args.lane_capacity,
             batch,
             action_dim=actions.dim,
             discrete=actions.discrete,
@@ -81,7 +81,7 @@ def _initialize(
     else:
         memory = replay.init(
             jax.device_put(initial, device),
-            args.capacity,
+            args.lane_capacity,
             () if actions.discrete else (actions.dim,),
             np.int32 if actions.discrete else np.float32,
         )

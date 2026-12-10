@@ -2,7 +2,7 @@ name: reward precision
 on:
   push:
     paths:
-      - benchmarks/reward_precision.py
+      - scripts/benchmarks/reward_precision.py
       - .github/workflows/reward-precision.yml
   workflow_dispatch:
 jobs:
@@ -14,7 +14,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync
-      - run: uv run --no-sync python -m benchmarks.reward_precision --steps 100000 --seed 0 --env CartPole-v1 --env MountainCar-v0 --env Pendulum-v1 --env Acrobot-v1
+      - run: uv run --no-sync python -m scripts.benchmarks.reward_precision --steps 100000 --seed 0 --env CartPole-v1 --env MountainCar-v0 --env Pendulum-v1 --env Acrobot-v1
   lunar:
     runs-on: ubuntu-latest
     steps:
@@ -23,4 +23,4 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --extra lunar
-      - run: uv run --no-sync python -m benchmarks.reward_precision --steps 100000 --seed 0 --env LunarLander-v3
+      - run: uv run --no-sync python -m scripts.benchmarks.reward_precision --steps 100000 --seed 0 --env LunarLander-v3

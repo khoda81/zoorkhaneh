@@ -11,7 +11,7 @@ type Device = Literal["cpu", "gpu"]
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 PositiveFinite = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 Seed = Annotated[int, Field(ge=0, lt=2**32)]
-Capacity = Annotated[int, Field(gt=0, lt=2**31)]
+LaneCapacity = Annotated[int, Field(ge=3, lt=2**31)]
 CONFIG = ConfigDict(strict=True, extra="forbid", validate_default=True)
 CLI_MARKERS = (tyro.conf.FlagCreatePairsOff, tyro.conf.DisallowNone)
 
@@ -33,7 +33,7 @@ class TrainConfig:
     steps: PositiveInt | None = None
     # Exact update budget on frozen replay.
     offline_updates: PositiveInt | None = None
-    capacity: Capacity
+    lane_capacity: LaneCapacity
     # Experimental in-place JAX Ref replay; compare against donated arrays.
     mutable_replay: bool = False
     # TODO: remove after interactive replay management is implemented.
@@ -73,10 +73,8 @@ class TrainConfig:
         # Pydantic has validated the individual fields before this hook.
         if self.offline_updates is None and self.steps is None:
             raise ValueError("online training requires --steps")
-        if self.capacity % self.envs:
-            raise ValueError(f"capacity ({self.capacity}) must be divisible by envs ({self.envs})")
-        if self.capacity // self.envs < 3:
-            raise ValueError(f"capacity: expected at least 3 nodes per environment ({3 * self.envs} total), got {self.capacity}")
+        if self.lane_capacity * self.envs >= 2**31:
+            raise ValueError("lane_capacity * envs must be less than 2**31 (int32 ring indices)")
         if self.resume is not None and (self.load_replay or self.init_actor is not None):
             raise ValueError("--resume cannot be combined with --load-replay or --init-actor")
         if self.offline_updates is not None and self.actor_path is not None:

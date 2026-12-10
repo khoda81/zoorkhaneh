@@ -17,7 +17,7 @@ def main() -> None:
     p.add_argument("--gamma", type=float, required=True)
     p.add_argument("--lr", type=float, required=True)
     p.add_argument("--device", choices=("cpu", "gpu"), required=True)
-    p.add_argument("--capacity", type=int, required=True)
+    p.add_argument("--lane-capacity", type=int, required=True)
     p.add_argument("--lanes", type=int, required=True)
     p.add_argument("--batch-size", type=int, required=True)
     p.add_argument("--temporal-size", type=int, default=1)
@@ -43,7 +43,7 @@ def main() -> None:
     device = jax.devices(args.device)[0]
     with jax.default_device(device):
         s = jnp.zeros((args.lanes, 33), jnp.float32)
-        memory = replay.init(s, args.capacity, (), jnp.int32)
+        memory = replay.init(s, args.lane_capacity, (), jnp.int32)
         shape = (args.chunk, args.lanes)
         key = jax.random.key(0)
         closed = jax.random.bernoulli(key, 0.01, shape)
@@ -62,7 +62,7 @@ def main() -> None:
             model, opt, args.gamma, args.batch_size, args.update_chunk, args.temporal_size
         )
         # Populate the ring before timing. Compilation excluded.
-        for _ in range((args.capacity // args.lanes + args.chunk - 1) // args.chunk):
+        for _ in range((args.lane_capacity + args.chunk - 1) // args.chunk):
             memory = replay.append_many(memory, steps)
         jax.block_until_ready(memory)
         start = perf_counter()
