@@ -76,8 +76,12 @@ def compile_updates(
         metrics = dict(
             metrics,
             terminal_fraction=jnp.mean(~batch.bootstrap),
-            actor_grad_norm=optax.global_norm(grads.actor),
-            critic_grad_norm=optax.global_norm(grads[1:]),
+            actor_grad_norm=(
+                jnp.zeros(()) if model.critic == "latent" else optax.global_norm(grads.actor)
+            ),
+            critic_grad_norm=optax.global_norm(
+                grads.actor if model.critic == "latent" else grads[1:]
+            ),
         )
         return State(params, opt, key), metrics
 

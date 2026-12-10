@@ -191,3 +191,38 @@ CPU smoke test covers the threaded scheduler. This first version does
 not port TD3/DQN, support GPU simulators, multiprocessing environment
 lanes, CPU-backed replay, checkpoints/resume, or raw gradient snapshots.
 No finite-step neural AROSE or variable-replay stability claim is made.
+
+
+## Latent Q residual / joint evidence experiment
+
+Discrete actions only. The shared CNN or MLP emits K Q-functions (one
+categorical latent world per head). No separate actor or target network.
+The existing replay, asynchronous collector, W&B, and actor snapshot viewer
+are reused; for this mode the published "actor" payload is the critic and
+global mixture weights. Sampled behavior draws a head and takes its argmax
+independently at each decision; greedy evaluation/viewing instead uses
+argmax of the mixture's expected Q. Use epsilon=0 after random warmup to
+observe the induced stochastic policy without extra exploration.
+
+    uv run --extra cuda --extra lunar --extra wandb zoorkhaneh --env zoorkhaneh.envs:CarRacingCNN-v3 --architecture cnn --hidden 256 256 --capacity 65536 --batch-size 64 --steps 1000000 --critic latent --hypotheses 8 --latent-loss evidence --evidence-beta 1 --epsilon 0 --eval-episodes 0 --actor-path latent-actor.npz --wandb
+
+    uv run --extra lunar python -m zoorkhaneh.view --actor-path latent-actor.npz --sample
+
+Each head uses its own successor maximum and the same head on all sampled
+transitions. Terminal transitions do not bootstrap. Both ends are
+differentiated by default; --detach-value remains an optional control.
+
+For residuals e[b,z], evidence minimizes
+-logsumexp(log_softmax(global_logits)[z] - beta * sum_b e[b,z]^2)
+divided by beta * batch_size. Mixture logits are trained jointly with the
+Q-functions. This fits a joint minibatch evidence mixture; it is **not**
+exact posterior conditioning over fixed hypotheses, and repeated replay
+does not represent independent new observations. Heads may collapse.
+Beta has units of inverse squared reward; its default 1 is an experimental
+choice, not a scale-invariant guarantee. RMRL's actor-gap modes and policy
+parameters do not govern latent Q. --latent-loss residual instead trains
+the uniform expected squared residual and samples uniform heads;
+--hypotheses 1 gives ordinary direct residual Q-learning in either mode.
+The log includes prior and batch responsibility effective head counts,
+head Q disagreement, actor entropy, uniform and weighted Bellman loss.
+No neural ROSE guarantee is claimed.
