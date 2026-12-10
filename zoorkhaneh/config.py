@@ -7,7 +7,7 @@ from typing import Literal
 
 import tyro
 
-from . import latent, networks, rmrl, simplex
+from . import networks, rmrl, simplex
 
 type Device = Literal["cpu", "gpu"]
 CLI_MARKERS = (tyro.conf.FlagCreatePairsOff, tyro.conf.DisallowNone)
@@ -40,9 +40,7 @@ class NetworkConfig:
         bins: int = rmrl.Model.bins,
         critic: rmrl.Critic = rmrl.Model.critic,
         policy: simplex.Policy = rmrl.Model.policy,
-        hypotheses: int = rmrl.Model.hypotheses,
-        latent_loss: latent.Loss = rmrl.Model.latent_loss,
-        evidence_beta: float = rmrl.Model.evidence_beta,
+        latent_dim: int = rmrl.Model.latent_dim,
     ) -> rmrl.Model:
         return rmrl.Model(
             obs_dim,
@@ -55,9 +53,7 @@ class NetworkConfig:
             initializer=self.initializer,
             feature_dim=self.feature_dim,
             policy=policy,
-            hypotheses=hypotheses,
-            latent_loss=latent_loss,
-            evidence_beta=evidence_beta,
+            latent_dim=latent_dim,
         )
 
 
@@ -86,14 +82,10 @@ class TrainConfig(NetworkConfig):
     mode: rmrl.LossMode = "double"
     # Power of the regret inside the single or single-exact policy expectation.
     regret_gap: rmrl.RegretGap = "squared"
-    # Direct Q, latent Q (both discrete only), or anchored V-D critic.
+    # Direct Q or Gaussian latent Q (discrete only), or anchored V-D critic.
     critic: rmrl.Critic = rmrl.Model.critic
-    # Number of discrete latent worlds sharing an observation encoder.
-    hypotheses: int = rmrl.Model.hypotheses
-    # Joint minibatch evidence or uniform expected squared residual.
-    latent_loss: latent.Loss = rmrl.Model.latent_loss
-    # Inverse squared reward scale of the Gaussian evidence factor.
-    evidence_beta: float = rmrl.Model.evidence_beta
+    # Gaussian latent width; zero removes the latent for the residual baseline.
+    latent_dim: int = rmrl.Model.latent_dim
     # Stop the gradient through the successor value only.
     detach_value: bool = False
     policy: simplex.Policy = rmrl.Model.policy
@@ -115,7 +107,8 @@ class TrainConfig(NetworkConfig):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        latent.validate(self.hypotheses, self.latent_loss, self.evidence_beta)
+        if self.latent_dim < 0:
+            raise ValueError("latent_dim must be nonnegative")
         if (
             min(
                 self.envs,

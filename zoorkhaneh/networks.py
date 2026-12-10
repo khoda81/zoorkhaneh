@@ -25,6 +25,8 @@ def init(
     sizes: Sequence[int],
     architecture: str,
     initializer: str,
+    *,
+    context_dim: int = 0,
 ) -> Weights:
     if architecture == "cnn":
         side = isqrt(sizes[0])
@@ -40,7 +42,7 @@ def init(
             )
             conv.append((w, jnp.zeros(target, jnp.float32)))
             side = (side + 1) // 2
-        dense = init(dense_key, (side * side * channels[-1], *sizes[1:]), "silu", initializer)
+        dense = init(dense_key, (side * side * channels[-1] + context_dim, *sizes[1:]), "silu", initializer)
         return Weights((*conv, *dense.affine), dense.norm)
     keys = jax.random.split(key, len(sizes) - 1)
     layers = []
@@ -83,6 +85,7 @@ def forward(
     architecture: str,
     *,
     first_affine: jax.Array | None = None,
+    context: jax.Array | None = None,
     record: Literal[False] = False,
 ) -> jax.Array: ...
 
@@ -94,6 +97,7 @@ def forward(
     architecture: str,
     *,
     first_affine: jax.Array | None = None,
+    context: jax.Array | None = None,
     record: Literal[True],
 ) -> ForwardTrace: ...
 
@@ -104,6 +108,7 @@ def forward(
     architecture: str,
     *,
     first_affine: jax.Array | None = None,
+    context: jax.Array | None = None,
     record: bool = False,
 ) -> jax.Array | ForwardTrace:
     """Optionally return preactivations, activations, and residual states."""
@@ -123,11 +128,20 @@ def forward(
                 shape = (*leading, *x.shape[1:])
                 layers.append(LayerActivations(pre.reshape(shape), x.reshape(shape), x.reshape(shape)))
         x = x.reshape((*leading, -1))
+        if context is not None:
+            # Latent inputs enter after the convolutional encoder. Extra
+            # leading latent-sample axes reuse the same encoded observation.
+            if record:
+                raise ValueError("context is unsupported with activation tracing")
+            x = jnp.broadcast_to(x, (*context.shape[:-1], x.shape[-1]))
+            x = jnp.concatenate((x, context), axis=-1)
         dense = forward(Weights(weights.affine[3:], weights.norm), x, "silu", record=record)
         if record:
             assert isinstance(dense, ForwardTrace)
             return ForwardTrace(dense.output, (*layers, *dense.layers))
         return dense
+    if context is not None:
+        raise ValueError("context is only supported by the CNN; concatenate MLP inputs")
     if first_affine is None:
         assert x is not None
         w, bias = weights.affine[0]

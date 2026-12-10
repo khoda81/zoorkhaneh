@@ -30,9 +30,7 @@ class Model:
     initializer: networks.Initializer = "native"
     feature_dim: int = 64
     policy: simplex.Policy = "softmax"
-    hypotheses: int = 8
-    latent_loss: latent.Loss = "evidence"
-    evidence_beta: float = 1.0
+    latent_dim: int = 1
 
     def __post_init__(self) -> None:
         if self.policy not in simplex.POLICIES:
@@ -58,10 +56,10 @@ class Model:
             raise ValueError("unknown critic")
         if self.critic in ("direct", "latent") and not self.discrete:
             raise ValueError("direct/latent Q critics require discrete actions")
-        if self.critic == "latent":
-            if self.policy != "softmax":
-                raise ValueError("latent Q induces its own policy; simplex is unsupported")
-            latent.validate(self.hypotheses, self.latent_loss, self.evidence_beta)
+        if self.latent_dim < 0:
+            raise ValueError("latent_dim must be nonnegative")
+        if self.critic == "latent" and self.policy != "softmax":
+            raise ValueError("latent Q induces its own policy")
 
     def apply(self, weights: networks.Weights, x: jax.Array) -> jax.Array:
         return networks.forward(weights, x, self.architecture)
@@ -81,9 +79,8 @@ def init(model: Model, key: jax.Array) -> Params:
         )
 
     if model.critic == "latent":
-        # The publication payload is the critic itself; no independent actor.
-        actor = latent.init(model, key)
-        return Params(actor, (), networks.Weights((), ()), ())
+        # The existing publication slot carries the Q network, not an actor.
+        return Params((latent.init(model, key),), (), networks.Weights((), ()), ())
 
     k1, k2, k3, k4 = random.split(key, 4)
     if model.discrete:
@@ -106,7 +103,7 @@ def policy_probabilities(model: Model, actor: Actor, obs: jax.Array) -> jax.Arra
     if not model.discrete:
         raise ValueError("policy_probabilities requires discrete actions")
     if model.critic == "latent":
-        return latent.probabilities(model, actor, obs)
+        return latent.probabilities(model, actor[0], obs)
     scores = model.apply(actor[0], obs)
     return (
         jax.nn.softmax(scores) if model.policy == "softmax" else simplex.project(scores)
@@ -133,8 +130,7 @@ def draw(
 ) -> PolicyDraw:
     """Fixed action sample and differentiable joint log mass/density."""
     if model.critic == "latent":
-        a, lp = latent.draw(model, actor, obs, key)
-        return PolicyDraw(a, lp)
+        raise ValueError("latent Q has no tractable log mass; use sample_action")
     if model.discrete:
         if model.policy == "softmax":
             lp = jax.nn.log_softmax(model.apply(actor[0], obs))
@@ -159,9 +155,15 @@ def draw(
     )
 
 
+def sample_action(model: Model, actor: Actor, obs: jax.Array, key: jax.Array) -> jax.Array:
+    if model.critic == "latent":
+        return latent.draw(model, actor[0], obs, key)
+    return draw(model, actor, obs, key).action
+
+
 def greedy(model: Model, actor: Actor, obs: jax.Array) -> jax.Array:
     if model.critic == "latent":
-        return latent.mean_q(model, actor, obs).argmax(-1).astype(jnp.int32)
+        return latent.mean_q(model, actor[0], obs).argmax(-1).astype(jnp.int32)
     if model.discrete:
         return model.apply(actor[0], obs).argmax(-1).astype(jnp.int32)
     coords = []
@@ -173,7 +175,7 @@ def greedy(model: Model, actor: Actor, obs: jax.Array) -> jax.Array:
 
 def all_distances(model: Model, params: Params, obs: jax.Array) -> jax.Array:
     if model.critic == "latent":
-        q = latent.mean_q(model, params.actor, obs)
+        q = latent.mean_q(model, params.actor[0], obs)
         return q.max(-1, keepdims=True) - q
     h = model.apply(params.feature, obs)
     if model.critic == "direct":
@@ -227,11 +229,6 @@ def draw_pair(
     key: jax.Array,
 ) -> PolicyDrawPair:
     """Two independent draws; preserve the reference per-draw PRNG streams."""
-    if model.critic == "latent":
-        k1, k2 = random.split(key)
-        a, lp = draw(model, actor, obs, k1)
-        b, lq = draw(model, actor, obs, k2)
-        return PolicyDrawPair(a, b, lp, lq)
     if model.policy != "softmax":
         raise ValueError("simplex policies use exact action expectations")
     keys = random.split(key, 2)
@@ -300,7 +297,7 @@ def loss(
 ) -> tuple[jax.Array, dict[str, jax.Array]]:
     """Bellman residual + current-state gap; optional successor semi-gradient."""
     if model.critic == "latent":
-        return latent.loss(model, params.actor, batch, gamma, detach_value=detach_value)
+        return latent.loss(model, params.actor[0], batch, key, gamma, detach_value=detach_value)
     if regret_gap not in REGRET_GAPS:
         raise ValueError(f"unknown regret gap: {regret_gap}")
     if regret_gap == "linear" and mode not in ("single", "single-exact"):

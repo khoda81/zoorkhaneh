@@ -38,7 +38,7 @@ def main() -> None:
         env = gym.make(current.env, render_mode="human")
         actions = collector.ActionSpace(env.action_space)
         greedy = jax.jit(lambda actor, s: rmrl.greedy(model, actor, s))
-        sample = jax.jit(lambda actor, s, k: rmrl.draw(model, actor, s, k).action)
+        sample = jax.jit(lambda actor, s, k: rmrl.sample_action(model, actor, s, k))
         key = jax.random.key(args.seed)
         try:
             obs, _ = env.reset(seed=args.seed)

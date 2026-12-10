@@ -71,9 +71,7 @@ def train(
             bins=args.policy_bins,
             critic=args.critic,
             policy=args.policy,
-            hypotheses=args.hypotheses,
-            latent_loss=args.latent_loss,
-            evidence_beta=args.evidence_beta,
+            latent_dim=args.latent_dim,
         )
         optimizer = (
             optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)

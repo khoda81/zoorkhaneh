@@ -137,7 +137,7 @@ def collect(
     lanes = len(envs)
     collected = 0
     key = jax.device_put(jax.random.key(seed + 1), cpu)
-    infer = jax.jit(lambda actor, s, k: rmrl.draw(model, actor, s, k).action)
+    infer = jax.jit(lambda actor, s, k: rmrl.sample_action(model, actor, s, k))
     returns = np.zeros(lanes, np.float64)
     lengths = np.zeros(lanes, np.int64)
     with jax.default_device(cpu):
@@ -210,7 +210,7 @@ def evaluate(
     env = gym.make(env_id)
     try:
         with jax.default_device(cpu):
-            sample = jax.jit(lambda s, k: rmrl.draw(model, actor, s, k).action)
+            sample = jax.jit(lambda s, k: rmrl.sample_action(model, actor, s, k))
             greedy = jax.jit(lambda s: rmrl.greedy(model, actor, s))
             key = jax.device_put(jax.random.key(seed), cpu)
             result: dict[str, int | float | list[float]] = {}
