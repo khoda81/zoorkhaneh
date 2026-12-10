@@ -6,7 +6,12 @@ authorization yet. Bind the server to loopback; do not expose it to other users.
 
 Use SpacetimeDB CLI/server version **2.11.0**, matching the pinned Rust crates.
 Install the CLI from https://spacetimedb.com/docs/getting-started/ and select
-that version. Run the server in a separate terminal:
+that version:
+
+    spacetime version install 2.11.0
+    spacetime version use 2.11.0
+
+Run the server in a separate terminal:
 
     spacetime start --listen-addr 127.0.0.1:3000
 

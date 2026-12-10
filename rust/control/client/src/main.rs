@@ -24,8 +24,8 @@ fn control(
         let subscribed = Arc::new(AtomicBool::new(false));
         let applied = subscribed.clone();
         let connection = DbConnection::builder()
-            .with_uri(&uri)
-            .with_database_name(&database)
+            .with_uri(uri.as_str())
+            .with_database_name(database.as_str())
             .with_token(env::var("ZOORKHANEH_STDB_TOKEN").ok())
             .on_connect(|_, _, _| eprintln!("connected to control database"))
             .on_connect_error(|_, err| eprintln!("connection error: {err:?}"))
@@ -52,10 +52,10 @@ fn control(
                         target.store(config.target_updates, Ordering::Release);
                     }
                     // Copy only the newest report; never queue a history of telemetry.
-                    let status = *latest.lock().expect("status lock");
-                    if let Some(s) = status {
-                        let now = std::time::Instant::now();
-                        if last_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+                    let now = std::time::Instant::now();
+                    if last_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+                        let status = latest.lock().expect("status lock").take();
+                        if let Some(s) = status {
                             if let Err(err) = conn.reducers.report_status(
                                 s.target, s.submitted, s.completed, s.replay_size, s.loss,
                             ) {

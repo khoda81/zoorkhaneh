@@ -1,0 +1,36 @@
+name: control
+on:
+  push:
+    paths:
+      - "rust/**"
+      - Cargo.toml
+      - Cargo.lock
+      - ".github/workflows/control.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - Cargo.toml
+      - Cargo.lock
+      - ".github/workflows/control.yml"
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown
+      - name: Install matching SpacetimeDB CLI
+        run: |
+          curl -sSf https://install.spacetimedb.com | sh -s -- -y
+          export PATH="$HOME/.local/bin:$HOME/.local/share/spacetime/bin:$PATH"
+          spacetime version install 2.11.0
+          spacetime version use 2.11.0
+          spacetime --version
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/spacetime/bin" >> "$GITHUB_PATH"
+      - name: Build module and generate Rust bindings
+        run: spacetime generate --lang rust --module-path rust/control/module --out-dir rust/control/client/src/module_bindings
+      - name: Check embedded control client
+        run: PYO3_PYTHON="$(uv run --no-sync python -c 'import sys; print(sys.executable)')" cargo check --manifest-path rust/control/Cargo.toml -p zoorkhaneh-daemon
