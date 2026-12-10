@@ -1,7 +1,6 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
-
 from scripts.collect import collect
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 

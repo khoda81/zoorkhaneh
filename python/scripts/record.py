@@ -3,17 +3,15 @@
 import json
 from typing import Any, SupportsFloat
 
-from pydantic import PositiveInt
-from pydantic.dataclasses import dataclass
-from zoorkhaneh.config import CONFIG, parse_config
-
 import gymnasium as gym
 import numpy as np
 from numpy.typing import ArrayLike
-from zoorkhaneh.collectors.gymnasium import ActionSpace
-from zoorkhaneh.engine import replay
-
+from pydantic import PositiveInt
+from pydantic.dataclasses import dataclass
 from zoorkhaneh import replay_io
+from zoorkhaneh.collectors.gymnasium import ActionSpace
+from zoorkhaneh.config import CONFIG, parse_config
+from zoorkhaneh.engine import replay
 
 
 def controls(

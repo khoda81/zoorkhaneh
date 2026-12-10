@@ -2,9 +2,9 @@ from dataclasses import asdict, replace
 
 import pytest
 from pydantic import ValidationError
+from scripts.view import ViewConfig
 from zoorkhaneh.config import TrainConfig, parse_config
 
-from scripts.view import ViewConfig
 from tests.settings import SETTINGS, make_config, parse_training, train_argv
 
 

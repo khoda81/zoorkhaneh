@@ -4,10 +4,9 @@ import threading
 
 import numpy as np
 import pytest
-
 from scripts.run_rust import append_experience
 from zoorkhaneh import replay_io
-from zoorkhaneh.collectors.stream import ExperienceStream, archive_messages, _read_exact
+from zoorkhaneh.collectors.stream import ExperienceStream, _read_exact, archive_messages
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
 from zoorkhaneh.experience import Batch, Message, Transition

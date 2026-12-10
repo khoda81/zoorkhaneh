@@ -1,14 +1,14 @@
 """Single-owner replay runtime; device operations remain in replay.py."""
 
 from collections import deque
-from dataclasses import dataclass
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 import jax
 import numpy as np
 
-from . import replay
 from ..experience import Message, Transition
+from . import replay
 
 
 class ReplayRuntime:

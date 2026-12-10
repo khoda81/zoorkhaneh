@@ -2,10 +2,9 @@ import gymnasium as gym
 import jax
 import numpy as np
 import pytest
+from zoorkhaneh import actor_io
 from zoorkhaneh.collectors import gymnasium as collector
 from zoorkhaneh.model import ModelSpec
-
-from zoorkhaneh import actor_io
 
 
 @pytest.mark.parametrize("module,obs_dim", [("mlp", 4), ("carracing", 1024)])
@@ -102,9 +101,8 @@ def test_box_metadata_roundtrip():
 def test_model_factory_receives_observation_space(monkeypatch):
     from types import SimpleNamespace
 
-    from zoorkhaneh.models.mlp import make_policy
-
     from zoorkhaneh import model
+    from zoorkhaneh.models.mlp import make_policy
 
     space = gym.spaces.Box(-1, 2, (4,), dtype=np.float32)
     def factory(observation_space, num_actions):

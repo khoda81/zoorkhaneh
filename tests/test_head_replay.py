@@ -1,7 +1,6 @@
 import jax
 import numpy as np
 import pytest
-
 from zoorkhaneh import replay_io
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay

@@ -1,9 +1,8 @@
 import jax
 import numpy as np
 import pytest
-from zoorkhaneh.engine import replay
-
 from zoorkhaneh import replay_io
+from zoorkhaneh.engine import replay
 
 
 def batch():

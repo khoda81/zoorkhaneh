@@ -2,14 +2,20 @@
 
 from time import perf_counter
 
-from pydantic import PositiveInt
-from pydantic.dataclasses import dataclass
-from zoorkhaneh.config import CONFIG, Device, LaneCapacity, PositiveFinite, Probability, parse_config
-
 import gymnasium as gym
 import jax
 import jax.numpy as jnp
 import optax
+from pydantic import PositiveInt
+from pydantic.dataclasses import dataclass
+from zoorkhaneh.config import (
+    CONFIG,
+    Device,
+    LaneCapacity,
+    PositiveFinite,
+    Probability,
+    parse_config,
+)
 from zoorkhaneh.engine import learner, replay
 from zoorkhaneh.models.mlp import make_policy
 

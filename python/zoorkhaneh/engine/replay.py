@@ -27,13 +27,35 @@ from ..experience import (
     TemporalBatch,
 )
 
-
 __all__ = [
-    "BOOTSTRAP_BIT", "EMPTY", "LINK_BIT", "LINKED", "TERMINAL",
-    "Batch", "Step", "TemporalBatch", "Storage", "Index", "Replay", "Memory",
-    "as_refs", "snapshot_refs", "init", "append", "append_many", "append_ref",
-    "append_many_ref", "sample_indices", "gather", "sample", "restart_lanes",
-    "FlatReplay", "Patch", "flat_init", "patch", "patch_ref",
+    "BOOTSTRAP_BIT",
+    "EMPTY",
+    "LINKED",
+    "LINK_BIT",
+    "TERMINAL",
+    "Batch",
+    "FlatReplay",
+    "Index",
+    "Memory",
+    "Patch",
+    "Replay",
+    "Step",
+    "Storage",
+    "TemporalBatch",
+    "append",
+    "append_many",
+    "append_many_ref",
+    "append_ref",
+    "as_refs",
+    "flat_init",
+    "gather",
+    "init",
+    "patch",
+    "patch_ref",
+    "restart_lanes",
+    "sample",
+    "sample_indices",
+    "snapshot_refs",
 ]
 
 

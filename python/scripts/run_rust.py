@@ -11,7 +11,15 @@ from typing import TYPE_CHECKING, Literal
 import tyro
 from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
-from zoorkhaneh.config import CONFIG, Device, LaneCapacity, PositiveFinite, Probability, Seed, parse_config
+from zoorkhaneh.config import (
+    CONFIG,
+    Device,
+    LaneCapacity,
+    PositiveFinite,
+    Probability,
+    Seed,
+    parse_config,
+)
 
 if TYPE_CHECKING:
     from zoorkhaneh.engine.trainer import Trainer
@@ -48,15 +56,15 @@ class OfflineConfig:
 
 
 def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
-    from zoorkhaneh import actor_io, replay_io
-    from zoorkhaneh.model import ModelSpec
     import gymnasium as gym
-    from zoorkhaneh.engine import replay
-    from zoorkhaneh.engine.replay_runtime import HeadReplay
-    from zoorkhaneh.engine.trainer import Policy, Trainer
     import jax
     import numpy as np
     import optax
+    from zoorkhaneh import actor_io, replay_io
+    from zoorkhaneh.engine import replay
+    from zoorkhaneh.engine.replay_runtime import HeadReplay
+    from zoorkhaneh.engine.trainer import Policy, Trainer
+    from zoorkhaneh.model import ModelSpec
 
     args = parse_config(OfflineConfig, argv)
     cpu = jax.devices("cpu")[0]

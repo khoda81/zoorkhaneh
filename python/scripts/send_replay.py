@@ -2,7 +2,6 @@
 
 import numpy as np
 from pydantic.dataclasses import dataclass
-
 from zoorkhaneh import replay_io
 from zoorkhaneh.collectors.stream import ExperienceStream, archive_messages
 from zoorkhaneh.config import CONFIG, parse_config

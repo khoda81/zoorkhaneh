@@ -79,7 +79,6 @@ def test_async_cpu_smoke(mutable_replay, tmp_path):
     assert all(a < b for a, b in itertools.pairwise(completed))
 
     import jax
-
     from zoorkhaneh import actor_io
 
     published = actor_io.load(actor_path, jax.devices("cpu")[0])
@@ -171,9 +170,8 @@ def test_collector_failure_reaches_training_thread(monkeypatch):
 def test_preload_and_save_replay(tmp_path, mutable_replay):
     import gymnasium as gym
     import numpy as np
-    from zoorkhaneh.engine import replay
-
     from zoorkhaneh import replay_io
+    from zoorkhaneh.engine import replay
 
     path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
     env = gym.make("CartPole-v1")
@@ -224,10 +222,9 @@ def test_preload_and_save_replay(tmp_path, mutable_replay):
 @pytest.mark.parametrize("mutable_replay", [False, True])
 def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
     import numpy as np
+    from zoorkhaneh import replay_io
     from zoorkhaneh.collectors import gymnasium as collector
     from zoorkhaneh.engine import replay
-
-    from zoorkhaneh import replay_io
 
     path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
     # Sampling with replacement permits fewer transitions than the batch size.

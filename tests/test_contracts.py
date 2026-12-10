@@ -3,12 +3,11 @@ from types import SimpleNamespace
 import gymnasium as gym
 import numpy as np
 import pytest
+from zoorkhaneh import model
 from zoorkhaneh.collectors.gymnasium import ActionSpace
 from zoorkhaneh.engine import replay
 from zoorkhaneh.models.layers import CNNEncoder
 from zoorkhaneh.models.mlp import make_policy
-
-from zoorkhaneh import model
 
 
 @pytest.mark.parametrize("shape", [(63,), (16,), (65,)])

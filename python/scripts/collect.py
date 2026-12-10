@@ -6,7 +6,6 @@ from time import monotonic
 
 from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
-
 from zoorkhaneh.config import CONFIG, PositiveFinite, Seed, parse_config
 
 

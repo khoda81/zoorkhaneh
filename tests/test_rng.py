@@ -1,12 +1,12 @@
 from dataclasses import replace
 
 import pytest
+from scripts.view import ViewConfig
+from zoorkhaneh import rng
 from zoorkhaneh.config import parse_config
 from zoorkhaneh.runtime import resolve_run_config
 
-from scripts.view import ViewConfig
 from tests.settings import make_config
-from zoorkhaneh import rng
 
 
 def test_unset_seed_resolved_once(monkeypatch):
