@@ -1,7 +1,7 @@
 """Device-native node ring: three payload arrays and one topology byte.
 
-Rows are time-major, lanes independent. A record owns its observation,
-cumulative reward, and outgoing action/edge. No successor duplication.
+A flat circular ring with equally spaced synchronized write heads.
+A node owns its observation, cumulative reward and outgoing edge.
 """
 
 from __future__ import annotations
@@ -29,8 +29,9 @@ class Storage[A = jax.Array](NamedTuple):
 
 class Index[A = jax.Array](NamedTuple):
     edge: A
-    head: A
+    cursor: A
     extent: A
+    lanes: A
     size: A
 
 
@@ -71,7 +72,27 @@ class Step[A = jax.Array](NamedTuple):
     next_obs: A
     terminated: A
     truncated: A
-    reset_obs: A
+    valid: A
+
+
+class TemporalBatch[A = jax.Array](NamedTuple):
+    """B windows of T edges and T+1 observations."""
+    obs: A
+    act: A
+    cumulative_reward: A
+    edge: A
+
+    @property
+    def valid(self):
+        return (self.edge & LINK_BIT) != 0
+
+    @property
+    def bootstrap(self):
+        return (self.edge & BOOTSTRAP_BIT) != 0
+
+    @property
+    def reward(self):
+        return self.cumulative_reward[:, 1:] - self.cumulative_reward[:, :-1]
 
 
 def init(
@@ -80,122 +101,86 @@ def init(
     action_shape: tuple[int, ...] = (),
     action_dtype: DTypeLike = jnp.float32,
 ) -> Replay:
-    """Capacity counts nodes, including resets, and must divide into lanes."""
+    """Capacity counts nodes, divided equally between synchronized heads."""
     initial_obs = jnp.asarray(initial_obs)
     lanes = initial_obs.shape[0]
     assert 0 < lanes
-    assert capacity % lanes == 0, "capacity must divide into equal lanes"
-    assert 3 <= capacity // lanes, "each lane needs source, successor and reset nodes"
+    assert capacity % lanes == 0, "capacity must divide into equal head spacing"
+    assert 3 <= capacity // lanes, "each head needs source, successor and reset space"
     assert capacity < 2**31, "ring indices use signed int32"
-    shape = (capacity // lanes, lanes)
+    heads = jnp.arange(lanes) * (capacity // lanes)
+    return Replay(
+        Index(jnp.zeros(capacity, jnp.uint8), jnp.int32(0),
+              jnp.int32(1), jnp.int32(lanes), jnp.int32(0)),
+        Storage(
+            jnp.zeros((capacity, *initial_obs.shape[1:]), initial_obs.dtype)
+            .at[heads].set(initial_obs),
+            jnp.zeros((capacity, *action_shape), action_dtype),
+            jnp.zeros(capacity, jnp.float32),
+        ),
+    )
+
+
+def _positions(cursor, capacity: int, lanes: int):
+    # Unsigned arithmetic avoids overflow for large rings.
+    src = ((cursor.astype(jnp.uint32) + jnp.arange(lanes, dtype=jnp.uint32)
+            * (capacity // lanes)) % capacity).astype(jnp.int32)
+    return src, (src + 1) % capacity
+
+
+def _edge(step: Step):
+    return jnp.where(step.valid, jnp.where(step.terminated, TERMINAL, LINKED), EMPTY).astype(jnp.uint8)
+
+
+def append(memory: Replay, step: Step) -> Replay:
+    """Exactly one new node per collector tick, including truncation padding."""
+    i, s = memory
+    capacity = i.edge.shape[0]
+    lanes = step.reward.shape[0]
+    src, dst = _positions(i.cursor, capacity, lanes)
+    evicted = ((i.edge[dst] & LINK_BIT) != 0).sum(dtype=jnp.int32)
     return Replay(
         Index(
-            jnp.zeros(shape, jnp.uint8),
-            jnp.ones(lanes, jnp.int32),
-            jnp.int32(1),
-            jnp.int32(0),
+            i.edge.at[dst].set(EMPTY).at[src].set(_edge(step)),
+            (i.cursor + 1) % capacity,
+            jnp.minimum(i.extent + 1, capacity // lanes),
+            i.lanes,
+            i.size + step.valid.sum(dtype=jnp.int32) - evicted,
         ),
         Storage(
-            jnp.zeros((*shape, *initial_obs.shape[1:]), initial_obs.dtype)
-            .at[0]
-            .set(initial_obs),
-            jnp.zeros((*shape, *action_shape), action_dtype),
-            jnp.zeros(shape, jnp.float32),
+            s.obs.at[dst].set(step.next_obs),
+            s.act.at[src].set(step.act),
+            s.reward.at[dst].set(jnp.where(step.valid, s.reward[src] + step.reward, 0.0)),
         ),
-    )
-
-
-def _lane_where(mask: jax.Array, yes: jax.Array, no: jax.Array) -> jax.Array:
-    return jnp.where(mask.reshape(mask.shape + (1,) * (yes.ndim - mask.ndim)), yes, no)
-
-
-def append(replay: Replay, step: Step) -> Replay:
-    """One vector step; on closed lanes also append a separate reset node.
-
-    next_obs must be the actual post-action observation, not the reset.
-    reset_obs is ignored on continuing lanes. The initial node and every
-    reset node have cumulative reward zero. Truncation still bootstraps.
-    """
-    i, s = replay
-    n, lanes = i.edge.shape
-    lane = jnp.arange(lanes)
-    src = ((i.head - 1) % n, lane)
-    dst = (i.head, lane)
-    reset = ((i.head + 1) % n, lane)
-    closed = step.terminated | step.truncated
-    # The current source is unlinked; destination/reset may evict old edges.
-    evicted = ((i.edge[dst] & LINK_BIT) != 0).sum(dtype=jnp.int32)
-    evicted += (closed & ((i.edge[reset] & LINK_BIT) != 0)).sum(dtype=jnp.int32)
-    edge = (
-        i.edge.at[dst]
-        .set(EMPTY)
-        .at[src]
-        .set(jnp.where(step.terminated, TERMINAL, LINKED).astype(jnp.uint8))
-    )
-    edge = edge.at[reset].set(jnp.where(closed, jnp.uint8(EMPTY), edge[reset]))
-    obs = s.obs.at[dst].set(step.next_obs)
-    obs = obs.at[reset].set(_lane_where(closed, step.reset_obs, obs[reset]))
-    reward = s.reward.at[dst].set(s.reward[src] + step.reward)
-    reward = reward.at[reset].set(jnp.where(closed, 0.0, reward[reset]))
-    extent = jnp.maximum(
-        i.extent,
-        jnp.maximum(i.head.max() + 1, jnp.where(closed, reset[0] + 1, 0).max()),
-    )
-    return Replay(
-        Index(
-            edge,
-            (i.head + 1 + closed.astype(jnp.int32)) % n,
-            extent,
-            i.size + lanes - evicted,
-        ),
-        Storage(obs, s.act.at[src].set(step.act), reward),
     )
 
 
 @partial(jax.jit, donate_argnums=(0,))
-def append_many(replay: Replay, steps: Step) -> Replay:
-    """Time-major fixed-size chunk. The previous replay handle is donated."""
-    return lax.scan(lambda r, step: (append(r, step), None), replay, steps)[0]
+def append_many(memory: Replay, steps: Step) -> Replay:
+    return lax.scan(lambda r, step: (append(r, step), None), memory, steps)[0]
 
 
 def append_ref(memory: Replay[jax.Ref], step: Step) -> None:
-    """Same ring topology as append, but mutate only the affected slots."""
     i, s = memory
-    n, lanes = i.edge.shape
-    lane = jnp.arange(lanes)
-    head = i.head[...]
-    src = ((head - 1) % n, lane)
-    dst = (head, lane)
-    reset = ((head + 1) % n, lane)
-    closed = step.terminated | step.truncated
-
-    # Count evictions before overwriting either destination.
+    capacity = i.edge.shape[0]
+    lanes = step.reward.shape[0]
+    src, dst = _positions(i.cursor[...], capacity, lanes)
     evicted = ((i.edge[dst] & LINK_BIT) != 0).sum(dtype=jnp.int32)
-    evicted += (closed & ((i.edge[reset] & LINK_BIT) != 0)).sum(dtype=jnp.int32)
     i.edge[dst] = jnp.zeros(lanes, jnp.uint8)
-    i.edge[src] = jnp.where(step.terminated, TERMINAL, LINKED).astype(jnp.uint8)
-    i.edge[reset] = jnp.where(closed, jnp.uint8(EMPTY), i.edge[reset])
+    i.edge[src] = _edge(step)
     s.obs[dst] = step.next_obs
-    s.obs[reset] = _lane_where(closed, step.reset_obs, s.obs[reset])
-    s.reward[dst] = s.reward[src] + step.reward
-    s.reward[reset] = jnp.where(closed, 0.0, s.reward[reset])
     s.act[src] = step.act
-    i.extent[...] = jnp.maximum(
-        i.extent[...],
-        jnp.maximum(head.max() + 1, jnp.where(closed, reset[0] + 1, 0).max()),
-    )
-    i.head[...] = (head + 1 + closed.astype(jnp.int32)) % n
-    i.size[...] = i.size[...] + lanes - evicted
+    s.reward[dst] = jnp.where(step.valid, s.reward[src] + step.reward, 0.0)
+    i.cursor[...] = (i.cursor[...] + 1) % capacity
+    i.extent[...] = jnp.minimum(i.extent[...] + 1, capacity // lanes)
+    i.size[...] = i.size[...] + step.valid.sum(dtype=jnp.int32) - evicted
 
 
 @jax.jit
 def append_many_ref(memory: Replay[jax.Ref], steps: Step) -> None:
-    """Mutate refs in a scan without returning a replacement replay handle."""
-
     def body(_, step):
         append_ref(memory, step)
         return None, None
-
     lax.scan(body, None, steps)
 
 
@@ -203,75 +188,43 @@ def sample_indices(
     index: Index[jax.Array] | Index[jax.Ref],
     key: jax.Array,
     batch_size: int,
-) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
-    """Uniform IID draws with replacement. PRECONDITION: index.size > 0.
+    temporal_size: int = 1,
+) -> tuple[jax.Array, jax.Array]:
+    """Uniform starts in the occupied rectangle; no edge rejection.
 
-    Device-side rejection over occupied high-water rows. A uint32 rejection
-    threshold avoids even modulo bias in the bounded integer generation.
-    No dynamic shapes, masks scanned across capacity, or host round trips.
+    Before filling, compress the unwritten gaps between heads in the logical
+    address space. The skipped boundaries have EMPTY outgoing edges. Once
+    full, this is simply a flat circular window.
     """
-    _, lanes = index.edge.shape
-    bound = (index.extent[...] * lanes).astype(jnp.uint32)
-    threshold = (jnp.uint32(0) - bound) % bound
-
-    def body(carry: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
-        key, chosen = carry
-        key, sub = random.split(key)
-        bits = random.bits(sub, chosen.shape, dtype=jnp.uint32)
-        cand = (bits % bound).astype(jnp.int32)
-        valid = (threshold <= bits) & (
-            (index.edge[cand // lanes, cand % lanes] & LINK_BIT) != 0
-        )
-        return key, jnp.where((chosen < 0) & valid, cand, chosen)
-
-    key, chosen = lax.while_loop(
-        lambda c: jnp.any(c[1] < 0), body, (key, jnp.full((batch_size,), -1, jnp.int32))
-    )
-    return key, (chosen // lanes, chosen % lanes)
+    capacity = index.edge.shape[0]
+    extent = index.extent[...]
+    lanes = index.lanes[...]
+    bound = extent * lanes
+    key, sub = random.split(key)
+    starts = random.randint(sub, (batch_size,), 0, bound, dtype=jnp.int32)
+    offsets = jnp.arange(temporal_size + 1, dtype=jnp.uint32) % bound.astype(jnp.uint32)
+    logical = ((starts[:, None].astype(jnp.uint32) + offsets) % bound.astype(jnp.uint32)).astype(jnp.int32)
+    return key, (logical // extent) * (capacity // lanes) + logical % extent
 
 
-def gather(replay: Memory, indices: tuple[jax.Array, jax.Array]) -> Batch:
-    i, s = replay
-    row, lane = indices
-    dst = ((row + 1) % i.edge.shape[0], lane)
-    return Batch(
-        s.obs[indices],
-        s.act[indices],
-        s.reward[dst] - s.reward[indices],
-        (i.edge[indices] & BOOTSTRAP_BIT) != 0,
-        s.obs[dst],
-    )
+def gather(memory: Memory, indices: jax.Array) -> TemporalBatch:
+    i, s = memory
+    sources = indices[:, :-1]
+    return TemporalBatch(s.obs[indices], s.act[sources], s.reward[indices], i.edge[sources])
 
 
-@partial(jax.jit, static_argnames=("batch_size",))
-def sample(replay: Memory, key: jax.Array, batch_size: int) -> tuple[jax.Array, Batch]:
-    """Call only with a nonempty replay. Use host warmup before dispatch."""
-    key, indices = sample_indices(replay.index, key, batch_size)
-    return key, gather(replay, indices)
+@partial(jax.jit, static_argnames=("batch_size", "temporal_size"))
+def sample(memory: Memory, key: jax.Array, batch_size: int, temporal_size: int = 1):
+    key, indices = sample_indices(memory.index, key, batch_size, temporal_size)
+    return key, gather(memory, indices)
 
 
 @jax.jit
 def restart_lanes(memory: Replay, initial_obs: jax.Array) -> Replay:
-    """Start fresh episodes without relinking any old transition to a new reset.
-
-    Preserve the saved last observation (possibly a valid edge's successor).
-    Append a separate unlinked zero-reward node in each lane, evicting any
-    old outgoing edge at that position, exactly as with normal ring reuse.
-    """
-    i, s = memory
-    n, lanes = i.edge.shape
-    dst = (i.head, jnp.arange(lanes))
-    evicted = ((i.edge[dst] & LINK_BIT) != 0).sum(dtype=jnp.int32)
-    return Replay(
-        Index(
-            i.edge.at[dst].set(EMPTY),
-            (i.head + 1) % n,
-            jnp.maximum(i.extent, i.head.max() + 1),
-            i.size - evicted,
-        ),
-        Storage(
-            s.obs.at[dst].set(initial_obs),
-            s.act,
-            s.reward.at[dst].set(0.0),
-        ),
-    )
+    """Insert a disconnected reset at each head, preserving old successors."""
+    lanes = initial_obs.shape[0]
+    return append(memory, Step(
+        jnp.zeros((lanes, *memory.storage.act.shape[1:]), memory.storage.act.dtype),
+        jnp.zeros(lanes, jnp.float32), initial_obs,
+        jnp.zeros(lanes, bool), jnp.zeros(lanes, bool), jnp.zeros(lanes, bool),
+    ))

@@ -189,6 +189,7 @@ def _run_training(
         args.gamma,
         args.batch_size,
         args.update_chunk,
+        args.temporal_size,
     )
     def publish_actor(actor: Parameters, version: int) -> collector.ActorSnapshot:
         snapshot = collector.ActorSnapshot(version, collector.cpu_snapshot(actor, cpu))
@@ -206,6 +207,7 @@ def _run_training(
                 args.gamma,
                 args.batch_size,
                 tail,
+                args.temporal_size,
             )
             if tail
             else None
@@ -244,7 +246,7 @@ def _run_training(
             )
 
     start = last_log = last_publish = monotonic()
-    accepted = saved.env_steps
+    accepted = last_reported_steps = saved.env_steps
     updates = submitted = saved.updates
     terminated, truncated = saved.terminated, saved.truncated
     if saved.updates and training_update is not None:
@@ -318,13 +320,14 @@ def _run_training(
                 replay.append_many_ref(memory, device_steps)
             else:
                 memory = replay.append_many(memory, device_steps)
-            accepted += int(steps.reward.size)
+            accepted += int(np.count_nonzero(steps.valid))
             terminated += int(np.count_nonzero(steps.terminated))
             truncated += int(np.count_nonzero(steps.truncated))
             received = True
-            has_experience = True
-        if received and progress_update is not None:
+            has_experience = has_experience or bool(np.any(steps.valid))
+        if received and progress_update is not None and accepted > last_reported_steps:
             progress_update(accepted)
+            last_reported_steps = accepted
         if mailbox is not None and pending is not None and pending.done():
             mailbox.publish(pending.result())
             pending = None
@@ -426,7 +429,7 @@ def _run_training(
             if mailbox is not None:
                 values.update(
                     samples_per_transition=updates
-                    * args.batch_size
+                    * args.batch_size * args.temporal_size
                     / max(accepted, 1),
                     collector_version=behavior_version,
                     published_version=mailbox.get().version,

@@ -29,21 +29,22 @@ def init(policy: DiscretePolicy, optimizer: optax.GradientTransformation, rng_ke
 
 def compile_updates(
     policy: DiscretePolicy, optimizer: optax.GradientTransformation,
-    gamma: float, batch_size: int, chunk_size: int,
+    gamma: float, batch_size: int, chunk_size: int, temporal_size: int = 1,
 ) -> Update:
     """Keep replay resident; fuse sampling, gradients and optimizer into a scan."""
     def objective(params, batch, rng_key):
         return policy.loss(params, batch, rng_key, gamma)
 
     def update(state: State, memory: replay.Memory):
-        key, batch = replay.sample(memory, state.key, batch_size)
+        key, batch = replay.sample(memory, state.key, batch_size, temporal_size)
         key, sub = random.split(key)
         loss, grads = jax.value_and_grad(objective)(state.params, batch, sub)
         updates, opt = optimizer.update(grads, state.optimizer, state.params)
         params = optax.apply_updates(state.params, updates)
         return State(params, opt, key), {
             "loss": loss, "grad_norm": optax.global_norm(grads),
-            "terminal_fraction": jnp.mean(~batch.bootstrap),
+            "terminal_fraction": jnp.sum(batch.valid & ~batch.bootstrap) / jnp.maximum(batch.valid.sum(), 1),
+            "valid_fraction": jnp.mean(batch.valid),
         }
 
     @jax.jit

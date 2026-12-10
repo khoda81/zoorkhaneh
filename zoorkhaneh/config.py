@@ -49,6 +49,7 @@ class TrainConfig:
     # Warm-start published weights only, with a fresh optimizer and replay.
     init_actor: str | None = None
     batch_size: PositiveInt
+    temporal_size: PositiveInt = 1
     # Discount defines the return objective; choose it explicitly.
     gamma: Probability
     lr: PositiveFinite

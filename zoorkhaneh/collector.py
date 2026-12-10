@@ -131,6 +131,7 @@ def collect(
     infer = jax.jit(policy.sample_batch)
     returns = np.zeros(lanes, np.float64)
     lengths = np.zeros(lanes, np.int64)
+    stalled = np.zeros(lanes, bool)
     with jax.default_device(cpu):
         while collected < steps and not stop.is_set():
             snapshot = mailbox.get()
@@ -140,42 +141,47 @@ def collect(
                     break
                 key, sub = jax.random.split(key)
                 a = np.array(infer(snapshot.actor, jax.device_put(obs, cpu), sub))
-                next_obs, reset_obs, rewards, terminal, truncation = [], [], [], [], []
+                next_obs, rewards, terminal, truncation, valid = [], [], [], [], []
                 for i, env in enumerate(envs):
-                    sn, r, term, trunc, _ = env.step(actions.native(a[i]))
-                    sn = np.array(sn, dtype=np.float32, copy=True)
-                    next_obs.append(sn)
-                    rewards.append(r)
-                    terminal.append(term)
-                    truncation.append(trunc)
-                    returns[i] += r
-                    lengths[i] += 1
-                    if term or trunc:
-                        events.put(
-                            EpisodeEnd(
-                                env_step=collected + i + 1,
+                    if stalled[i]:
+                        sn = np.array(env.reset()[0], dtype=np.float32, copy=True)
+                        r, term, trunc = 0.0, False, False
+                        valid.append(False)
+                        stalled[i] = False
+                    else:
+                        sn, r, term, trunc, _ = env.step(actions.native(a[i]))
+                        sn = np.array(sn, dtype=np.float32, copy=True)
+                        valid.append(True)
+                        collected += 1
+                        returns[i] += r
+                        lengths[i] += 1
+                        if term or trunc:
+                            events.put(EpisodeEnd(
+                                env_step=collected,
                                 actor_version=snapshot.version,
                                 episode_return=float(returns[i]),
                                 length=int(lengths[i]),
                                 terminated=bool(term),
                                 truncated=bool(trunc),
-                            )
-                        )
-                        returns[i], lengths[i] = 0.0, 0
-                        sn = np.array(env.reset()[0], dtype=np.float32, copy=True)
-                    reset_obs.append(sn)
-                obs = np.stack(reset_obs)
-                rows.append(
-                    replay.Step(
-                        a,
-                        np.asarray(rewards, np.float32),
-                        np.stack(next_obs),
-                        np.asarray(terminal, bool),
-                        np.asarray(truncation, bool),
-                        obs,
-                    )
-                )
-                collected += lanes
+                            ))
+                            returns[i], lengths[i] = 0.0, 0
+                            if term:
+                                # No bootstrap: the terminal observation is unnecessary.
+                                sn = np.array(env.reset()[0], dtype=np.float32, copy=True)
+                            else:
+                                # Keep the actual successor for bootstrapping. The next
+                                # tick emits an invalid edge to the reset observation.
+                                stalled[i] = True
+                    next_obs.append(sn)
+                    rewards.append(r)
+                    terminal.append(term)
+                    truncation.append(trunc)
+                obs = np.stack(next_obs)
+                rows.append(replay.Step(
+                    a, np.asarray(rewards, np.float32), obs,
+                    np.asarray(terminal, bool), np.asarray(truncation, bool),
+                    np.asarray(valid, bool),
+                ))
             if rows:
                 batch = replay.Step(*(np.stack(xs) for xs in zip(*rows)))
                 if not _put(queue, ExperienceChunk(snapshot.version, batch), stop):

@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from ..replay import Batch
+from ..replay import TemporalBatch
 
 
 class Encoder(Protocol):
@@ -112,11 +112,18 @@ class DiscretePolicy:
         return reward + gamma * jnp.where(bootstrap, next_action_values.max(), 0.0) - action_values[action]
 
     def loss(
-        self, params: Parameters, batch: Batch, rng_key: jax.Array, gamma: float,
+        self, params: Parameters, batch: TemporalBatch, rng_key: jax.Array, gamma: float,
     ) -> jax.Array:
-        # Independent latent for each transition; SAME latent at both endpoints.
+        # One latent per window; adjacent residuals reuse the same node values.
         latents = self.sample_latents(rng_key, (batch.obs.shape[0],), batch.obs.dtype)
-        residuals = jax.vmap(
-            self.residual, in_axes=(None, 0, 0, 0, 0, 0, 0, None)
-        )(params, *batch, latents, gamma)
-        return jnp.mean(jnp.square(residuals))
+
+        def window(obs, latent):
+            return jax.vmap(self.action_values, in_axes=(None, 0, None))(params, obs, latent)
+
+        values = jax.vmap(window)(batch.obs, latents)
+        valid = batch.valid
+        action = jnp.where(valid, batch.act, 0)
+        source = jnp.take_along_axis(values[:, :-1], action[..., None], axis=-1)[..., 0]
+        target = jnp.where(batch.bootstrap, values[:, 1:].max(-1), 0.0)
+        residual = jnp.where(valid, batch.reward + gamma * target - source, 0.0)
+        return jnp.mean(jnp.square(residual))
