@@ -172,3 +172,23 @@ not block the trainer. The endpoint is a minimal local HTTP/1.x GET service,
 not a general-purpose or authenticated HTTP server. No database migration
 is required. The previous Python online orchestration remains until the new
 path has been verified and its remaining features migrated.
+
+
+## Live dashboard
+
+In another terminal (keep the trainer and collector running):
+
+    uv run --extra cuda --extra lunar python -m scripts.dashboard
+
+Open http://127.0.0.1:8090. The independent read-only process polls the
+public trainer_status table and evaluates immutable downloaded policies on CPU
+using fixed seeds (10 episodes per mode by default). For CartPole omit
+the lunar extra if not needed elsewhere in the checkout. Use --eval-episodes
+100 for a more precise estimate, or --no-evaluate for telemetry only.
+History is bounded and in-memory from dashboard launch, and is exposed as
+JSON at /api/state. No control schema changes or daemon restart are needed.
+Reported updates/s are differences of completed-update counters over local
+poll times. Replay size counts valid edges, not total collected experience.
+Evaluation may compete with collectors for CPU time, and policy download can
+synchronize trainer GPU work. A trainer counter reset clears the history
+when detected; there is no persistent run identifier yet.
