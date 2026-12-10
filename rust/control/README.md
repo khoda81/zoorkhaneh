@@ -28,7 +28,7 @@ is separate temporarily so the existing locked standalone runtime is unaffected.
 Both Cargo.lock files are committed. Use a matching initial actor and replay as in the standalone
 example:
 
-    uv run --extra cuda python -m scripts.run_rust --control http://127.0.0.1:3000 zoorkhaneh 128 --init-actor initial.npz --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu
+    uv run --extra cuda python -m scripts.run_rust --control http://127.0.0.1:3000 zoorkhaneh 128 --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
 
 From another terminal:
 
@@ -81,9 +81,18 @@ The daemon listens on 127.0.0.1:8081 by default. Override with
 ZOORKHANEH_EXPERIENCE_ADDR if needed. This is a trusted local prototype:
 no authentication or TLS. No SpacetimeDB schema changes are required.
 
-Start the daemon with --init-actor but without --load-replay to create
-empty replay. Training waits for valid experience even if the target is
-positive. In another terminal:
+Start the daemon without --load-replay to create empty replay. Supply exactly
+one initialization subcommand after the shared options:
+
+    initialization:load-actor --initialization.path actor.npz
+    initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
+
+Loading requires an existing trusted snapshot. Creation initializes in memory,
+using Gymnasium only to obtain observation and action space metadata. No
+snapshot is written automatically. The environment identifier is retained for
+experience compatibility checks, not used by the policy computation.
+Training waits for valid experience even if the target is positive.
+In another terminal:
 
     uv run python -m scripts.send_replay --archive demo.npz
 

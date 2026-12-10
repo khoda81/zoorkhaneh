@@ -20,8 +20,21 @@ from scripts import configure_xla
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
+class LoadActor:
+    """Load an existing trusted actor snapshot."""
+    path: Path
+
+
+@dataclass(frozen=True, kw_only=True, config=CONFIG)
+class CreateActor:
+    """Obtain space metadata from Gymnasium and initialize a fresh actor."""
+    env: str
+    model: str
+
+
+@dataclass(frozen=True, kw_only=True, config=CONFIG)
 class OfflineConfig:
-    init_actor: str
+    initialization: LoadActor | CreateActor
     load_replay: tyro.conf.UseAppendAction[tuple[str, ...]] = ()
     lane_capacity: LaneCapacity
     batch_size: PositiveInt
@@ -36,6 +49,8 @@ class OfflineConfig:
 
 def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
     from zoorkhaneh import actor_io, replay_io
+    from zoorkhaneh.model import ModelSpec
+    import gymnasium as gym
     from zoorkhaneh.engine import replay
     from zoorkhaneh.engine.replay_runtime import HeadReplay
     from zoorkhaneh.engine.trainer import Policy, Trainer
@@ -46,11 +61,30 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
     args = parse_config(OfflineConfig, argv)
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
-    source = actor_io.load(args.init_actor, cpu)
-    spec = source.model
-    definition = spec.build()
+    initialization = args.initialization
+    if isinstance(initialization, LoadActor):
+        source = actor_io.load(initialization.path, cpu)
+        env_id, spec = source.env, source.model
+        definition = spec.build()
+        params = jax.device_put(source.snapshot.actor, device)
+    else:
+        env_id = initialization.env
+        env = gym.make(env_id)
+        try:
+            if (not isinstance(env.observation_space, gym.spaces.Box)
+                    or not isinstance(env.action_space, gym.spaces.Discrete)
+                    or env.action_space.start != 0):
+                raise ValueError("native trainer requires Box observations and zero-based discrete actions")
+            spec = ModelSpec.from_space(initialization.model, env.observation_space, int(env.action_space.n))
+        finally:
+            env.close()
+        definition = spec.build()
+        with jax.default_device(device):
+            init_key = jax.random.fold_in(jax.random.key(args.seed), 1)
+            params = definition.init(init_key)
+
     optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
-    batches = [replay_io.load(path, source.env) for path in args.load_replay]
+    batches = [replay_io.load(path, env_id) for path in args.load_replay]
     with jax.default_device(device):
         # Import the existing portable archive, then discard legacy writer metadata.
         if batches:
@@ -63,14 +97,13 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
             storage = replay.FlatReplay(seeded.index.edge, seeded.storage)
         else:
             storage = replay.flat_init(args.lane_capacity, spec.obs_shape, (), np.int32)
-        params = jax.device_put(source.snapshot.actor, device)
         trainer = Trainer(
             Policy(spec, definition, params), optimizer, optimizer.init(params),
             HeadReplay(storage,
                        seed=args.seed, mutable=args.mutable_replay), jax.random.key(args.seed),
             gamma=args.gamma, batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
-    return trainer, source.env
+    return trainer, env_id
 
 
 def append_experience(replay, frames: list[tuple[int, bytes, int, int, float]]) -> None:

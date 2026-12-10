@@ -102,14 +102,29 @@ def test_new_entrypoint_configs():
     from scripts.benchmarks.replay import ReplayBenchmarkConfig
     from scripts.benchmarks.reward_precision import RewardPrecisionConfig
     from scripts.record import RecordConfig
-    from scripts.run_rust import OfflineConfig
+    from scripts.run_rust import CreateActor, LoadActor, OfflineConfig
 
-    args = parse_config(OfflineConfig, [
-        "--init-actor", "actor.npz", "--load-replay", "a.npz",
+    shared = [
+        "--load-replay", "a.npz",
         "--load-replay", "b.npz", "--lane-capacity", "8",
         "--batch-size", "4", "--gamma", ".99", "--lr", ".003",
         "--optimizer", "adam", "--seed", "0", "--mutable-replay",
+    ]
+    args = parse_config(OfflineConfig, [
+        *shared, "initialization:load-actor", "--initialization.path", "actor.npz",
     ])
+    assert isinstance(args.initialization, LoadActor)
+    fresh = parse_config(OfflineConfig, [
+        *shared, "initialization:create-actor", "--initialization.env", "CartPole-v1",
+        "--initialization.model", "zoorkhaneh.models.mlp",
+    ])
+    assert isinstance(fresh.initialization, CreateActor)
+    with pytest.raises(SystemExit):
+        parse_config(OfflineConfig, shared)
+    with pytest.raises(SystemExit):
+        parse_config(OfflineConfig, [*shared, "initialization:load-actor",
+                                    "--initialization.path", "actor.npz",
+                                    "--initialization.env", "CartPole-v1"])
     assert args.load_replay == ("a.npz", "b.npz") and args.mutable_replay
     assert args.temporal_size == 1 and args.device is None
     assert replace(args, load_replay=()).load_replay == ()

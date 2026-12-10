@@ -211,7 +211,7 @@ There is no network connection, database, collector or Python training loop.
 Install a Rust toolchain and use the uv environment to build and launch:
 
     uv sync --extra cuda
-    uv run python -m scripts.run_rust 10000 128 trained.npz --init-actor actor.npz --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu
+    uv run python -m scripts.run_rust 10000 128 trained.npz --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path actor.npz
 
 The three positional arguments are target updates, update chunk, and output
 actor path. The actor and replay must describe the same environment. Capacity

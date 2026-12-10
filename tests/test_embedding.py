@@ -32,10 +32,11 @@ def offline_args(tmp_path):
         "example-v0",
     )
     return [
-        "--init-actor", str(actor), "--load-replay", str(archive),
+        "--load-replay", str(archive),
         "--lane-capacity", "8", "--batch-size", "8", "--temporal-size", "2",
         "--gamma", ".99", "--lr", ".003", "--optimizer", "adam",
         "--seed", "42", "--device", "cpu",
+        "initialization:load-actor", "--initialization.path", str(actor),
     ]
 
 
@@ -102,3 +103,31 @@ def test_empty_native_trainer_accepts_experience(offline_args):
     engine.replay.close_stream(stream)
     assert engine.replay.size == 1
     jax.block_until_ready(engine.update(1))
+
+
+def test_fresh_actor_without_file(tmp_path, offline_args):
+    shared = offline_args[2:-3]
+    fresh = [
+        *shared, "initialization:create-actor",
+        "--initialization.env", "CartPole-v1",
+        "--initialization.model", "zoorkhaneh.models.mlp",
+    ]
+    engine, env_id = run_rust.create_trainer(fresh)
+    assert env_id == "CartPole-v1"
+    assert engine.replay.size == 0
+    assert engine.policy.spec.num_actions == 2
+    assert engine.policy.spec.obs_shape == (4,)
+    again, _ = run_rust.create_trainer(fresh)
+    for a, b in zip(jax.tree.leaves(engine.policy.params),
+                    jax.tree.leaves(again.policy.params)):
+        np.testing.assert_array_equal(a, b)
+
+    path = tmp_path / "missing.npz"
+    load = [*shared, "initialization:load-actor", "--initialization.path", str(path)]
+    with pytest.raises(FileNotFoundError):
+        run_rust.create_trainer(load)
+    assert not path.exists()
+    path.write_bytes(b"not an actor")
+    with pytest.raises(ValueError):
+        run_rust.create_trainer(load)
+    assert path.read_bytes() == b"not an actor"
