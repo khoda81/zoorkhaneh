@@ -32,7 +32,7 @@ def download(url, cpu):
     return actor_io.loads(data, cpu)
 
 
-def collect(envs, streams, policy, get_actor, *, steps, seeds, key):
+def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=None):
     """Batch inference across environments; each owns its independent stream."""
     import jax
     import numpy as np
@@ -71,6 +71,8 @@ def collect(envs, streams, policy, get_actor, *, steps, seeds, key):
             observations[i] = np.array(obs, dtype=np.float32, copy=True)
             collected += 1
             episodes += int(terminated or truncated)
+        if progress is not None:
+            progress(collected, episodes, snapshot.version)
     return collected, episodes
 
 
@@ -78,6 +80,7 @@ def main():
     os.environ["JAX_PLATFORMS"] = "cpu"
     import gymnasium as gym
     import jax
+    from tqdm.auto import tqdm
     from zoorkhaneh.collectors.stream import ExperienceStream
     from zoorkhaneh.model import ModelSpec
     from zoorkhaneh.rng import resolve_seed, spawn_seeds
@@ -118,8 +121,19 @@ def main():
             streams.append(stack.enter_context(
                 ExperienceStream(address, current.env, spec.obs_shape, spec.num_actions)))
         print(f"collecting {current.env} with {args.envs} streams; seed={seed}", flush=True)
-        count, episodes = collect(envs, streams, policy, get_actor, steps=args.steps,
-                                  seeds=seeds, key=jax.random.key(key_seed))
+        with tqdm(total=args.steps, desc="Collection", unit="step",
+                  dynamic_ncols=True, mininterval=0.25) as bar:
+            def progress(count, episodes, version):
+                bar.set_postfix(
+                    episodes=str(episodes),
+                    policy=str(version),
+                    refresh=False,
+                )
+                bar.update(count - bar.n)
+
+            count, episodes = collect(envs, streams, policy, get_actor, steps=args.steps,
+                                      seeds=seeds, key=jax.random.key(key_seed),
+                                      progress=progress)
     print(f"sent {count} transitions, {episodes} completed episodes")
 
 
