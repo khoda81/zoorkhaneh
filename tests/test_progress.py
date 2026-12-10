@@ -1,8 +1,9 @@
 from io import StringIO
 from threading import get_ident
 
-from tests.settings import make_config
 from zoorkhaneh.progress import TrainingObserver, TrainingProgress
+
+from tests.settings import make_config
 
 
 def test_progress_and_eval_do_not_change_metrics():

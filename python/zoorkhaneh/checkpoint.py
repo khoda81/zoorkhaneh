@@ -9,8 +9,8 @@ from tempfile import NamedTemporaryFile
 import jax
 import numpy as np
 
-from .engine import learner, replay
 from .config import TrainConfig
+from .engine import learner, replay
 from .model import legacy_module
 
 

@@ -2,9 +2,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-
-from zoorkhaneh.engine import replay
 from zoorkhaneh.algorithms.discrete import DiscretePolicy
+from zoorkhaneh.engine import replay
 from zoorkhaneh.models.layers import CNNEncoder, DenseDecoder, IdentityEncoder
 
 

@@ -7,7 +7,6 @@ from time import monotonic, sleep
 import gymnasium as gym
 import numpy as np
 from pydantic.dataclasses import dataclass
-
 from zoorkhaneh.config import CONFIG, Seed, parse_config
 
 
@@ -24,11 +23,10 @@ def main() -> None:
     # Set the backend before importing JAX or any model modules.
     os.environ["JAX_PLATFORMS"] = "cpu"
     import jax
-
-    from zoorkhaneh import actor_io
-
     from zoorkhaneh.collectors import gymnasium as collector
     from zoorkhaneh.rng import resolve_seed, spawn_seeds
+
+    from zoorkhaneh import actor_io
 
     args = parse_config(ViewConfig)
     seed = resolve_seed(args.seed)

@@ -1,7 +1,6 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
-
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.dispatch import ScanPipeline
 

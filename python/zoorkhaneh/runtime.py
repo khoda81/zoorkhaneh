@@ -1,7 +1,6 @@
 """Legacy experiment orchestration over the standalone learning engine."""
 
 from collections.abc import Callable
-from typing import Any
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import replace
@@ -9,6 +8,7 @@ from pathlib import Path
 from queue import Empty, Queue, SimpleQueue
 from threading import Event
 from time import monotonic
+from typing import Any
 
 import gymnasium as gym
 import jax
@@ -17,14 +17,14 @@ import optax
 
 from . import actor_io, checkpoint, replay_io
 from .collectors import gymnasium as collector
-from .engine import learner, replay
 from .config import TrainConfig
+from .engine import learner, replay
 from .engine.dispatch import ScanPipeline
+from .engine.replay_runtime import ReplayRuntime
+from .engine.trainer import Policy, Trainer
 from .model import ModelSpec
 from .progress import LogRecord
 from .rng import resolve_seed, spawn_seeds
-from .engine.replay_runtime import ReplayRuntime
-from .engine.trainer import Policy, Trainer
 
 
 def resolve_run_config(args: TrainConfig) -> TrainConfig:

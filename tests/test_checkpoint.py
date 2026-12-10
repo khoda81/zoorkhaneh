@@ -6,12 +6,12 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
+from zoorkhaneh.engine import learner, replay
+from zoorkhaneh.runtime import train
 
 from scripts.train import parse_train_config
 from tests.settings import make_config
 from zoorkhaneh import actor_io, checkpoint, replay_io
-from zoorkhaneh.engine import learner, replay
-from zoorkhaneh.runtime import train
 
 
 def assert_tree_equal(a, b):

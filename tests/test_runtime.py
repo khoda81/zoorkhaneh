@@ -2,9 +2,9 @@ import itertools
 from dataclasses import replace
 
 import pytest
+from zoorkhaneh.runtime import train
 
 from tests.settings import make_config, parse_training
-from zoorkhaneh.runtime import train
 
 
 def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
@@ -96,7 +96,6 @@ def test_collector_preserves_both_end_flags():
     import gymnasium as gym
     import jax
     import numpy as np
-
     from zoorkhaneh.collectors import gymnasium as collector
     from zoorkhaneh.models.mlp import make_policy
 
@@ -156,7 +155,6 @@ def test_collector_preserves_both_end_flags():
 
 def test_collector_failure_reaches_training_thread(monkeypatch):
     import pytest
-
     from zoorkhaneh.collectors import gymnasium as collector
 
     def fail(*_args, **_kwargs):
@@ -173,10 +171,9 @@ def test_collector_failure_reaches_training_thread(monkeypatch):
 def test_preload_and_save_replay(tmp_path, mutable_replay):
     import gymnasium as gym
     import numpy as np
+    from zoorkhaneh.engine import replay
 
     from zoorkhaneh import replay_io
-
-    from zoorkhaneh.engine import replay
 
     path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
     env = gym.make("CartPole-v1")
@@ -227,12 +224,10 @@ def test_preload_and_save_replay(tmp_path, mutable_replay):
 @pytest.mark.parametrize("mutable_replay", [False, True])
 def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
     import numpy as np
-
-    from zoorkhaneh import replay_io
-
+    from zoorkhaneh.collectors import gymnasium as collector
     from zoorkhaneh.engine import replay
 
-    from zoorkhaneh.collectors import gymnasium as collector
+    from zoorkhaneh import replay_io
 
     path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
     # Sampling with replacement permits fewer transitions than the batch size.
@@ -373,10 +368,8 @@ def test_online_single_transition_can_fill_large_batch():
 @pytest.mark.parametrize("recover", [False, True])
 def test_two_node_trainer_waits_after_truncation_padding(monkeypatch, mutable_replay, recover):
     import numpy as np
-
-    from zoorkhaneh.engine import replay
-
     from zoorkhaneh.collectors import gymnasium as collector
+    from zoorkhaneh.engine import replay
 
     def collect(envs, initial_obs, actions, policy, mailbox, queue, stop, **kwargs):
         # A chunk ending in padding evicts its own earlier valid edge.

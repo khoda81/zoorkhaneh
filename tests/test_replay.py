@@ -2,10 +2,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from zoorkhaneh.engine import replay as r
 
 from zoorkhaneh import replay_io
-
-from zoorkhaneh.engine import replay as r
 
 
 def step(obs, reward, term=(False, False), trunc=(False, False), valid=(True, True)):

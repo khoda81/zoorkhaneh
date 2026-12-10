@@ -7,11 +7,10 @@ from typing import Any, SupportsFloat
 import gymnasium as gym
 import numpy as np
 from numpy.typing import ArrayLike
+from zoorkhaneh.collectors.gymnasium import ActionSpace
+from zoorkhaneh.engine import replay
 
 from zoorkhaneh import replay_io
-
-from zoorkhaneh.engine import replay
-from zoorkhaneh.collectors.gymnasium import ActionSpace
 
 
 def controls(

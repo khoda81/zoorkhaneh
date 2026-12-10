@@ -29,9 +29,9 @@ def configure_xla() -> None:
 
 def parse_train_config(argv: list[str] | None = None) -> TrainConfig:
     import tyro
+    from zoorkhaneh.config import CLI_MARKERS, TrainConfig, parse_config
 
     from zoorkhaneh import checkpoint
-    from zoorkhaneh.config import CLI_MARKERS, TrainConfig, parse_config
 
     argv = sys.argv[1:] if argv is None else argv
     resume = None

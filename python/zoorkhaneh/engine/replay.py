@@ -16,9 +16,12 @@ from jax.typing import ArrayLike, DTypeLike
 
 # Re-export the data contract for existing replay callers.
 from ..experience import (
-    Batch as Batch, Step as Step, TemporalBatch as TemporalBatch,
-    EMPTY as EMPTY, TERMINAL as TERMINAL, LINKED as LINKED,
-    LINK_BIT as LINK_BIT, BOOTSTRAP_BIT as BOOTSTRAP_BIT,
+    EMPTY,
+    LINK_BIT,
+    LINKED,
+    TERMINAL,
+    Step,
+    TemporalBatch,
 )
 
 

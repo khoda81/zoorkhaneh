@@ -4,11 +4,10 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 import pytest
-
 from zoorkhaneh.engine import learner, replay
-from zoorkhaneh.model import ModelSpec
 from zoorkhaneh.engine.replay_runtime import ReplayRuntime
 from zoorkhaneh.engine.trainer import Policy, Trainer
+from zoorkhaneh.model import ModelSpec
 
 
 def assert_tree_equal(a, b):

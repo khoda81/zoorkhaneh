@@ -6,11 +6,11 @@ import gymnasium as gym
 import jax
 import numpy as np
 import pytest
-
-from zoorkhaneh import actor_io, embedding, replay_io
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.experience import Batch
 from zoorkhaneh.model import ModelSpec
+
+from zoorkhaneh import actor_io, embedding, replay_io
 
 
 @pytest.fixture
