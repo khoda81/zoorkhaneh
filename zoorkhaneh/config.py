@@ -46,7 +46,7 @@ class TrainConfig:
     lr: float = 0.003
     optimizer: Literal["adam", "sgd"] = "adam"
     epsilon: float = 0.1
-    seed: int = 0
+    seed: int | None = None
     collect_chunk: int = 32
     update_chunk: int = 128
     publish_seconds: float = 1.0

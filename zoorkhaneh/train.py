@@ -3,7 +3,7 @@
 import sys
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from queue import Empty, Queue, SimpleQueue
 from threading import Event
@@ -18,9 +18,21 @@ import tyro
 from . import actor_io, checkpoint, collector, learner, replay, replay_io
 from .algorithms.discrete import Parameters
 from .model import ModelSpec
+from .rng import resolve_seed, spawn_seeds
 from .config import CLI_MARKERS, TrainConfig, parse_config
 from .dispatch import ScanPipeline
 from .progress import LogRecord, TrainingObserver
+
+
+def resolve_run_config(args: TrainConfig) -> TrainConfig:
+    seed = args.seed
+    if args.resume is not None:
+        saved_seed = checkpoint.saved_config(checkpoint.metadata(args.resume)).get("seed")
+        if saved_seed is not None:
+            if seed is not None and seed != saved_seed:
+                raise ValueError("resume requires the original run seed")
+            seed = saved_seed
+    return replace(args, seed=resolve_seed(seed))
 
 
 def train(
@@ -30,6 +42,9 @@ def train(
     progress_update: Callable[[int], None] | None = None,
     training_update: Callable[[int], None] | None = None,
 ) -> LogRecord:
+    args = resolve_run_config(args)
+    seed = args.seed
+    assert seed is not None
     offline_updates = args.offline_updates
     offline = offline_updates is not None
     saved = checkpoint.Counters()
@@ -41,8 +56,12 @@ def train(
         for p in (args.actor_path, args.save_replay, args.init_actor, *args.load_replay)
     ):
         raise ValueError("checkpoint path must be separate from actor and replay files")
+    learner_seed, collection_root, evaluation_seed = spawn_seeds(seed, 3)
     # Resume with fresh, separately seeded environment episodes.
-    collection_seed = (args.seed + saved.env_steps) % (2**32)
+    streams = spawn_seeds(collection_root, 2 * args.envs + 1, offset=saved.env_steps)
+    collection_seed = streams[0]
+    environment_seeds = streams[1:1 + args.envs]
+    action_seeds = streams[1 + args.envs:]
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     envs: list[gym.Env] = []
@@ -65,17 +84,17 @@ def train(
             initial = np.zeros((args.envs, *space.shape), np.float32)
         else:
             initial = np.stack(
-                [env.reset(seed=collection_seed + i)[0] for i, env in enumerate(envs)]
+                [env.reset(seed=environment_seeds[i])[0] for i, env in enumerate(envs)]
             ).astype(np.float32)
             for i, env in enumerate(envs):
-                env.action_space.seed(collection_seed + i)
+                env.action_space.seed(action_seeds[i])
         model = ModelSpec.from_space(args.model, space, actions.dim)
         policy = model.build(space)
         optimizer = (
             optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         )
         with jax.default_device(device):
-            state = learner.init(policy, optimizer, jax.random.key(args.seed))
+            state = learner.init(policy, optimizer, jax.random.key(learner_seed))
             if args.init_actor is not None:
                 source = actor_io.load(args.init_actor, cpu, observation_space=space)
                 if source.env != args.env or not source.model.compatible(model):
@@ -155,7 +174,7 @@ def train(
                 actor,
                 cpu,
                 args.eval_episodes,
-                100000 + args.seed * 100,
+                evaluation_seed,
             )
             return dict(result, **{"eval/env_steps": steps, "eval/actor_version": v})
 
@@ -380,6 +399,7 @@ def train(
             log(evaluation.result())
         elapsed = saved.wall_time_s + monotonic() - start
         result: LogRecord = {
+            "seed": seed,
             "env_steps": accepted,
             "updates": updates,
             "wall_time_s": elapsed,
@@ -409,7 +429,7 @@ def train(
                         actor,
                         cpu,
                         args.eval_episodes,
-                        100000 + args.seed * 100,
+                        evaluation_seed,
                     ),
                     **{"eval/env_steps": accepted, "eval/actor_version": updates},
                 )
@@ -443,7 +463,8 @@ def parse_train_config(argv: list[str] | None = None) -> TrainConfig:
 
 
 def main() -> None:
-    args = parse_train_config()
+    args = resolve_run_config(parse_train_config())
+    print(f"seed={args.seed}", flush=True)
     if args.wandb:
         import wandb
 

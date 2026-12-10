@@ -96,6 +96,7 @@ def test_online_resume_and_actor_warm_start(tmp_path, mutable):
     saved = checkpoint.metadata(path)["counters"]
     assert saved["env_steps"] == first["env_steps"] == 64
     assert saved["updates"] == first["updates"]
+    assert checkpoint.metadata(path)["config"]["seed"] == first["seed"]
     resumed = parse_train_config(["--resume", path, "--steps", "128"])
     assert resumed.model == args.model
     assert resumed.capacity == 128 and resumed.mutable_replay == mutable

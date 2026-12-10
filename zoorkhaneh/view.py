@@ -16,7 +16,7 @@ class ViewConfig:
     sample: bool = False
     # For latent Q, sample one Gaussian latent at each episode reset.
     latent_per_episode: bool = False
-    seed: int = 100000
+    seed: int | None = None
 
 
 def main() -> None:
@@ -26,8 +26,12 @@ def main() -> None:
 
     from . import actor_io, collector
     from .config import parse_config
+    from .rng import resolve_seed, spawn_seeds
 
     args = parse_config(ViewConfig)
+    seed = resolve_seed(args.seed)
+    print(f"seed={seed}", flush=True)
+    env_seed, jax_seed = spawn_seeds(seed, 2)
     path = Path(args.actor_path)
     while not path.exists():
         sleep(0.25)
@@ -42,9 +46,9 @@ def main() -> None:
         actions = collector.ActionSpace(env.action_space)
         greedy = jax.jit(policy.greedy)
         sample = jax.jit(policy.sample)
-        key = jax.random.key(args.seed)
+        key = jax.random.key(jax_seed)
         try:
-            obs, _ = env.reset(seed=args.seed)
+            obs, _ = env.reset(seed=env_seed)
             if args.latent_per_episode:
                 key, episode_key = jax.random.split(key)
             score = 0.0

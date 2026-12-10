@@ -12,6 +12,7 @@ from numpy.typing import ArrayLike
 
 from . import replay
 from .algorithms.discrete import DiscretePolicy, Parameters
+from .rng import spawn_seeds
 
 
 class ActionSpace:
@@ -133,11 +134,12 @@ def collect(
     events: SimpleQueue[EpisodeEnd],
 ) -> int:
     """Single CPU owner of environment lanes. Queue entries own their arrays."""
-    rng = np.random.default_rng(seed)
+    numpy_seed, jax_seed = spawn_seeds(seed, 2)
+    rng = np.random.default_rng(numpy_seed)
     obs = initial_obs.copy()
     lanes = len(envs)
     collected = 0
-    key = jax.device_put(jax.random.key(seed + 1), cpu)
+    key = jax.device_put(jax.random.key(jax_seed), cpu)
     infer = jax.jit(policy.sample_batch)
     returns = np.zeros(lanes, np.float64)
     lengths = np.zeros(lanes, np.int64)
@@ -213,13 +215,14 @@ def evaluate(
         with jax.default_device(cpu):
             sample = jax.jit(lambda s, k: policy.sample_batch(actor, s, k))
             greedy = jax.jit(lambda s: jax.vmap(policy.greedy, in_axes=(None, 0))(actor, s))
-            key = jax.device_put(jax.random.key(seed), cpu)
+            jax_seed, *episode_seeds = spawn_seeds(seed, episodes + 1)
+            key = jax.device_put(jax.random.key(jax_seed), cpu)
             result: dict[str, int | float | list[float]] = {}
             for mode in ("sample", "actor"):
                 scores = []
                 terminated = truncated = 0
                 for episode in range(episodes):
-                    s, _ = env.reset(seed=seed + episode)
+                    s, _ = env.reset(seed=episode_seeds[episode])
                     total = 0.0
                     while True:
                         x = jax.device_put(np.asarray(s, np.float32)[None], cpu)

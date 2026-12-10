@@ -18,6 +18,13 @@ The CNN uses 32x32 grayscale observations, three strided convolutions
 and two 256-wide dense layers. The MLP uses two 64-wide dense layers.
 Both use one Gaussian latent by default, defined in their model modules.
 
+Unless --seed is supplied, training and the viewer choose a random
+32-bit seed from OS entropy and print it. Training records the resolved
+seed in checkpoints and W&B configuration. Resuming restores the original
+seed, learner RNG and optimizer; collection starts with independent
+restart streams. Explicit seeds reproduce random streams, not asynchronous
+scheduling.
+
 ## Module structure
 
 - algorithms/discrete.py: single-example encoder/decoder contracts, action
