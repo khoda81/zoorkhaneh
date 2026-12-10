@@ -14,6 +14,8 @@ import numpy as np
 class ViewConfig:
     actor_path: str
     sample: bool = False
+    # For latent Q, sample one Gaussian latent at each episode reset.
+    latent_per_episode: bool = False
     seed: int = 100000
 
 
@@ -35,6 +37,8 @@ def main() -> None:
         stamp = path.stat().st_mtime_ns
         current = actor_io.load(path, cpu)
         model = current.model
+        if args.latent_per_episode and model.critic != "latent":
+            raise ValueError("--latent-per-episode requires a latent Q snapshot")
         env = gym.make(current.env, render_mode="human")
         actions = collector.ActionSpace(env.action_space)
         greedy = jax.jit(lambda actor, s: rmrl.greedy(model, actor, s))
@@ -42,6 +46,8 @@ def main() -> None:
         key = jax.random.key(args.seed)
         try:
             obs, _ = env.reset(seed=args.seed)
+            if args.latent_per_episode:
+                key, episode_key = jax.random.split(key)
             score = 0.0
             next_poll = 0.0
             while True:
@@ -59,7 +65,11 @@ def main() -> None:
                     except FileNotFoundError:
                         pass
                 x = jax.device_put(np.asarray(obs, np.float32)[None], cpu)
-                if args.sample:
+                if args.latent_per_episode:
+                    # JAX keys are immutable; the same key and observation shape
+                    # reproduce the same Gaussian draw throughout the episode.
+                    action = sample(current.snapshot.actor, x, episode_key)
+                elif args.sample:
                     key, sub = jax.random.split(key)
                     action = sample(current.snapshot.actor, x, sub)
                 else:
@@ -73,6 +83,8 @@ def main() -> None:
                 if terminated or truncated:
                     print(f"actor={current.snapshot.version} return={score:.2f}", flush=True)
                     obs, _ = env.reset()
+                    if args.latent_per_episode:
+                        key, episode_key = jax.random.split(key)
                     score = 0.0
         except KeyboardInterrupt:
             pass

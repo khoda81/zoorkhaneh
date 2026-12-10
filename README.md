@@ -220,3 +220,10 @@ and objective are unchanged), or choose a wider latent. The existing
 actor publication slot carries the Q network in this mode. RMRL's
 actor-gap mode does not apply. This is not Bayesian conditioning, and
 the network may learn to ignore z. No neural ROSE guarantee is claimed.
+
+For a viewer-only exploration ablation, use `--latent-per-episode` instead
+of `--sample`. It draws one Gaussian latent at reset and holds it until
+termination or truncation. The flag implies sampled behavior and requires
+a latent Q snapshot. Live weight refreshes continue as usual; to compare
+fixed policies, use a copy of the snapshot that is no longer being written.
+Training and the collector are unchanged.
