@@ -74,6 +74,7 @@ class History:
         self.last_report = None
         self.last_report_time = None
         self.generation = 0
+        self.started_at = None
 
     def add_status(self, row, now=None):
         now = time() if now is None else now
@@ -87,7 +88,10 @@ class History:
                 self.evals.clear()
                 self.generation += 1
                 previous = None
-            point = dict(row, time=now, updates_per_s=None)
+                self.started_at = None
+            if self.started_at is None:
+                self.started_at = now
+            point = dict(row, time=now, elapsed=now-self.started_at, updates_per_s=None)
             if previous and now > previous["time"]:
                 point["updates_per_s"] = (
                     (point["completed_updates"] - previous["completed_updates"])
@@ -211,6 +215,7 @@ def main():
 PAGE = r"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cerberus · Training monitor</title>
+<script src="https://cdn.plot.ly/plotly-4.1.1.min.js" charset="utf-8"></script>
 <style>
 :root{color-scheme:dark;--bg:#11151b;--panel:#1b222c;--line:#34404f;--muted:#a3afbf;--ink:#edf2f7;--cyan:#59d5c6;--orange:#f6b56c}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
@@ -221,7 +226,7 @@ h1{font-size:26px;margin:0 0 5px}h2{font-size:15px;margin:0 0 12px}p{color:var(-
 .label{color:var(--muted);font-size:12px}.value{font-size:27px;font-weight:650;font-variant-numeric:tabular-nums;margin:5px 0}.sub{color:var(--muted);font-size:12px}
 .track{height:5px;background:var(--line);border-radius:4px;margin-top:12px;overflow:hidden}.track div{height:100%;background:var(--cyan);width:0}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}.wide{grid-column:1/-1}
-svg{display:block;width:100%;height:auto;overflow:visible}.legend{display:flex;gap:16px;color:var(--muted);font-size:12px;margin:8px 0}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
+.legend{display:flex;gap:16px;color:var(--muted);font-size:12px;margin:8px 0}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
 #errors{white-space:pre-wrap;color:var(--orange);margin-top:12px}a{color:var(--cyan)}
 @media(max-width:800px){main{padding:15px}.cards{grid-template-columns:1fr 1fr}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.value{font-size:22px}}
 </style></head>
@@ -241,21 +246,39 @@ svg{display:block;width:100%;height:auto;overflow:visible}.legend{display:flex;g
 </section><div id="errors"></div><p>History starts when this dashboard launches. <a href="/api/state" target="_blank">Raw telemetry JSON</a></p></main>
 <script>
 const $=id=>document.getElementById(id), fmt=n=>n==null?'—':Number(n).toLocaleString('en-US',{maximumFractionDigits:0});
-const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const small=n=>Math.abs(n)>=1000000?(n/1000000).toFixed(2)+'M':Math.abs(n)>=1000?(n/1000).toFixed(1)+'k':Number(n.toPrecision(3)).toString();
-function chart(id,series){
- const data=series.flatMap(s=>s.points).filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y)),W=640,H=230,L=60,R=16,T=12,B=32;
- if(!data.length){$(id).innerHTML='<p style="height:180px;display:grid;place-items:center">Waiting for data</p>';return;}
- let xmin=Math.min(...data.map(p=>p.x)),xmax=Math.max(...data.map(p=>p.x)),ymin=Math.min(...data.map(p=>p.y-(p.sd||0))),ymax=Math.max(...data.map(p=>p.y+(p.sd||0)));
- if(xmin===xmax){xmin-=1;xmax+=1}if(ymin===ymax){ymin-=1;ymax+=1}const pad=(ymax-ymin)*.07;ymin-=pad;ymax+=pad;
- const X=x=>L+(x-xmin)/(xmax-xmin)*(W-L-R),Y=y=>T+(ymax-y)/(ymax-ymin)*(H-T-B);
- let svg='<svg viewBox="0 0 '+W+' '+H+'" role="img">';
- for(let i=0;i<=4;i++){const y=ymin+(ymax-ymin)*i/4,x=xmin+(xmax-xmin)*i/4;svg+='<path d="M'+L+' '+Y(y)+'H'+(W-R)+'" stroke="#34404f" stroke-width=".7"/><text x="'+(L-8)+'" y="'+(Y(y)+4)+'" text-anchor="end" fill="#a3afbf" font-size="10">'+esc(small(y))+'</text><text x="'+X(x)+'" y="'+(H-9)+'" text-anchor="middle" fill="#a3afbf" font-size="10">'+esc(small(x))+'</text>'}
- for(const s of series){const ps=s.points.filter(p=>Number.isFinite(p.x)&&Number.isFinite(p.y));if(!ps.length)continue;
- if(ps.some(p=>p.sd!=null)){const band=[...ps.map(p=>[X(p.x),Y(p.y+(p.sd||0))]),...ps.slice().reverse().map(p=>[X(p.x),Y(p.y-(p.sd||0))])];svg+='<polygon points="'+band.map(p=>p.join(',')).join(' ')+'" fill="'+s.color+'" opacity=".10"/>'}
- if(!s.scatter)svg+='<polyline points="'+ps.map(p=>X(p.x)+','+Y(p.y)).join(' ')+'" fill="none" stroke="'+s.color+'" stroke-width="1.8" stroke-linejoin="round"/>';
- if(ps.length<=500||s.scatter)for(const p of ps)svg+='<circle cx="'+X(p.x)+'" cy="'+Y(p.y)+'" r="'+(s.scatter?3:2)+'" fill="'+s.color+'"><title>'+esc('x='+p.x+' · '+p.y.toFixed(3))+'</title></circle>';
- }$(id).innerHTML=svg+'</svg>';
+function chart(id, series, generation, xTitle, yTitle, yOptions={}) {
+ const traces = [];
+ for (const s of series) {
+    const x = s.points.map(p => p.x), y = s.points.map(p => p.y);
+    if (s.points.some(p => p.sd != null)) {
+        const lower = s.points.map(p => p.y == null ? null : p.y-p.sd);
+        const upper = s.points.map(p => p.y == null ? null : p.y+p.sd);
+        traces.push(
+            {type:'scatter', x, y:lower, mode:'lines', line:{width:0}, hoverinfo:'skip', showlegend:false, legendgroup:s.name},
+            {type:'scatter', x, y:upper, mode:'lines', line:{width:0}, fill:'tonexty', fillcolor:s.color+'26', hoverinfo:'skip', showlegend:false, legendgroup:s.name}
+        );
+    }
+    traces.push({
+        type:'scatter', name:s.name, legendgroup:s.name, x, y,
+        mode:s.scatter?'markers':'lines+markers', connectgaps:false,
+        line:{color:s.color,width:1.6}, marker:{color:s.color,size:s.scatter?6:3},
+        showlegend:false,
+        hovertemplate:'%{x:,.0f}<br>%{y:,.6~f}<extra>'+s.name+'</extra>'
+    });
+ }
+ const axis = {gridcolor:'#34404f', zerolinecolor:'#566477', automargin:true, exponentformat:'none', autorange:true};
+ return Plotly.react(id, traces, {
+    height:id==='returns'?330:260,
+    paper_bgcolor:'#1b222c', plot_bgcolor:'#1b222c',
+    font:{family:'system-ui, sans-serif',color:'#a3afbf',size:11},
+    margin:{l:65,r:18,t:22,b:45}, uirevision:String(generation),
+    hovermode:'closest',
+    xaxis:{...axis,title:{text:xTitle},tickformat:',.0f'},
+    yaxis:{...axis,title:{text:yTitle},...yOptions},
+    annotations:traces.some(t=>t.y.some(Number.isFinite))?[]:[
+        {text:'Waiting for data',xref:'paper',yref:'paper',x:.5,y:.5,showarrow:false}
+    ]
+ },{responsive:true,displaylogo:false});
 }
 async function refresh(){try{
  const response=await fetch('/api/state',{cache:'no-store'});if(!response.ok)throw Error(response.status);const d=await response.json(),s=d.status.at(-1),e=d.evaluations.at(-1);
@@ -264,10 +287,19 @@ async function refresh(){try{
  $('health').textContent=age==null?'Waiting for trainer':age>5?'Trainer telemetry stale · '+Math.round(age)+'s':s.completed_updates>=s.target_updates?'Trainer idle · live':'Trainer active · live';
  if(s){$('updates').textContent=fmt(s.completed_updates);$('target').textContent='Target '+fmt(s.target_updates)+' · '+fmt(s.submitted_updates-s.completed_updates)+' pending';$('speed').textContent=fmt(s.updates_per_s);$('replay').textContent=fmt(s.replay_size);$('loss').textContent=s.loss==null?'—':s.loss.toPrecision(4);$('progress').style.width=(s.target_updates?Math.min(100,s.completed_updates/s.target_updates*100):0)+'%'}
  const cyan='#59d5c6',orange='#f6b56c',points=(field)=>d.status.map(p=>({x:p.completed_updates,y:p[field]}));
- chart('loss-chart',[{color:cyan,points:points('loss')}]);chart('speed-chart',[{color:cyan,points:d.status.map(p=>({x:Math.round(p.time-d.status[0].time),y:p.updates_per_s}))}]);chart('replay-chart',[{color:cyan,points:d.status.map(p=>({x:Math.round(p.time-d.status[0].time),y:p.replay_size}))}]);
- chart('returns',[{color:cyan,points:d.evaluations.map(p=>({x:p.version,y:p.sample,sd:p.sample_std}))},{color:orange,points:d.evaluations.map(p=>({x:p.version,y:p.greedy,sd:p.greedy_std}))}]);
+ const elapsed=(field)=>d.status.map(p=>({x:p.elapsed,y:p[field]}));
+ const revision=d.generation;
+ const occupancy=d.status.map(p=>p.replay_size);
+ const occupancyTicks=occupancy.length && Math.max(...occupancy)-Math.min(...occupancy)<5?{dtick:1}:{};
  $('eval-summary').textContent=e?'Policy '+fmt(e.version)+' · '+e.episodes+' episodes per mode · sampled '+e.sample.toFixed(1)+' · greedy '+e.greedy.toFixed(1):'Waiting for first evaluation…';
- chart('distribution',[{color:cyan,scatter:true,points:e?e.sample_returns.map((y,i)=>({x:i+1,y})):[]}]);
+ if(typeof Plotly==='undefined')throw Error('Plotly.js unavailable; check access to cdn.plot.ly');
+ await Promise.all([
+    chart('loss-chart',[{name:'Loss',color:cyan,points:points('loss')}],revision,'Completed updates','Loss',{rangemode:'nonnegative'}),
+    chart('speed-chart',[{name:'Updates/s',color:cyan,points:elapsed('updates_per_s')}],revision,'Elapsed seconds','Updates/s',{rangemode:'tozero',tickformat:',.0f'}),
+    chart('replay-chart',[{name:'Valid edges',color:cyan,points:elapsed('replay_size')}],revision,'Elapsed seconds','Valid edges',{tickformat:',.0f',rangemode:'nonnegative',...occupancyTicks}),
+    chart('returns',[{name:'Sampled',color:cyan,points:d.evaluations.map(p=>({x:p.version,y:p.sample,sd:p.sample_std}))},{name:'Greedy',color:orange,points:d.evaluations.map(p=>({x:p.version,y:p.greedy,sd:p.greedy_std}))}],revision,'Policy version','Episode return'),
+    chart('distribution',[{name:'Sampled return',color:cyan,scatter:true,points:e?e.sample_returns.map((y,i)=>({x:i+1,y})):[]}],revision,'Episode','Return')
+ ]);
  $('errors').textContent=Object.entries(d.errors).map(([k,v])=>k+': '+v).join('\n');
  }catch(e){$('health').textContent='Dashboard connection lost';$('errors').textContent=String(e)}finally{setTimeout(refresh,1000)}}
 refresh();

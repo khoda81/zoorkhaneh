@@ -185,6 +185,8 @@ public trainer_status table and evaluates immutable downloaded policies on CPU
 using fixed seeds (10 episodes per mode by default). For CartPole omit
 the lunar extra if not needed elsewhere in the checkout. Use --eval-episodes
 100 for a more precise estimate, or --no-evaluate for telemetry only.
+Charts use Plotly.js with interactive zoom and hover. The browser loads a pinned
+Plotly.js bundle from cdn.plot.ly; no Python dependency is needed.
 History is bounded and in-memory from dashboard launch, and is exposed as
 JSON at /api/state. No control schema changes or daemon restart are needed.
 Reported updates/s are differences of completed-update counters over local

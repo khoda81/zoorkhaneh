@@ -11,9 +11,11 @@ def test_status_history_rate_duplicate_and_restart():
     state = history.read()
     assert len(state["status"]) == 2
     assert state["status"][-1]["updates_per_s"] == 10
+    assert state["status"][-1]["elapsed"] == 2
     assert state["status"][-1]["loss"] is None
     history.add_status(row(0, "c", None), now=4)
     state = history.read()
     assert len(state["status"]) == 1
     assert state["generation"] == 1
     assert state["status"][0]["updates_per_s"] is None
+    assert state["status"][0]["elapsed"] == 0
