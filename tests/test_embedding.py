@@ -131,3 +131,13 @@ def test_fresh_actor_without_file(tmp_path, offline_args):
     with pytest.raises(ValueError):
         run_rust.create_trainer(load)
     assert path.read_bytes() == b"not an actor"
+
+
+def test_policy_bytes_match_current_weights(offline_args):
+    engine, env_id = run_rust.create_trainer(offline_args)
+    engine.update(2)
+    snapshot = actor_io.loads(run_rust.policy_bytes(engine, env_id, 2), jax.devices("cpu")[0])
+    assert snapshot.env == env_id and snapshot.snapshot.version == 2
+    for a, b in zip(jax.tree.leaves(engine.policy.params),
+                    jax.tree.leaves(snapshot.snapshot.actor)):
+        np.testing.assert_array_equal(a, b)

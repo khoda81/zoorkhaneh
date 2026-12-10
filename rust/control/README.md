@@ -50,7 +50,7 @@ long target is active, stop the database and verify that completed updates have 
 
 This is not yet a persistent trainer identity: restarting the daemon resets
 local update counters, while the database target survives. Reset target to zero
-before starting a new process if needed. No snapshot commands yet. Ctrl+C terminates the daemon without saving a snapshot.
+before starting a new process if needed. Policy downloads are available; policy upload and optimizer-inclusive snapshots are not yet implemented. Ctrl+C terminates the daemon without saving a snapshot.
 
 
 ## Replay head lifecycle
@@ -127,5 +127,41 @@ Bounds: 32 concurrent connections, 1 MiB per observation, approximately
 The server does not acknowledge individual writes; connection closure is
 not proof that every accepted message has been processed.
 
-Future transports can carry the same node/edge representation. No shared
-memory or policy transfer implemented yet.
+Future transports can carry the same node/edge representation. No shared memory transport implemented yet.
+
+
+## Independent online collection
+
+Start the daemon with empty replay and a fresh policy (or load an existing
+snapshot). For example:
+
+    uv run --extra cuda python -m scripts.run_rust --control http://127.0.0.1:3000 zoorkhaneh 128 --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
+
+In separate terminals:
+
+    uv run python -m scripts.collect --envs 8 --steps 100000 --seed 43
+    spacetime call --server local zoorkhaneh set_target 1000000
+
+For LunarLander install the lunar extra in both environments; on a single uv
+checkout use --extra cuda --extra lunar for both commands to keep dependency
+sync consistent. Collector inference remains CPU-only.
+
+The collector obtains environment and model metadata from GET /policy
+(default http://127.0.0.1:8080/policy, override server bind with
+ZOORKHANEH_POLICY_ADDR). It refreshes weights at collection boundaries,
+batches inference across its environments, and opens one TCP experience
+connection per environment. It exits on connection or download errors;
+there is no automatic reconnect. Omit --steps for continuous collection.
+The trainer does not depend on the collector remaining connected.
+
+    curl http://127.0.0.1:8080/policy -o actor.npz
+
+The HTTP response is an existing inference NPZ snapshot, encoded in memory.
+Only download from a trusted trainer: snapshot metadata names executable
+model modules. GET requests are bounded and coalesced, and the same update
+version reuses cached serialized bytes. Serialization occurs at the trainer
+boundary and can synchronize pending GPU work; network response writes do
+not block the trainer. The endpoint is a minimal local HTTP/1.x GET service,
+not a general-purpose or authenticated HTTP server. No database migration
+is required. The previous Python online orchestration remains until the new
+path has been verified and its remaining features migrated.

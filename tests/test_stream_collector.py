@@ -1,0 +1,50 @@
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from scripts.collect import collect
+from zoorkhaneh.collectors.gymnasium import ActorSnapshot
+
+
+class Env:
+    def __init__(self):
+        self.episode = -1
+
+    def reset(self, *, seed=None):
+        self.episode += 1
+        return np.array([10 * self.episode], np.float32), {}
+
+    def step(self, action):
+        assert action == 0
+        return np.array([10 * self.episode + 1], np.float32), 2.0, self.episode == 0, self.episode == 1, {}
+
+
+class Stream:
+    def __init__(self):
+        self.messages = []
+
+    def send(self, message):
+        self.messages.append(message)
+
+
+class Policy:
+    def sample_batch(self, params, obs, key):
+        return jnp.zeros(obs.shape[0], dtype=jnp.int32)
+
+
+def test_collector_terminal_and_truncated_messages_and_exact_budget():
+    envs = [Env(), Env()]
+    streams = [Stream(), Stream()]
+    count, episodes = collect(envs, streams, Policy(), lambda: ActorSnapshot(0, None),
+                              steps=5, seeds=[0, 1], key=jax.random.key(42))
+    assert (count, episodes) == (5, 4)
+    for i, stream in enumerate(streams):
+        messages = stream.messages
+        assert messages[0].edge is None
+        assert messages[1].edge.is_terminal
+        np.testing.assert_array_equal(messages[1].observation, [10])
+        assert not messages[2].edge.is_terminal
+        np.testing.assert_array_equal(messages[2].observation, [11])
+        assert messages[3].edge is None
+        np.testing.assert_array_equal(messages[3].observation, [20])
+        assert len(messages) == (5 if i == 0 else 4)
