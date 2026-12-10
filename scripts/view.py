@@ -24,9 +24,9 @@ def main() -> None:
     os.environ["JAX_PLATFORMS"] = "cpu"
     import jax
 
-    from . import actor_io, collector
-    from .config import parse_config
-    from .rng import resolve_seed, spawn_seeds
+    from zoorkhaneh import actor_io, collector
+    from zoorkhaneh.config import parse_config
+    from zoorkhaneh.rng import resolve_seed, spawn_seeds
 
     args = parse_config(ViewConfig)
     seed = resolve_seed(args.seed)

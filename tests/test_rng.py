@@ -4,8 +4,8 @@ import pytest
 
 from zoorkhaneh import rng
 from zoorkhaneh.config import TrainConfig, parse_config
-from zoorkhaneh.train import resolve_run_config
-from zoorkhaneh.view import ViewConfig
+from zoorkhaneh.trainer import resolve_run_config
+from scripts.view import ViewConfig
 
 
 def test_unset_seed_resolved_once(monkeypatch):

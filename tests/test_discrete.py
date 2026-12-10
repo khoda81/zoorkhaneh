@@ -9,7 +9,7 @@ from zoorkhaneh.models.layers import CNNEncoder, DenseDecoder, IdentityEncoder
 
 
 @pytest.mark.parametrize("cnn,obs_dim", [(False, 4), (True, 1024)])
-@pytest.mark.parametrize("latent_dim", [0, 1, 3])
+@pytest.mark.parametrize("latent_dim", [1, 3])
 def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
     encoder = CNNEncoder((obs_dim,)) if cnn else IdentityEncoder((obs_dim,))
     policy = DiscretePolicy.create(
@@ -37,3 +37,12 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
     np.testing.assert_array_equal(actions, jax.vmap(policy.act, in_axes=(None, 0, 0))(params, obs, latents))
     evaluation = policy.evaluation_action_values(params, obs[0])
     np.testing.assert_array_equal(policy.greedy(params, obs[0]), evaluation.mean(0).argmax())
+
+
+@pytest.mark.parametrize("num_actions,obs_shape,latent_dim", [(0, (4,), 1), (2, (0,), 1), (2, (4,), 0)])
+def test_invalid_policy_dimensions(num_actions, obs_shape, latent_dim):
+    with pytest.raises(AssertionError):
+        DiscretePolicy.create(
+            num_actions, IdentityEncoder(obs_shape),
+            lambda e, d, n: DenseDecoder(e, d, n, (8, 8)), latent_dim,
+        )

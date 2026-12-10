@@ -34,9 +34,10 @@ scheduling.
 - learner.py: compiled update chunks, gradients and optimizer state.
 - collector.py: CPU environments and independent inference snapshots.
 - replay.py: device-resident node ring, uniform IID rejection sampling.
-- train.py: orchestration; replay has no dependency on the behavior policy.
+- trainer.py: reusable orchestration; replay has no dependency on the behavior policy.
 - actor_io.py, checkpoint.py, replay_io.py: separate persistence formats.
-- view.py, progress.py: viewer and reporting.
+- progress.py: reporting.
+- scripts/train.py, scripts/view.py, scripts/record.py: executable entry points.
 
 Online collection and learning run independently, with bounded incoming
 chunks and at most two learner scans in flight. Offline training consumes
@@ -75,7 +76,7 @@ use it. Keep model modules stable for snapshot compatibility.
 
 ## Live viewer and persistence
 
-    uv run python -m zoorkhaneh.view --actor-path actor.npz
+    uv run python -m scripts.view --actor-path actor.npz
 
 Add --sample to sample a latent each step, or --latent-per-episode to
 hold one latent for an entire episode. Greedy evaluation averages action

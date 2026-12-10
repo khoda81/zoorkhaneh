@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from zoorkhaneh.config import TrainConfig, parse_config
-from zoorkhaneh.train import train
+from zoorkhaneh.trainer import train
 
 
 def test_training_cli_keeps_repeatable_paths_and_flag_syntax():

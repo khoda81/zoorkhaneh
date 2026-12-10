@@ -49,8 +49,9 @@ class DiscretePolicy:
         cls, num_actions: int, encoder: Encoder,
         make_decoder: DecoderFactory, latent_dim: int=1,
     ) -> "DiscretePolicy":
-        assert 0 < num_actions and 0 < encoder.embed_dim and 0 < latent_dim, \
-            "invalid policy dimensions"
+        assert 0 < num_actions
+        assert 0 < encoder.embed_dim
+        assert 0 < latent_dim
 
         return cls(
             num_actions, encoder,

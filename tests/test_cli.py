@@ -1,4 +1,4 @@
-from zoorkhaneh import cli
+from scripts import train as cli
 from zoorkhaneh.config import TrainConfig
 
 

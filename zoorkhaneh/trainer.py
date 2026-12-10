@@ -1,9 +1,8 @@
-"""Asynchronous CPU collection and device-resident split RMRL learning."""
+"""Asynchronous CPU collection and device-resident discrete learning."""
 
-import sys
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from queue import Empty, Queue, SimpleQueue
 from threading import Event
@@ -13,15 +12,14 @@ import gymnasium as gym
 import jax
 import numpy as np
 import optax
-import tyro
 
 from . import actor_io, checkpoint, collector, learner, replay, replay_io
 from .algorithms.discrete import Parameters
 from .model import ModelSpec
 from .rng import resolve_seed, spawn_seeds
-from .config import CLI_MARKERS, TrainConfig, parse_config
+from .config import TrainConfig
 from .dispatch import ScanPipeline
-from .progress import LogRecord, TrainingObserver
+from .progress import LogRecord
 
 
 def resolve_run_config(args: TrainConfig) -> TrainConfig:
@@ -445,60 +443,3 @@ def train(
         workers.shutdown(wait=True, cancel_futures=True)
         for env in envs:
             env.close()
-
-
-def parse_train_config(argv: list[str] | None = None) -> TrainConfig:
-    argv = sys.argv[1:] if argv is None else argv
-    resume = None
-    for i, arg in enumerate(argv):
-        if arg == "--resume" and i + 1 < len(argv):
-            resume = argv[i + 1]
-        elif arg.startswith("--resume="):
-            resume = arg.split("=", 1)[1]
-    if resume is None:
-        return parse_config(TrainConfig, argv)
-    defaults = checkpoint.saved_config(checkpoint.metadata(resume))
-    defaults.update(resume=resume, checkpoint_path=resume, load_replay=(), init_actor=None)
-    return tyro.cli(TrainConfig, default=TrainConfig(**defaults), args=argv, config=CLI_MARKERS)
-
-
-def main() -> None:
-    args = resolve_run_config(parse_train_config())
-    print(f"seed={args.seed}", flush=True)
-    if args.wandb:
-        import wandb
-
-        with wandb.init(
-            project=args.wandb_project, name=args.wandb_name, config=asdict(args)
-        ) as run:
-            offline = args.offline_updates is not None
-            for axis, metrics in [
-                (
-                    "updates" if offline else "env_steps",
-                    ["train/*", "collection/*", "transitions_per_s", "updates_per_s"],
-                ),
-                ("rollout/env_steps", ["rollout/*"]),
-                ("eval/actor_version" if offline else "eval/env_steps", ["eval/*"]),
-            ]:
-                run.define_metric(axis)
-                for metric in metrics:
-                    run.define_metric(metric, step_metric=axis)
-            with TrainingObserver(args, run.log) as observer:
-                train(
-                    args,
-                    observer,
-                    progress_update=observer.advance,
-                    training_update=observer.advance_updates,
-                )
-    else:
-        with TrainingObserver(args) as observer:
-            train(
-                args,
-                observer,
-                progress_update=observer.advance,
-                training_update=observer.advance_updates,
-            )
-
-
-if __name__ == "__main__":
-    main()
