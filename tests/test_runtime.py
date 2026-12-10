@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 
 from tests.settings import make_config, parse_training
-from zoorkhaneh.trainer import train
+from zoorkhaneh.runtime import train
 
 
 def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
@@ -302,7 +302,7 @@ def test_frozen_requires_replay():
 
 
 def test_partial_environment_creation_closes_previous_lanes(monkeypatch):
-    from zoorkhaneh import trainer
+    from zoorkhaneh import runtime
 
     closed = []
 
@@ -316,14 +316,14 @@ def test_partial_environment_creation_closes_previous_lanes(monkeypatch):
             return Env()
         raise RuntimeError("environment creation failed")
 
-    monkeypatch.setattr(trainer.gym, "make", make)
+    monkeypatch.setattr(runtime.gym, "make", make)
     with pytest.raises(RuntimeError, match="environment creation failed"):
         train(make_config(gamma=0.99, device="cpu", envs=2))
     assert closed == [True]
 
 
 def test_worker_shutdown_precedes_environment_close(monkeypatch):
-    from zoorkhaneh import trainer
+    from zoorkhaneh import runtime
 
     order = []
 
@@ -345,8 +345,8 @@ def test_worker_shutdown_precedes_environment_close(monkeypatch):
         assert started.wait(timeout=5), "collector did not start"
         raise RuntimeError("training failed")
 
-    monkeypatch.setattr(trainer.gym, "make", lambda _: Env())
-    monkeypatch.setattr(trainer, "_run_training", fail)
+    monkeypatch.setattr(runtime.gym, "make", lambda _: Env())
+    monkeypatch.setattr(runtime, "_run_training", fail)
     with pytest.raises(RuntimeError, match="training failed"):
         train(make_config(gamma=0.99, device="cpu", envs=1))
     assert order == ["stop", "close"]

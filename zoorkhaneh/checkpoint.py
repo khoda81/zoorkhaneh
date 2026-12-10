@@ -97,7 +97,7 @@ def save(
 ) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if args.mutable_replay:
+    if isinstance(memory.index.edge, jax.Ref):
         memory = replay.snapshot_refs(memory)
     meta = {
         "format": 3, "config": asdict(args), "counters": asdict(counters),

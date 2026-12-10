@@ -10,7 +10,7 @@ import pytest
 from scripts.train import parse_train_config
 from tests.settings import make_config
 from zoorkhaneh import actor_io, checkpoint, learner, replay, replay_io
-from zoorkhaneh.trainer import train
+from zoorkhaneh.runtime import train
 
 
 def assert_tree_equal(a, b):

@@ -30,13 +30,14 @@ def init(policy: DiscretePolicy, optimizer: optax.GradientTransformation, rng_ke
 def compile_updates(
     policy: DiscretePolicy, optimizer: optax.GradientTransformation,
     gamma: float, batch_size: int, chunk_size: int, temporal_size: int = 1,
+    *, sample=replay.sample,
 ) -> Update:
     """Keep replay resident; fuse sampling, gradients and optimizer into a scan."""
     def objective(params, batch, rng_key):
         return policy.loss(params, batch, rng_key, gamma)
 
     def update(state: State, memory: replay.Memory):
-        key, batch = replay.sample(memory, state.key, batch_size, temporal_size)
+        key, batch = sample(memory, state.key, batch_size, temporal_size)
         key, sub = random.split(key)
         loss, grads = jax.value_and_grad(objective)(state.params, batch, sub)
         updates, opt = optimizer.update(grads, state.optimizer, state.params)

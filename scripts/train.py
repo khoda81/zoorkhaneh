@@ -50,7 +50,7 @@ def parse_train_config(argv: list[str] | None = None) -> TrainConfig:
 def main() -> None:
     configure_xla()
     from zoorkhaneh.progress import TrainingObserver
-    from zoorkhaneh.trainer import resolve_run_config, train
+    from zoorkhaneh.runtime import resolve_run_config, train
 
     args = resolve_run_config(parse_train_config())
     print(f"seed={args.seed}", flush=True)

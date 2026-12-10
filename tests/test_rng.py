@@ -6,7 +6,7 @@ from scripts.view import ViewConfig
 from tests.settings import make_config
 from zoorkhaneh import rng
 from zoorkhaneh.config import parse_config
-from zoorkhaneh.trainer import resolve_run_config
+from zoorkhaneh.runtime import resolve_run_config
 
 
 def test_unset_seed_resolved_once(monkeypatch):
