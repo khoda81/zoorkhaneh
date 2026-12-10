@@ -45,7 +45,7 @@ def test_terminal_truncation_and_invalid_reset_tick():
     np.testing.assert_array_equal(m.storage.reward[6:11], [0, 3, 8, 17, 0])
 
 
-@pytest.mark.parametrize("spacing", [3, 5, 11])
+@pytest.mark.parametrize("spacing", [2, 3, 5, 11])
 def test_global_wraparound_against_independent_histories(spacing):
     m = r.init(jnp.array([[0.0], [1000.0]]), spacing, (), jnp.int32)
     histories = [[(0.0, None)], [(1000.0, None)]]
@@ -115,18 +115,20 @@ def test_donated_chunk():
     assert len(records(m)) == 4
 
 
-def test_smallest_ring_preserves_terminal():
-    m = r.init(jnp.array([[0.0], [100.0]]), 3, (), jnp.int32)
+@pytest.mark.parametrize("spacing", [2, 3])
+def test_smallest_ring_preserves_terminal(spacing):
+    m = r.init(jnp.array([[0.0], [100.0]]), spacing, (), jnp.int32)
     for t in range(5):
         m = r.append(m, step([t + 1, 101 + t], [1, 1], (True, True)))
-        assert int(m.index.size) == min(t + 1, 2) * 2
+        assert int(m.index.size) == min(t + 1, spacing - 1) * 2
         assert not any(row[3] for row in records(m))
 
 
-def test_ref_ring_matches_donated_ring():
+@pytest.mark.parametrize("spacing", [2, 5])
+def test_ref_ring_matches_donated_ring(spacing):
     initial = jnp.array([[0.0], [100.0]])
-    memory = r.init(initial, 5, (), jnp.int32)
-    mutable = r.as_refs(r.init(initial, 5, (), jnp.int32))
+    memory = r.init(initial, spacing, (), jnp.int32)
+    mutable = r.as_refs(r.init(initial, spacing, (), jnp.int32))
     key = jax.random.key(42)
     for t in range(0, 24, 3):
         steps = jax.tree.map(
@@ -170,3 +172,15 @@ def test_lane_capacity_controls_allocation():
     assert m.index.edge.shape == (21,)
     assert m.storage.obs.shape == (21, 1)
     np.testing.assert_array_equal(m.storage.obs[::7, 0], [10, 20, 30])
+
+
+def test_two_node_ring_truncation_padding_evicts_last_edge():
+    m = r.init(jnp.array([[0.0], [100.0]]), 2, (), jnp.int32)
+    m = r.append(m, step([1, 101], [2, 3], trunc=(True, True)))
+    assert records(m) == [(0, 10, 2, True, 1), (100, 20, 3, True, 101)]
+    m = r.append(m, step([50, 150], [0, 0], valid=(False, False)))
+    assert records(m) == []
+    _, batch = r.sample(m, jax.random.key(42), 16, 5)
+    assert not np.any(batch.valid)
+    m = r.append(m, step([51, 151], [4, 5]))
+    assert records(m) == [(50, 10, 4, True, 51), (150, 20, 5, True, 151)]

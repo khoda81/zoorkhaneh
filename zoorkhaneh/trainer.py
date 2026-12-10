@@ -324,7 +324,13 @@ def _run_training(
             terminated += int(np.count_nonzero(steps.terminated))
             truncated += int(np.count_nonzero(steps.truncated))
             received = True
-            has_experience = has_experience or bool(np.any(steps.valid))
+            if args.lane_capacity == 2:
+                # Only the last tick's edges survive. Truncation padding
+                # can evict every transition. Use the existing host batch,
+                # not a device read that would synchronize the pipeline.
+                has_experience = bool(np.any(steps.valid[-1]))
+            else:
+                has_experience = has_experience or bool(np.any(steps.valid))
         if received and progress_update is not None and accepted > last_reported_steps:
             progress_update(accepted)
             last_reported_steps = accepted
@@ -350,11 +356,10 @@ def _run_training(
             break
         if not has_experience:
             assert collection is not None
-            # Empty replay cannot be sampled; wait for the first transition.
+            # Wait for experience rather than stepping the optimizer on empty replay.
             if not received:
                 wait((collection,), timeout=0.002)
             continue
-        # >=3 nodes/lane guarantees at least one valid edge after steps.
         count = args.update_chunk
         run = update
         if offline_updates is not None and offline_updates - submitted < count:

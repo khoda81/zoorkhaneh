@@ -27,7 +27,8 @@ def test_invalid_config_identifies_fields(kwargs, fields):
 
 def test_capacity_relationship():
     with pytest.raises(ValidationError):
-        make_config(lane_capacity=2)
+        make_config(lane_capacity=1)
+    assert make_config(lane_capacity=2).lane_capacity == 2
     with pytest.raises(ValidationError, match="int32 ring indices"):
         make_config(envs=8, lane_capacity=2**28)
     assert make_config(envs=8, lane_capacity=65).lane_capacity == 65

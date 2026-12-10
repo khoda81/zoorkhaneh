@@ -115,7 +115,7 @@ def seed(
     initial_obs = np.asarray(initial_obs, np.float32)
     lanes = len(initial_obs)
     assert 0 < lanes
-    assert 3 <= lane_capacity, "each lane needs source, successor and reset nodes"
+    assert 2 <= lane_capacity, "each lane needs distinct source and successor nodes"
     capacity = lanes * lane_capacity
     assert capacity < 2**31, "ring indices use signed int32"
     if obs.shape[1:] != initial_obs.shape[1:]:

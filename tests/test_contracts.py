@@ -16,7 +16,7 @@ def test_cnn_shape_contract(shape):
         CNNEncoder(shape, (16, 32, 64)).embed_dim
 
 
-@pytest.mark.parametrize("lanes,lane_capacity", [(0, 8), (2, 2), (2, 2**30), (1, 2**31)])
+@pytest.mark.parametrize("lanes,lane_capacity", [(0, 8), (2, 1), (2, 2**30), (1, 2**31)])
 def test_ring_capacity_contract(lanes, lane_capacity):
     with pytest.raises(AssertionError):
         replay.init(np.zeros((lanes, 4), np.float32), lane_capacity)

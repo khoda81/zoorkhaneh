@@ -132,3 +132,19 @@ def test_archive_validation_identifies_field(tmp_path, field, value, message):
         replay_io.load(path, "env")
     assert str(path) in str(error.value)
     assert message in str(error.value)
+
+
+def test_two_node_archive_can_hold_one_terminal_edge():
+    cpu = jax.devices("cpu")[0]
+    terminal = replay.Batch(
+        np.array([[10]], np.float32), np.array([0], np.int32),
+        np.array([3], np.float32), np.array([False]),
+        np.array([[11]], np.float32),
+    )
+    memory = replay_io.seed([[99]], 2, terminal, action_dim=1, discrete=True, device=cpu)
+    assert rows(replay_io.export(memory)) == rows(terminal)
+    # A bootstrapping transition needs its actual successor AND the new
+    # collector's initial node; this particular archive does not fit.
+    with pytest.raises(ValueError, match="needs at least 3 nodes"):
+        replay_io.seed([[99]], 2, terminal._replace(bootstrap=np.array([True])),
+                       action_dim=1, discrete=True, device=cpu)

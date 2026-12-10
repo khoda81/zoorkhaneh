@@ -105,7 +105,7 @@ def init(
     initial_obs = jnp.asarray(initial_obs)
     lanes = initial_obs.shape[0]
     assert 0 < lanes
-    assert 3 <= lane_capacity, "each head needs source, successor and reset space"
+    assert 2 <= lane_capacity, "each head needs distinct source and successor nodes"
     capacity = lanes * lane_capacity
     assert capacity < 2**31, "ring indices use signed int32"
     heads = jnp.arange(lanes) * lane_capacity

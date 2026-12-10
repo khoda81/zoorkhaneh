@@ -354,10 +354,44 @@ def test_worker_shutdown_precedes_environment_close(monkeypatch):
 
 def test_online_single_transition_can_fill_large_batch():
     args = make_config(
-        envs=1, lane_capacity=3, steps=1, batch_size=8,
+        envs=1, lane_capacity=2, steps=1, batch_size=8,
         collect_chunk=1, update_chunk=1,
     )
     result = train(args, lambda _: None)
     assert result["env_steps"] == 1
     assert result["replay_size"] == 1
     assert result["updates"] > 0
+
+
+@pytest.mark.parametrize("mutable_replay", [False, True])
+@pytest.mark.parametrize("recover", [False, True])
+def test_two_node_trainer_waits_after_truncation_padding(monkeypatch, mutable_replay, recover):
+    import numpy as np
+
+    from zoorkhaneh import collector, replay
+
+    def collect(envs, initial_obs, actions, policy, mailbox, queue, stop, **kwargs):
+        # A chunk ending in padding evicts its own earlier valid edge.
+        # Optionally include a subsequent real transition to restore readiness.
+        valid = [True, False] + ([True] if recover else [])
+        n = len(valid)
+        steps = replay.Step(
+            np.zeros((n, 1), np.int32),
+            np.asarray(valid, np.float32)[:, None],
+            np.repeat(initial_obs[None], n, axis=0),
+            np.zeros((n, 1), bool),
+            np.asarray([True, False] + ([False] if recover else []))[:, None],
+            np.asarray(valid)[:, None],
+        )
+        queue.put(collector.ExperienceChunk(0, steps))
+        return sum(valid)
+
+    monkeypatch.setattr(collector, "collect", collect)
+    args = make_config(
+        envs=1, lane_capacity=2, steps=2, batch_size=8, temporal_size=3,
+        collect_chunk=3, update_chunk=1, mutable_replay=mutable_replay,
+    )
+    result = train(args, lambda _: None)
+    assert result["env_steps"] == 1 + int(recover)
+    assert result["replay_size"] == int(recover)
+    assert (result["updates"] > 0) == recover

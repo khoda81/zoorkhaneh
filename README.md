@@ -132,7 +132,9 @@ environment steps count actual actions, not padding ticks.
 Version 3 checkpoints store the flat ring; versions 1 and 2 are migrated
 by rotating each legacy lane and flattening it without discarding edges. For frozen replay, --offline-updates gives the total learner
 update budget. Replay lane capacity counts nodes per collector stream, including reset
-nodes. Total allocation is lane_capacity * envs. Truncation still bootstraps.
+nodes. Total allocation is lane_capacity * envs. Minimum lane capacity is two;
+a truncation reset tick can temporarily leave a two-node ring empty.
+Truncation still bootstraps.
 Old checkpoints storing total capacity are migrated automatically; for new
 commands replace --capacity N with --lane-capacity (N / envs).
 
