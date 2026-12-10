@@ -77,7 +77,7 @@ class ModelSpec:
             observation_space = self.observation_space()
         policy = import_module(self.module).make_policy(observation_space, self.num_actions)
         assert isinstance(policy, DiscretePolicy)
-        assert policy.num_actions == self.num_actions
+        assert policy.num_actions == self.num_actions, "model must match the environment action count"
         return policy
 
 

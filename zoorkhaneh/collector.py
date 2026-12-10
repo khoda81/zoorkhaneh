@@ -19,12 +19,12 @@ class ActionSpace:
     def __init__(self, space: gym.Space) -> None:
         assert isinstance(space, (gym.spaces.Discrete, gym.spaces.Box))
         if isinstance(space, gym.spaces.Discrete):
-            assert space.start == 0
+            assert space.start == 0, "actions index the value vector directly"
         else:
-            assert len(space.shape) == 1
+            assert len(space.shape) == 1, "continuous actions must be flat"
             assert np.isfinite(space.low).all()
             assert np.isfinite(space.high).all()
-            assert np.all(space.low < space.high)
+            assert np.all(space.low < space.high), "normalization requires nonzero action ranges"
         self._space = space
 
     @property

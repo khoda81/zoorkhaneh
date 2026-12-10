@@ -84,9 +84,9 @@ def init(
     initial_obs = jnp.asarray(initial_obs)
     lanes = initial_obs.shape[0]
     assert 0 < lanes
-    assert capacity % lanes == 0
-    assert 3 <= capacity // lanes
-    assert capacity < 2**31
+    assert capacity % lanes == 0, "capacity must divide into equal lanes"
+    assert 3 <= capacity // lanes, "each lane needs source, successor and reset nodes"
+    assert capacity < 2**31, "ring indices use signed int32"
     shape = (capacity // lanes, lanes)
     return Replay(
         Index(

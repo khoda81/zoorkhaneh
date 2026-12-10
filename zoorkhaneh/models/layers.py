@@ -31,8 +31,8 @@ class CNNEncoder:
     @property
     def side(self) -> int:
         side = isqrt(prod(self.obs_shape))
-        assert 8 <= side
-        assert side * side == prod(self.obs_shape)
+        assert 8 <= side, "CNN requires at least an 8x8 image"
+        assert side * side == prod(self.obs_shape), "CNN requires square grayscale observations"
         return side
 
     @property

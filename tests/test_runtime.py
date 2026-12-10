@@ -300,3 +300,50 @@ def test_frozen_requires_replay():
 
     with pytest.raises(ValueError, match="requires.*--load-replay"):
         TrainConfig(offline_updates=10)
+
+
+def test_partial_environment_creation_closes_previous_lanes(monkeypatch):
+    from zoorkhaneh import trainer
+
+    closed = []
+
+    class Env:
+        def close(self):
+            closed.append(True)
+
+    def make(_):
+        if not hasattr(make, "called"):
+            make.called = True
+            return Env()
+        raise RuntimeError("environment creation failed")
+
+    monkeypatch.setattr(trainer.gym, "make", make)
+    with pytest.raises(RuntimeError, match="environment creation failed"):
+        train(TrainConfig(device="cpu", envs=2))
+    assert closed == [True]
+
+
+def test_worker_shutdown_precedes_environment_close(monkeypatch):
+    from zoorkhaneh import trainer
+
+    order = []
+
+    class Env:
+        def close(self):
+            order.append("close")
+
+    def fail(_args, _saved, _path, _envs, workers, stop, _log, **_kwargs):
+        def collect_until_stopped():
+            assert stop.wait(timeout=5), "collector was not signalled before shutdown"
+            order.append("stop")
+
+        future = workers.submit(collect_until_stopped)
+        # Ensure the worker has been submitted before the failure.
+        assert not future.cancelled()
+        raise RuntimeError("training failed")
+
+    monkeypatch.setattr(trainer.gym, "make", lambda _: Env())
+    monkeypatch.setattr(trainer, "_run_training", fail)
+    with pytest.raises(RuntimeError, match="training failed"):
+        train(TrainConfig(device="cpu", envs=1))
+    assert order == ["stop", "close"]
