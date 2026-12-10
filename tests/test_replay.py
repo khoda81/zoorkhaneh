@@ -24,7 +24,7 @@ def records(memory):
 
 
 def test_terminal_truncation_and_invalid_reset_tick():
-    m = r.init(jnp.array([[0.0], [100.0]]), 12, (), jnp.int32)
+    m = r.init(jnp.array([[0.0], [100.0]]), 6, (), jnp.int32)
     append = jax.jit(r.append)
     m = append(m, step([1, 101], [2, 3]))
     # Terminal successor is the reset observation; cumulative reward survives.
@@ -47,7 +47,7 @@ def test_terminal_truncation_and_invalid_reset_tick():
 
 @pytest.mark.parametrize("spacing", [3, 5, 11])
 def test_global_wraparound_against_independent_histories(spacing):
-    m = r.init(jnp.array([[0.0], [1000.0]]), spacing * 2, (), jnp.int32)
+    m = r.init(jnp.array([[0.0], [1000.0]]), spacing, (), jnp.int32)
     histories = [[(0.0, None)], [(1000.0, None)]]
     rng = np.random.default_rng(42)
     append = jax.jit(r.append)
@@ -75,7 +75,7 @@ def test_global_wraparound_against_independent_histories(spacing):
 @pytest.mark.parametrize("ticks", [0, 1, 3, 4, 5, 9, 17])
 @pytest.mark.parametrize("temporal_size", [1, 4, 12])
 def test_temporal_windows_only_link_real_successors(ticks, temporal_size):
-    m = r.init(jnp.array([[0.0], [1000.0]]), 10, (), jnp.int32)
+    m = r.init(jnp.array([[0.0], [1000.0]]), 5, (), jnp.int32)
     append = jax.jit(r.append)
     for t in range(ticks):
         m = append(m, step([t + 1, 1001 + t], [2, 3]))
@@ -97,7 +97,7 @@ def test_temporal_windows_only_link_real_successors(ticks, temporal_size):
 
 
 def test_uniform_window_marginals():
-    m = r.init(jnp.array([[0.0], [100.0]]), 12, (), jnp.int32)
+    m = r.init(jnp.array([[0.0], [100.0]]), 6, (), jnp.int32)
     m = r.append(m, step([1, 101], [2, 3]))
     m = r.append(m, step([2, 102], [4, 5]))
     _, indices = r.sample_indices(m.index, jax.random.key(42), 12000, 5)
@@ -108,7 +108,7 @@ def test_uniform_window_marginals():
 
 
 def test_donated_chunk():
-    m = r.init(jnp.array([[0.0], [100.0]]), 8, (), jnp.int32)
+    m = r.init(jnp.array([[0.0], [100.0]]), 4, (), jnp.int32)
     steps = jax.tree.map(lambda *xs: jnp.stack(xs),
                          step([1, 101], [2, 3]), step([2, 102], [4, 5]))
     m = r.append_many(m, steps)
@@ -116,7 +116,7 @@ def test_donated_chunk():
 
 
 def test_smallest_ring_preserves_terminal():
-    m = r.init(jnp.array([[0.0], [100.0]]), 6, (), jnp.int32)
+    m = r.init(jnp.array([[0.0], [100.0]]), 3, (), jnp.int32)
     for t in range(5):
         m = r.append(m, step([t + 1, 101 + t], [1, 1], (True, True)))
         assert int(m.index.size) == min(t + 1, 2) * 2
@@ -125,8 +125,8 @@ def test_smallest_ring_preserves_terminal():
 
 def test_ref_ring_matches_donated_ring():
     initial = jnp.array([[0.0], [100.0]])
-    memory = r.init(initial, 10, (), jnp.int32)
-    mutable = r.as_refs(r.init(initial, 10, (), jnp.int32))
+    memory = r.init(initial, 5, (), jnp.int32)
+    mutable = r.as_refs(r.init(initial, 5, (), jnp.int32))
     key = jax.random.key(42)
     for t in range(0, 24, 3):
         steps = jax.tree.map(
@@ -153,7 +153,7 @@ def test_refs_preserve_ring_device_outside_default_context():
     cpu = jax.devices("cpu")[0]
     with jax.default_device(cpu):
         memory = r.init(jax.device_put(np.array([[0.0], [100.0]], np.float32), cpu),
-                        8, (), jnp.int32)
+                        4, (), jnp.int32)
         steps = jax.tree.map(lambda x: jax.device_put(x[None], cpu), step([1, 101], [2, 3]))
     with jax.default_device(jax.devices()[0]):
         mutable = r.as_refs(memory)
@@ -163,3 +163,10 @@ def test_refs_preserve_ring_device_outside_default_context():
         assert leaf.device == cpu
     with jax.default_device(cpu):
         assert records(snapshot) == [(0, 10, 2, True, 1), (100, 20, 3, True, 101)]
+
+
+def test_lane_capacity_controls_allocation():
+    m = r.init(jnp.array([[10.0], [20.0], [30.0]]), 7)
+    assert m.index.edge.shape == (21,)
+    assert m.storage.obs.shape == (21, 1)
+    np.testing.assert_array_equal(m.storage.obs[::7, 0], [10, 20, 30])

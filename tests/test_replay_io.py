@@ -38,7 +38,7 @@ def test_roundtrip_and_live_append(tmp_path, lanes):
     initial = np.arange(100, 100 + lanes, dtype=np.float32)[:, None]
     m = replay_io.seed(
         initial,
-        16 * lanes,
+        16,
         loaded,
         action_dim=3,
         discrete=True,
@@ -69,7 +69,7 @@ def test_continuous_and_capacity(tmp_path):
     path = tmp_path / "continuous.npz"
     replay_io.save(path, b, "env")
     cpu = jax.devices("cpu")[0]
-    with pytest.raises(ValueError, match="increase --capacity"):
+    with pytest.raises(ValueError, match="increase --lane-capacity"):
         replay_io.seed([[99]], 3, b, action_dim=1, discrete=False, device=cpu)
     m = replay_io.seed(
         [[99]],

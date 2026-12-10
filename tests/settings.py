@@ -8,7 +8,7 @@ SETTINGS = {
     "envs": 8,
     "device": "cpu",
     "steps": 1_000_000,
-    "capacity": 1_000_000,
+    "lane_capacity": 125_000,
     "batch_size": 128,
     "gamma": 0.99,
     "lr": 0.003,

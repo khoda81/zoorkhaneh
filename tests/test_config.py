@@ -26,16 +26,19 @@ def test_invalid_config_identifies_fields(kwargs, fields):
 
 
 def test_capacity_relationship():
-    with pytest.raises(ValidationError, match=r"capacity \(65\) must be divisible by envs \(8\)"):
-        make_config(capacity=65)
+    with pytest.raises(ValidationError):
+        make_config(lane_capacity=2)
+    with pytest.raises(ValidationError, match="int32 ring indices"):
+        make_config(envs=8, lane_capacity=2**28)
+    assert make_config(envs=8, lane_capacity=65).lane_capacity == 65
 
 
 def test_dataclass_and_cli_compatibility():
     args = parse_training([
-        "--envs", "2", "--capacity", "64", "--gamma", "0.9",
+        "--envs", "2", "--lane-capacity", "64", "--gamma", "0.9",
         "--load-replay", "a.npz", "--load-replay", "b.npz",
     ])
-    assert args.envs == 2 and args.capacity == 64
+    assert args.envs == 2 and args.lane_capacity == 64
     assert args.gamma == 0.9 and args.load_replay == ("a.npz", "b.npz")
     assert TrainConfig(**asdict(args)) == args
     with pytest.raises(ValidationError):
@@ -49,7 +52,7 @@ def test_view_config_seed():
 
 
 @pytest.mark.parametrize("field", [
-    "env", "model", "capacity", "batch_size",
+    "env", "model", "lane_capacity", "batch_size",
     "gamma", "lr", "optimizer", "collect_chunk", "update_chunk",
     "publish_seconds", "log_seconds",
 ])

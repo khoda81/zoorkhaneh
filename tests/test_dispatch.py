@@ -30,7 +30,7 @@ def test_pipeline_matches_serial_with_donated_replay():
         return (key, count), count
 
     def run(pipelined):
-        memory = replay.init(jnp.zeros((2, 1)), 16, action_dtype=jnp.int32)
+        memory = replay.init(jnp.zeros((2, 1)), 8, action_dtype=jnp.int32)
         state = (jax.random.key(1), jnp.float32(0))
         scans = ScanPipeline()
         retired = []

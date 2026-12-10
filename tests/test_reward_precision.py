@@ -1,6 +1,6 @@
 import numpy as np
 
-from benchmarks.reward_precision import reconstruct
+from scripts.benchmarks.reward_precision import reconstruct
 
 
 def test_reconstruction_rebases_only_at_discontinuities():

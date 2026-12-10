@@ -41,8 +41,8 @@ def test_async_cpu_smoke(mutable_replay, tmp_path):
             "2",
             "--steps",
             "64",
-            "--capacity",
-            "128",
+            "--lane-capacity",
+            "64",
             "--batch-size",
             "8",
             "--temporal-size",
@@ -163,7 +163,7 @@ def test_collector_failure_reaches_training_thread(monkeypatch):
         raise SystemExit("collector failed")
 
     monkeypatch.setattr(collector, "collect", fail)
-    args = parse_training(["--gamma", "0.99", "--device", "cpu", "--capacity", "32", "--eval-episodes", "0"]
+    args = parse_training(["--gamma", "0.99", "--device", "cpu", "--lane-capacity", "4", "--eval-episodes", "0"]
     )
     with pytest.raises(SystemExit, match="collector failed"):
         train(args)
@@ -197,8 +197,8 @@ def test_preload_and_save_replay(tmp_path, mutable_replay):
             "2",
             "--steps",
             "8",
-            "--capacity",
-            "128",
+            "--lane-capacity",
+            "64",
             "--batch-size",
             "8",
             "--collect-chunk",
@@ -258,8 +258,8 @@ def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
             "2",
             "--offline-updates",
             "5",
-            "--capacity",
-            "32",
+            "--lane-capacity",
+            "16",
             "--batch-size",
             "8",
             "--update-chunk",
@@ -354,7 +354,7 @@ def test_worker_shutdown_precedes_environment_close(monkeypatch):
 
 def test_online_single_transition_can_fill_large_batch():
     args = make_config(
-        envs=1, capacity=3, steps=1, batch_size=8,
+        envs=1, lane_capacity=3, steps=1, batch_size=8,
         collect_chunk=1, update_chunk=1,
     )
     result = train(args, lambda _: None)

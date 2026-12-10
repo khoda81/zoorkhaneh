@@ -22,7 +22,7 @@ def assert_tree_equal(a, b):
 @pytest.mark.parametrize("mutable", [False, True])
 def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
     args = make_config(
-        gamma=0.99, device="cpu", envs=2, capacity=16,
+        gamma=0.99, device="cpu", envs=2, lane_capacity=8,
         mutable_replay=mutable, batch_size=4, update_chunk=2,
     )
     from zoorkhaneh.models.mlp import make_policy
@@ -32,7 +32,7 @@ def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
     with jax.default_device(cpu):
         state = learner.init(model, opt, jax.random.key(42))
         obs = jnp.zeros((2, 4))
-        memory = replay.append(replay.init(obs, 16, (), np.int32), replay.Step(
+        memory = replay.append(replay.init(obs, 8, (), np.int32), replay.Step(
             jnp.zeros(2, jnp.int32), jnp.ones(2), obs + 1,
             jnp.zeros(2, bool), jnp.zeros(2, bool), jnp.ones(2, bool),
         ))
@@ -57,7 +57,7 @@ def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
 
 
 def test_restart_lanes_preserves_old_successor_and_no_fake_transition():
-    memory = replay.init(jnp.zeros((2, 1)), 8, (), np.int32)
+    memory = replay.init(jnp.zeros((2, 1)), 4, (), np.int32)
     for n in range(7):
         obs = jnp.full((2, 1), n + 1, dtype=jnp.float32)
         memory = replay.append(memory, replay.Step(
@@ -88,7 +88,7 @@ def test_online_resume_and_actor_warm_start(tmp_path, mutable, monkeypatch):
     path = str(tmp_path / "run.ckpt")
     actor = str(tmp_path / "actor.npz")
     args = make_config(
-        gamma=0.99, device="cpu", envs=2, capacity=128, steps=64,
+        gamma=0.99, device="cpu", envs=2, lane_capacity=64, steps=64,
         batch_size=4, collect_chunk=4, update_chunk=2,
         eval_episodes=0, mutable_replay=mutable, checkpoint_path=path,
         checkpoint_every=16, actor_path=actor,
@@ -100,7 +100,7 @@ def test_online_resume_and_actor_warm_start(tmp_path, mutable, monkeypatch):
     assert checkpoint.metadata(path)["config"]["seed"] == first["seed"]
     resumed = parse_train_config(["--resume", path, "--steps", "128"])
     assert resumed.model == args.model
-    assert resumed.capacity == 128 and resumed.mutable_replay == mutable
+    assert resumed.lane_capacity == 64 and resumed.mutable_replay == mutable
     result = train(resumed, lambda _: None)
     assert result["env_steps"] == 128
     assert result["updates"] > first["updates"]
@@ -132,7 +132,7 @@ def test_offline_resume_exact_budget(tmp_path):
     )
     replay_io.save(demo, batch, "CartPole-v1")
     args = make_config(
-        gamma=0.99, device="cpu", envs=2, capacity=32, batch_size=4,
+        gamma=0.99, device="cpu", envs=2, lane_capacity=16, batch_size=4,
         update_chunk=2, offline_updates=5, load_replay=(demo,),
         eval_episodes=0, checkpoint_path=path, checkpoint_every=2,
     )
@@ -164,7 +164,7 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
         anchor: tuple
 
     cpu = jax.devices("cpu")[0]
-    args = make_config(gamma=0.99, device="cpu", envs=2, capacity=16)
+    args = make_config(gamma=0.99, device="cpu", envs=2, lane_capacity=8)
     policy = make_policy(gym.spaces.Box(-np.inf, np.inf, (4,)), 2)
     optimizer = optax.adam(args.lr)
     with jax.default_device(cpu):
@@ -177,7 +177,7 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
         grads = jax.tree.map(jnp.ones_like, legacy)
         _, moments = optimizer.update(grads, optimizer.init(legacy), legacy)
         old_state = learner.State(legacy, moments, template.key)
-        memory = replay.init(jnp.zeros((2, 4)), 16, (), np.int32)
+        memory = replay.init(jnp.zeros((2, 4)), 8, (), np.int32)
         path = tmp_path / "old.ckpt"
         checkpoint.save(path, args, old_state, memory, checkpoint.Counters())
         with np.load(path, allow_pickle=False) as archive:
@@ -197,6 +197,7 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
         arrays.pop("replay_7")
         arrays.update({f"replay_{i}": value for i, value in enumerate(old_values)})
         config = asdict(args)
+        config["capacity"] = config.pop("lane_capacity") * args.envs
         config.pop("model")
         config.update(critic="latent", architecture="silu", hidden=[64, 64],
                       latent_dim=1, initializer="native", detach_value=False,
@@ -216,3 +217,14 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
         assert int(ring.index.cursor) == 7
         for a, b in zip(jax.tree.leaves(restored.optimizer), jax.tree.leaves(moments)):
             np.testing.assert_array_equal(a, b)
+
+
+def test_flat_checkpoint_legacy_capacity_config():
+    from dataclasses import asdict
+
+    args = make_config(envs=8, lane_capacity=8192)
+    config = asdict(args)
+    config["capacity"] = config.pop("lane_capacity") * args.envs
+    migrated = checkpoint.saved_config({"format": 3, "config": config})
+    assert migrated["lane_capacity"] == 8192
+    assert "capacity" not in migrated
