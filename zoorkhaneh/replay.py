@@ -143,7 +143,7 @@ def append(memory: Replay, step: Step) -> Replay:
         Index(
             i.edge.at[dst].set(EMPTY).at[src].set(_edge(step)),
             (i.cursor + 1) % capacity,
-            jnp.minimum(i.extent + 1, capacity // lanes),
+            jnp.minimum(i.extent, capacity // lanes - 1) + 1,
             i.lanes,
             i.size + step.valid.sum(dtype=jnp.int32) - evicted,
         ),
@@ -172,7 +172,7 @@ def append_ref(memory: Replay[jax.Ref], step: Step) -> None:
     s.act[src] = step.act
     s.reward[dst] = jnp.where(step.valid, s.reward[src] + step.reward, 0.0)
     i.cursor[...] = (i.cursor[...] + 1) % capacity
-    i.extent[...] = jnp.minimum(i.extent[...] + 1, capacity // lanes)
+    i.extent[...] = jnp.minimum(i.extent[...], capacity // lanes - 1) + 1
     i.size[...] = i.size[...] + step.valid.sum(dtype=jnp.int32) - evicted
 
 
@@ -204,7 +204,7 @@ def sample_indices(
     starts = random.randint(sub, (batch_size,), 0, bound, dtype=jnp.int32)
     offsets = jnp.arange(temporal_size + 1, dtype=jnp.uint32) % bound.astype(jnp.uint32)
     logical = ((starts[:, None].astype(jnp.uint32) + offsets) % bound.astype(jnp.uint32)).astype(jnp.int32)
-    return key, (logical // extent) * (capacity // lanes) + logical % extent
+    return key, logical + (logical // extent) * (capacity // lanes - extent)
 
 
 def gather(memory: Memory, indices: jax.Array) -> TemporalBatch:

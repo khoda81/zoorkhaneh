@@ -20,6 +20,7 @@ def main() -> None:
     p.add_argument("--capacity", type=int, required=True)
     p.add_argument("--lanes", type=int, required=True)
     p.add_argument("--batch-size", type=int, required=True)
+    p.add_argument("--temporal-size", type=int, default=1)
     p.add_argument("--chunk", type=int, required=True)
     p.add_argument("--iterations", type=int, required=True)
     p.add_argument("--update-chunk", type=int, required=True)
@@ -52,13 +53,13 @@ def main() -> None:
             jnp.zeros((*shape, 33)),
             closed,
             jnp.zeros(shape, bool),
-            jnp.zeros((*shape, 33)),
+            jnp.ones(shape, bool),
         )
         model = make_policy(gym.spaces.Box(-jnp.inf, jnp.inf, (33,)), 6)
         opt = optax.adam(args.lr)
         state = learner.init(model, opt, key)
         update = learner.compile_updates(
-            model, opt, args.gamma, args.batch_size, args.update_chunk
+            model, opt, args.gamma, args.batch_size, args.update_chunk, args.temporal_size
         )
         # Populate the ring before timing. Compilation excluded.
         for _ in range((args.capacity // args.lanes + args.chunk - 1) // args.chunk):
@@ -76,7 +77,7 @@ def main() -> None:
         @jax.jit
         def draws(key, memory):
             return jax.lax.scan(
-                lambda k, _: replay.sample(memory, k, args.batch_size),
+                lambda k, _: replay.sample(memory, k, args.batch_size, args.temporal_size),
                 key,
                 None,
                 length=16,
@@ -101,7 +102,7 @@ def main() -> None:
         print("update chunk", args.update_chunk)
         print("learner updates", total_updates)
         print("learner updates/s", total_updates / elapsed)
-        print("learner samples/s", total_updates * args.batch_size / elapsed)
+        print("learner samples/s", total_updates * args.batch_size * args.temporal_size / elapsed)
 
 
 if __name__ == "__main__":

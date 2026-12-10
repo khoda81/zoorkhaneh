@@ -33,7 +33,7 @@ COMPATIBLE = (
 
 def _metadata(archive) -> dict:
     meta = json.loads(archive["metadata"].item())
-    if meta["format"] not in (1, 2):
+    if meta["format"] not in (1, 2, 3):
         raise ValueError("unsupported checkpoint format")
     return meta
 
@@ -89,7 +89,7 @@ def save(
     if args.mutable_replay:
         memory = replay.snapshot_refs(memory)
     meta = {
-        "format": 2, "config": asdict(args), "counters": asdict(counters),
+        "format": 3, "config": asdict(args), "counters": asdict(counters),
         "key_impl": str(jax.random.key_impl(state.key)),
     }
     leaves = jax.tree.leaves((state.params, state.optimizer))
@@ -138,13 +138,42 @@ def restore(
         key = jax.random.wrap_key_data(
             jax.device_put(archive["key"], device), impl=meta["key_impl"]
         )
-        shape = (args.capacity // args.envs, args.envs)
-        specs = (
-            (shape, np.uint8), ((args.envs,), np.int32),
-            ((), np.int32), ((), np.int32),
-            ((*shape, obs_dim), np.float32), ((*shape, *action_shape), action_dtype),
-            (shape, np.float32),
-        )
-        values = [array(f"replay_{i}", s, d) for i, (s, d) in enumerate(specs)]
-        memory = replay.Replay(replay.Index(*values[:4]), replay.Storage(*values[4:]))
+        if meta["format"] == 3:
+            shape = (args.capacity,)
+            specs = (
+                (shape, np.uint8), ((), np.int32), ((), np.int32),
+                ((), np.int32), ((), np.int32),
+                ((*shape, obs_dim), np.float32), ((*shape, *action_shape), action_dtype),
+                (shape, np.float32),
+            )
+            values = [array(f"replay_{i}", s, d) for i, (s, d) in enumerate(specs)]
+            memory = replay.Replay(replay.Index(*values[:5]), replay.Storage(*values[5:]))
+            if int(memory.index.lanes) != args.envs:
+                raise ValueError("checkpoint replay lane count does not match configuration")
+        else:
+            # Old time-major rings had independent head positions. Rotate
+            # each lane to end at its live node, then flatten lane-major.
+            # All valid edges and their exact stored cumulative rewards survive.
+            shape = (args.capacity // args.envs, args.envs)
+            specs = (
+                (shape, np.uint8), ((args.envs,), np.int32),
+                ((), np.int32), ((), np.int32),
+                ((*shape, obs_dim), np.float32), ((*shape, *action_shape), action_dtype),
+                (shape, np.float32),
+            )
+            edge, head, extent, size, obs, act, reward = [
+                array(f"replay_{i}", s, d) for i, (s, d) in enumerate(specs)
+            ]
+            del extent
+            spacing = shape[0]
+            rows = (np.asarray(head)[:, None] + np.arange(spacing)) % spacing
+            lanes = np.arange(args.envs)[:, None]
+            def flatten(x):
+                host = np.asarray(x)
+                return host[rows, lanes].reshape((args.capacity, *host.shape[2:]))
+            memory = jax.device_put(replay.Replay(
+                replay.Index(flatten(edge), np.int32(spacing - 1), np.int32(spacing),
+                             np.int32(args.envs), np.asarray(size)),
+                replay.Storage(flatten(obs), flatten(act), flatten(reward)),
+            ), device)
     return learner.State(params, optimizer, key), memory, counters

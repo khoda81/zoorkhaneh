@@ -24,7 +24,7 @@ class TrainingProgress:
             None
             if self.offline
             else tqdm(
-                total=((args.steps + args.envs - 1) // args.envs) * args.envs,
+                total=args.steps,
                 desc=args.env + " collection",
                 unit="step",
                 position=0,

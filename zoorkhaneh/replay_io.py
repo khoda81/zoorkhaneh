@@ -74,21 +74,26 @@ def load(path: str | PathLike[str], env_id: str) -> replay.Batch[np.ndarray]:
 
 
 def export(memory: replay.Replay) -> replay.Batch[np.ndarray]:
-    """Export every valid edge once, in chronological order within each lane."""
+    """Export valid edges in chronological order within each collector stream.
+
+    Terminal successors are intentionally absent in the ring; export zero
+    placeholders (the archive's bootstrap flag declares them irrelevant).
+    """
     i, s = jax.device_get(memory)
-    n, lanes = i.edge.shape
-    lane, offset = np.where(
-        i.edge[((i.head[:, None] + np.arange(n)) % n), np.arange(lanes)[:, None]]
-        & replay.LINK_BIT
-    )
-    row = (i.head[lane] + offset) % n
-    dst = (row + 1) % n
+    capacity = len(i.edge)
+    lanes = int(i.lanes)
+    spacing = capacity // lanes
+    positions = (
+        int(i.cursor) + 1 + np.arange(lanes, dtype=np.int64)[:, None] * spacing
+        + np.arange(spacing)
+    ) % capacity
+    src = positions[(i.edge[positions] & replay.LINK_BIT) != 0]
+    dst = (src + 1) % capacity
+    bootstrap = (i.edge[src] & replay.BOOTSTRAP_BIT) != 0
+    next_obs = np.where(bootstrap[:, None], s.obs[dst], 0.0)
     return replay.Batch(
-        s.obs[row, lane],
-        s.act[row, lane],
-        s.reward[dst, lane] - s.reward[row, lane],
-        (i.edge[row, lane] & replay.BOOTSTRAP_BIT) != 0,
-        s.obs[dst, lane],
+        s.obs[src], s.act[src], s.reward[dst] - s.reward[src],
+        bootstrap, next_obs,
     )
 
 
@@ -101,10 +106,10 @@ def seed(
     discrete: bool,
     device: jax.Device,
 ) -> replay.Replay:
-    """Pack archived edges into a new ring, leaving fresh live heads.
+    """Pack archived edges, aligning all live heads at one common cursor.
 
-    Adjacent matching observations share a node. Every discontinuity gets
-    its own unlinked endpoint; no fictitious transitions are introduced.
+    Terminal successors share the next source/reset node. Bootstrapping
+    discontinuities require an endpoint followed by an invalid edge.
     """
     obs, act, reward, bootstrap, next_obs = _validate(batch)
     initial_obs = np.asarray(initial_obs, np.float32)
@@ -120,47 +125,53 @@ def seed(
         raise ValueError(f"act: expected action shape {action_shape}, got {act.shape[1:]}")
     if discrete and (np.any(act < 0) or np.any(action_dim <= act)):
         raise ValueError(f"act: expected indices in [0, {action_dim}), got range [{act.min()}, {act.max()}]")
-    n = capacity // lanes
-    shape = (n, lanes)
-    edge = np.zeros(shape, np.uint8)
+    spacing = capacity // lanes
+    edge = np.zeros(capacity, np.uint8)
     storage = replay.Storage(
-        np.zeros((*shape, *obs.shape[1:]), np.float32),
-        np.zeros((*shape, *act.shape[1:]), act.dtype),
-        np.zeros(shape, np.float32),
+        np.zeros((capacity, *obs.shape[1:]), np.float32),
+        np.zeros((capacity, *act.shape[1:]), act.dtype),
+        np.zeros(capacity, np.float32),
     )
-    head = np.empty(lanes, np.int32)
+    segments = []
+    cursor = 0
     for lane, indices in enumerate(np.array_split(np.arange(len(reward)), lanes)):
-        cursor = 0
+        gaps = np.zeros(len(indices), bool)
         if len(indices):
-            # Split only at discontinuities; terminal edges never share a reset.
-            split = (
-                np.flatnonzero(
-                    ~bootstrap[indices[:-1]]
-                    | np.any(next_obs[indices[:-1]] != obs[indices[1:]], axis=1)
-                )
-                + 1
+            gaps[1:] = (
+                bootstrap[indices[:-1]]
+                & np.any(next_obs[indices[:-1]] != obs[indices[1:]], axis=1)
             )
-            for chain in np.split(indices, split):
-                end = cursor + len(chain)
-                if n <= end + 1:
-                    raise ValueError(
-                        f"replay archive does not fit in lane {lane}: "
-                        f"needs at least {end + 2} nodes, has {n}; increase --capacity"
-                    )
-                storage.obs[cursor:end, lane] = obs[chain]
-                storage.obs[end, lane] = next_obs[chain[-1]]
-                storage.act[cursor:end, lane] = act[chain]
-                storage.reward[cursor + 1 : end + 1, lane] = np.cumsum(
-                    reward[chain], dtype=np.float64
-                )
-                edge[cursor:end, lane] = np.where(
-                    bootstrap[chain], replay.LINKED, replay.TERMINAL
-                )
-                cursor = end + 1
-        storage.obs[cursor, lane] = initial_obs[lane]
-        head[lane] = (cursor + 1) % n
-    extent = np.asarray(
-        max(1, int(np.max(np.where(head == 0, n, head)))), dtype=np.int32
-    )
-    index = replay.Index(edge, head, extent, np.asarray(len(reward), dtype=np.int32))
+            positions = np.arange(len(indices)) + np.cumsum(gaps)
+            end = int(positions[-1]) + 1 + int(bootstrap[indices[-1]])
+        else:
+            positions = np.empty(0, np.int64)
+            end = 0
+        if spacing <= end:
+            raise ValueError(
+                f"replay archive does not fit in lane {lane}: "
+                f"needs at least {end + 1} nodes, has {spacing}; increase --capacity"
+            )
+        cursor = max(cursor, end)
+        segments.append((indices, gaps, positions, end))
+
+    for lane, (indices, gaps, positions, end) in enumerate(segments):
+        base = lane * spacing
+        live = base + cursor
+        storage.obs[live] = initial_obs[lane]
+        if not len(indices):
+            continue
+        src = base + cursor - end + positions
+        storage.obs[src] = obs[indices]
+        storage.act[src] = act[indices]
+        edge[src] = np.where(bootstrap[indices], replay.LINKED, replay.TERMINAL)
+        # Rebase at invalid edges. Terminal edges must retain the reward
+        # prefix even if the successor observation belongs to a reset.
+        for chain in np.split(np.arange(len(indices)), np.flatnonzero(gaps)):
+            prefix = np.concatenate(([0.0], np.cumsum(reward[indices[chain]], dtype=np.float64)))
+            storage.reward[src[chain]] = prefix[:-1]
+            storage.reward[src[chain] + 1] = prefix[1:]
+        endpoints = np.concatenate((gaps[1:], bootstrap[indices[-1:]]))
+        storage.obs[src[endpoints] + 1] = next_obs[indices[endpoints]]
+    index = replay.Index(edge, np.int32(cursor), np.int32(cursor + 1),
+                         np.int32(lanes), np.int32(len(reward)))
     return jax.device_put(replay.Replay(index, storage), device)
