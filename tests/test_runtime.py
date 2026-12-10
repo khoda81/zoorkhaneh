@@ -45,6 +45,8 @@ def test_async_cpu_smoke(mutable_replay, tmp_path):
             "128",
             "--batch-size",
             "8",
+            "--temporal-size",
+            "4",
             "--collect-chunk",
             "4",
             "--update-chunk",

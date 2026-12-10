@@ -2,7 +2,7 @@
 
 JAX-native asynchronous RL runtime. The only learner is the Gaussian
 latent-conditioned discrete action-value network, with full one-step
-Bellman residual gradients and a shared latent at both transition endpoints.
+Bellman residual gradients and a shared latent across each temporal window.
 Historical algorithms and their experiments remain in Git history.
 
 ## Run
@@ -23,7 +23,12 @@ New runs require explicit experiment and runtime parameters, including
 --collect-chunk, --update-chunk, --publish-seconds and --log-seconds.
 One environment lane is the default; device selection defaults to JAX's automatic backend.
 Collection samples the latent-conditioned policy without epsilon exploration or warmup.
-Learning requires at least one valid transition; sampling is with replacement.
+Learning requires at least one valid transition; window starts are sampled
+with replacement. --temporal-size (default 1) controls the number of
+one-step residuals per window; batch-size counts independent windows.
+The learner evaluates T+1 observations for T residuals, masking invalid
+edges and suppressing bootstrap at termination. Loss is averaged over all
+candidate edges, including zero contributions from invalid ones.
 Online runs require --steps; offline runs require --offline-updates instead.
 Evaluation is opt-in (--eval-episodes, optionally --eval-every).
 Checkpoints are final-only unless --checkpoint-every is supplied.
@@ -51,7 +56,7 @@ dataclass operations (asdict, replace) continue to work.
   Supply any importable module with make_policy(observation_space, num_actions).
 - learner.py: compiled update chunks, gradients and optimizer state.
 - collector.py: CPU environments and independent inference snapshots.
-- replay.py: device-resident node ring, uniform IID rejection sampling.
+- replay.py: flat device-resident node ring, rejection-free temporal sampling.
 - trainer.py: reusable orchestration; replay has no dependency on the behavior policy.
 - actor_io.py, checkpoint.py, replay_io.py: separate persistence formats.
 - progress.py: reporting.
@@ -116,10 +121,18 @@ a version-1 compatibility path. Other legacy layouts require the old
 branch or explicit conversion. Only load trusted checkpoints/snapshots
 because model module names identify executable Python code.
 
-Replay archives (--load-replay, repeatable; --save-replay) remain
-unchanged. For frozen replay, --offline-updates gives the total learner
+Replay archives (--load-replay, repeatable; --save-replay) keep their
+portable format. Terminal next_obs is now a zero placeholder since terminal
+observations are not retained; bootstrapping successors are preserved.
+The new flat ring has equally spaced heads advancing one node per tick.
+A terminal step stores the reset observation with the cumulative reward
+carried forward; a nonterminal truncation stores the real successor and
+uses a single invalid reset tick to rebase the cumulative reward. Reported
+environment steps count actual actions, not padding ticks.
+Version 3 checkpoints store the flat ring; versions 1 and 2 are migrated
+by rotating each legacy lane and flattening it without discarding edges. For frozen replay, --offline-updates gives the total learner
 update budget. Replay capacity counts nodes, including resets, and must
-be divisible by lanes. Truncation still bootstraps.
+be divisible by the number of collectors. Truncation still bootstraps.
 
 ## Tests
 
@@ -127,3 +140,15 @@ be divisible by lanes. Truncation still bootstraps.
     uv run --extra cuda python -m benchmarks.replay --device gpu --gamma 0.99 --lr 0.003 --capacity 1000000 --lanes 32 --batch-size 256 --chunk 32 --iterations 100 --update-chunk 16
 
 The scheduling/collector topology is unchanged by the configuration refactor.
+
+
+## Cumulative reward precision
+
+    uv run python -m benchmarks.reward_precision --steps 100000 --seed 0 --env CartPole-v1 --env Pendulum-v1
+    uv run --extra lunar python -m benchmarks.reward_precision --steps 100000 --seed 0 --env LunarLander-v3
+
+The probe compares recovered float32 immediate rewards with their original
+float32 values on random-policy trajectories. It reports both the previous
+per-episode rebasing and the new truncation-only rebasing. Errors depend on
+policy, reward distribution and the number of transitions between invalid
+edges. A ring wrap does not reset cumulative rewards.
