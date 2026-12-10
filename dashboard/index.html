@@ -13,7 +13,7 @@ h1{font-size:26px;margin:0 0 5px}h2{font-size:15px;margin:0 0 12px}p{color:var(-
 .track{height:5px;background:var(--line);border-radius:4px;margin-top:12px;overflow:hidden}.track div{height:100%;background:var(--cyan);width:0}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}.wide{grid-column:1/-1}
 .legend{display:flex;gap:16px;color:var(--muted);font-size:12px;margin:8px 0}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
-#errors{white-space:pre-wrap;color:var(--orange);margin-top:12px}a{color:var(--cyan)}
+form{display:flex;flex-wrap:wrap;align-items:end;gap:12px}form label{display:grid;gap:6px;color:var(--muted)}input,button{font:inherit;border:1px solid var(--line);border-radius:6px;padding:8px 12px;background:var(--bg);color:var(--ink)}button:enabled{cursor:pointer}button:disabled,input:disabled{opacity:.5}#errors{white-space:pre-wrap;color:var(--orange);margin-top:12px}a{color:var(--cyan)}
 @media(max-width:800px){main{padding:15px}.cards{grid-template-columns:1fr 1fr}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.value{font-size:22px}}
 </style></head>
 <body><main><header><div><h1>Cerberus</h1><p id="env">Live training monitor</p></div><div id="health">Connecting…</div></header>
@@ -23,6 +23,12 @@ h1{font-size:26px;margin:0 0 5px}h2{font-size:15px;margin:0 0 12px}p{color:var(-
 <div class="card"><div class="label">Replay</div><div class="value" id="replay">—</div><div class="sub">valid edges</div></div>
 <div class="card"><div class="label">Bellman residual loss</div><div class="value" id="loss">—</div><div class="sub">latest reported chunk</div></div>
 </section>
+<section class="panel" style="margin-top:14px"><h2>Training control</h2>
+<p id="configured">Configured target —</p>
+<form id="control"><label>Remaining updates (from latest completed count)<input id="remaining-input" type="text" inputmode="numeric" pattern="[0-9]+" required disabled></label>
+<button id="apply" type="submit" disabled>Set remaining</button><button id="pause" type="button" disabled>Pause</button>
+<a id="download" href="http://127.0.0.1:8080/policy">Download policy (.npz)</a></form>
+<p id="control-message" role="status"></p></section>
 <section class="grid">
 <div class="panel"><h2>Training loss</h2><div id="loss-chart"></div></div>
 <div class="panel"><h2>Optimizer throughput</h2><div id="speed-chart"></div></div>

@@ -14,7 +14,8 @@ pub type Request = SyncSender<Option<Snapshot>>;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 fn reply(stream: &mut TcpStream, status: &str, body: &[u8]) -> io::Result<()> {
-    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", body.len())?;
+    let disposition = if status == "200 OK" { "Content-Disposition: attachment; filename=actor.npz\r\n" } else { "" };
+    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{disposition}Connection: close\r\n\r\n", body.len())?;
     stream.write_all(body)
 }
 

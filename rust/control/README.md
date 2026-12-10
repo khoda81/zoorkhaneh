@@ -175,9 +175,9 @@ path has been verified and its remaining features migrated.
 
 ## Live dashboard
 
-The dashboard is a read-only Bun/TypeScript browser application. No Python
+The dashboard is a Bun/TypeScript browser application. No Python
 dashboard process, HTTP telemetry proxy, polling, or policy evaluation.
-The browser subscribes directly to the public trainer_status table over
+The browser subscribes directly to the public trainer_status and trainer_config tables over
 SpacetimeDB's WebSocket SDK. Generate bindings using the module built above:
 
     cd dashboard
@@ -187,7 +187,12 @@ SpacetimeDB's WebSocket SDK. Generate bindings using the module built above:
 
 Open http://localhost:8090. The optional query parameters uri and database
 select the SpacetimeDB server and database (defaults: ws://127.0.0.1:3000,
-zoorkhaneh). The development server serves frontend assets only. For static
+zoorkhaneh). Set remaining updates relative to the latest reported completed
+count or pause via the existing set_target reducer. Already submitted chunks
+are never canceled; a concurrent advance may reduce the actual remaining work.
+The policy download links directly to the trainer /policy endpoint (override
+with the policy query parameter). Optimizer-inclusive snapshots are not yet
+supported by the trainer. The development server serves frontend assets only. For static
 hosting, run bun run build and serve dashboard/dist. No trainer credential
 is embedded in the frontend. The database is a trusted local prototype.
 

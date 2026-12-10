@@ -10,6 +10,27 @@ const $ = (id: string) => document.getElementById(id)!;
 const fmt = (n: number | bigint | null) => n == null ? "—" : n.toLocaleString("en-US", { maximumFractionDigits: 0 });
 const history = new History();
 let connected = false;
+let configuredTarget: bigint | undefined;
+let submitting = false;
+const remainingInput = $("remaining-input") as HTMLInputElement;
+const applyButton = $("apply") as HTMLButtonElement;
+const pauseButton = $("pause") as HTMLButtonElement;
+const download = $("download") as HTMLAnchorElement;
+const policyUrl = new URL(params.get("policy") ?? "http://127.0.0.1:8080/policy", location.href);
+if (policyUrl.protocol === "http:" || policyUrl.protocol === "https:") download.href = policyUrl.href;
+function controls() {
+  const row = history.points.at(-1);
+  const ready = connected && configuredTarget !== undefined && !submitting;
+  remainingInput.disabled = applyButton.disabled = !ready || !hasRow;
+  pauseButton.disabled = !ready;
+  const remaining = configuredTarget !== undefined && row && hasRow
+    ? (configuredTarget > row.completedUpdates ? configuredTarget - row.completedUpdates : 0n) : null;
+  $("configured").textContent = "Configured target " + fmt(configuredTarget ?? null) + " · remaining " + fmt(remaining);
+}
+function config(value: bigint | undefined) {
+  configuredTarget = value;
+  controls();
+}
 let hasRow = false;
 let scheduled = false;
 let rendering = false;
@@ -18,7 +39,8 @@ let dirty = false;
 function health() {
   const row = history.points.at(-1);
   $("health").textContent = !connected ? "Disconnected" : !hasRow || !row ? "Waiting for trainer" :
-    row.completedUpdates >= row.targetUpdates ? "Trainer idle · live" : "Trainer active · live";
+    row.completedUpdates >= row.targetUpdates ? "Last report: idle · connected" : "Last report: active · connected";
+  controls();
 }
 function fail(error: unknown) {
   connected = false;
@@ -78,6 +100,7 @@ function receive(row: Status) {
 function applied(conn: DbConnection) {
   connected = true;
   $("errors").textContent = "";
+  config(conn.db.trainerConfig.iter().next().value?.targetUpdates);
   const row = conn.db.trainerStatus.iter().next().value;
   hasRow = row !== undefined;
   if (row) receive(row);
@@ -94,12 +117,42 @@ const conn = DbConnection.builder()
     connection.db.trainerStatus.onInsert((_ctx, row) => receive(row));
     connection.db.trainerStatus.onUpdate((_ctx, _old, row) => receive(row));
     connection.db.trainerStatus.onDelete(() => { hasRow = false; invalidate(); });
+    connection.db.trainerConfig.onInsert((_ctx, row) => config(row.targetUpdates));
+    connection.db.trainerConfig.onUpdate((_ctx, _old, row) => config(row.targetUpdates));
+    connection.db.trainerConfig.onDelete(() => config(undefined));
     connection.subscriptionBuilder()
       .onApplied(() => applied(connection))
-      .onError(ctx => fail(ctx.event))
-      .subscribe("SELECT * FROM trainer_status");
+      .onError((_ctx, error) => fail(error))
+      .subscribe(["SELECT * FROM trainer_status", "SELECT * FROM trainer_config"]);
   })
   .onConnectError((_ctx, error) => fail(error))
   .onDisconnect((_ctx, error) => fail(error))
   .build();
-window.addEventListener("pagehide", event => { if (!event.persisted) conn.disconnect(); });
+async function setTarget(targetUpdates: bigint) {
+  if (!connected || submitting || configuredTarget === undefined) return;
+  if (targetUpdates < 0n || targetUpdates > (1n << 64n) - 1n) {
+    $("control-message").textContent = "Target is outside the unsigned 64-bit range.";
+    return;
+  }
+  submitting = true;
+  controls();
+  try {
+    await conn.reducers.setTarget({ targetUpdates });
+    $("control-message").textContent = "Target accepted: " + fmt(targetUpdates);
+  } catch (error) {
+    $("control-message").textContent = String(error);
+  } finally {
+    submitting = false;
+    controls();
+  }
+}
+$("control").addEventListener("submit", event => {
+  event.preventDefault();
+  const row = history.points.at(-1);
+  if (!hasRow || !row || !/^[0-9]+$/.test(remainingInput.value)) return;
+  void setTarget(row.completedUpdates + BigInt(remainingInput.value));
+});
+pauseButton.addEventListener("click", () => { void setTarget(0n); });
+window.addEventListener("pagehide", event => {
+  if (!event.persisted) { try { conn.disconnect(); } catch { /* already disconnected */ } }
+});
