@@ -20,7 +20,7 @@ class TrainConfig:
     """Asynchronous CPU collection and device-resident discrete learning."""
 
     env: str = "CartPole-v1"
-    # Importable Python module exposing make_policy(obs_shape, num_actions).
+    # Importable Python module exposing make_policy(observation_space, num_actions).
     model: str = "zoorkhaneh.models.mlp"
     envs: int = 8
     device: Device = "gpu"
