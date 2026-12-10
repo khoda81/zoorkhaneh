@@ -50,8 +50,7 @@ long target is active, stop the database and verify that completed updates have 
 
 This is not yet a persistent trainer identity: restarting the daemon resets
 local update counters, while the database target survives. Reset target to zero
-before starting a new process if needed. No live ingestion or snapshot commands
-yet. Ctrl+C terminates the daemon without saving a snapshot.
+before starting a new process if needed. No snapshot commands yet. Ctrl+C terminates the daemon without saving a snapshot.
 
 
 ## Replay head lifecycle
@@ -73,4 +72,51 @@ Sampling is uniform over the whole capacity, including empty cells. Sparse
 archive preloads can therefore have many masked candidates; benchmark before
 adding an occupancy-aware sampler. The original CLI --lane-capacity currently
 means total capacity in the native single-buffer path; the legacy Python
-orchestrator still uses its old synchronized layout. No network ingestion yet.
+orchestrator still uses its old synchronized layout. TCP ingestion is available in the daemon.
+
+
+## TCP experience ingestion (v1)
+
+The daemon listens on 127.0.0.1:8081 by default. Override with
+ZOORKHANEH_EXPERIENCE_ADDR if needed. This is a trusted local prototype:
+no authentication or TLS. No SpacetimeDB schema changes are required.
+
+Start the daemon with --init-actor but without --load-replay to create
+empty replay. Training waits for valid experience even if the target is
+positive. In another terminal:
+
+    uv run python -m scripts.send_replay --archive demo.npz
+
+Then set a training target as usual. Inspect trainer_status.replay_size
+to observe ingestion. Successful sending is not a commit acknowledgement.
+
+Each TCP connection is one logical stream. The trainer sends this schema
+once on connection, in order (all integers little-endian):
+
+    magic: b"ZKEX\\x01" (5 bytes)
+    environment: u16 byte length followed by UTF-8 bytes
+    observation shape: u8 rank followed by rank u32 dimensions
+    discrete action count: u32
+
+The client compares against its own schema, then sends one byte 1 to
+accept (otherwise close). v1 fixes the observation dtype to float32
+little-endian, C-contiguous, and action dtype to scalar int32. Each
+subsequent message contains:
+
+    observation: product(shape) * 4 bytes
+    edge: u8 (0 = unlink, 2 = terminal, 3 = bootstrappable)
+    if edge != 0: action i32, immediate reward f32
+
+The first message must be unlink. Terminal observations can be the reset
+observation; a truncation is a bootstrappable message followed by unlink.
+The final terminal message in an archive uses an irrelevant zero node.
+A disconnect ends the chain, including on malformed or partial messages.
+No client-specified tensor sizes or executable serialization are accepted.
+Bounds: 32 concurrent connections, 1 MiB per observation, approximately
+8 MiB queued payloads (at most 256 events). The trainer coalesces up to
+256 events at a scheduling boundary. TCP backpressure applies when full.
+The server does not acknowledge individual writes; connection closure is
+not proof that every accepted message has been processed.
+
+Future transports can carry the same node/edge representation. No shared
+memory or policy transfer implemented yet.

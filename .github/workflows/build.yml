@@ -20,6 +20,11 @@ jobs:
           enable-cache: true
       - run: uv sync
       - run: rustup toolchain install stable --profile minimal
+      - name: Test TCP framing and connection lifecycle
+        run: |
+          export PYO3_PYTHON="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
+          export LD_LIBRARY_PATH="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))'):${LD_LIBRARY_PATH:-}"
+          cargo test --locked -p zoorkhaneh-runtime --lib
       - run: uv run --no-sync pytest -q tests/test_embedding.py
         env:
           ZOORKHANEH_TEST_RUST: "1"

@@ -86,3 +86,19 @@ def test_launcher_uses_active_python_environment(monkeypatch):
     source = Path(run_rust.__file__).resolve().parents[1]
     assert str(source) in paths
     assert captured["PYO3_PYTHON"] == sys.executable
+
+
+def test_empty_native_trainer_accepts_experience(offline_args):
+    start = offline_args.index("--load-replay")
+    args = offline_args[:start] + offline_args[start + 2:]
+    engine, _ = run_rust.create_trainer(args)
+    assert engine.replay.size == 0
+    stream = engine.replay.open_stream()
+    obs = np.zeros(4, dtype="<f4").tobytes()
+    run_rust.append_experience(engine.replay, [
+        (stream, obs, 0, 0, 0.0),
+        (stream, obs, 3, 1, 1.0),
+    ])
+    engine.replay.close_stream(stream)
+    assert engine.replay.size == 1
+    jax.block_until_ready(engine.update(1))
