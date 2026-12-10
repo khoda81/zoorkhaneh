@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 from jax import random
 
-from ..replay import TemporalBatch
+from ..experience import TemporalBatch
 
 
 class Encoder(Protocol):

@@ -9,7 +9,7 @@ from tempfile import NamedTemporaryFile
 import jax
 import numpy as np
 
-from . import learner, replay
+from .engine import learner, replay
 from .config import TrainConfig
 from .model import legacy_module
 

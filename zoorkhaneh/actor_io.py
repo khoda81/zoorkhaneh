@@ -12,7 +12,7 @@ import gymnasium as gym
 import jax
 import numpy as np
 
-from . import collector
+from .collectors import gymnasium as collector
 from .model import ModelSpec, legacy_module
 
 

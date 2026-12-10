@@ -6,7 +6,7 @@ import jax
 import numpy as np
 from jax.typing import ArrayLike
 
-from . import replay
+from .engine import replay
 
 
 def _validate(batch: replay.Batch[ArrayLike]) -> replay.Batch[np.ndarray]:

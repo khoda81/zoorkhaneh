@@ -1,6 +1,7 @@
 """Legacy experiment orchestration over the standalone learning engine."""
 
 from collections.abc import Callable
+from typing import Any
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import replace
@@ -14,15 +15,17 @@ import jax
 import numpy as np
 import optax
 
-from . import actor_io, checkpoint, collector, learner, replay, replay_io
-from .algorithms.discrete import DiscretePolicy, Parameters
+from . import actor_io, checkpoint, replay_io
+from .collectors import gymnasium as collector
+from .contracts import DiscreteAlgorithm
+from .engine import learner, replay
 from .config import TrainConfig
-from .dispatch import ScanPipeline
+from .engine.dispatch import ScanPipeline
 from .model import ModelSpec
 from .progress import LogRecord
 from .rng import resolve_seed, spawn_seeds
-from .replay_runtime import ReplayRuntime
-from .trainer import Policy, Trainer
+from .engine.replay_runtime import ReplayRuntime
+from .engine.trainer import Policy, Trainer
 
 
 def resolve_run_config(args: TrainConfig) -> TrainConfig:
@@ -38,7 +41,7 @@ def resolve_run_config(args: TrainConfig) -> TrainConfig:
 
 def _initialize(
     args: TrainConfig,
-    policy: DiscretePolicy,
+    policy: DiscreteAlgorithm,
     model: ModelSpec,
     optimizer: optax.GradientTransformation,
     space: gym.spaces.Box,
@@ -187,7 +190,7 @@ def _run_training(
             gamma=args.gamma, batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
     del state, memory
-    def publish_actor(actor: Parameters, version: int) -> collector.ActorSnapshot:
+    def publish_actor(actor: Any, version: int) -> collector.ActorSnapshot:
         snapshot = collector.ActorSnapshot(version, collector.cpu_snapshot(actor, cpu))
         if args.actor_path is not None:
             actor_io.save(args.actor_path, args.env, model, snapshot)
@@ -197,7 +200,7 @@ def _run_training(
         publish_actor(engine.policy_snapshot().params, saved.updates)
     )
 
-    def evaluate_snapshot(actor: Parameters, v: int, steps: int) -> LogRecord:
+    def evaluate_snapshot(actor: Any, v: int, steps: int) -> LogRecord:
         result = collector.evaluate(
             args.env,
             policy,
@@ -209,7 +212,7 @@ def _run_training(
         )
         return dict(result, **{"eval/env_steps": steps, "eval/actor_version": v})
 
-    def evaluate_device_snapshot(actor: Parameters, v: int) -> LogRecord:
+    def evaluate_device_snapshot(actor: Any, v: int) -> LogRecord:
         return evaluate_snapshot(collector.cpu_snapshot(actor, cpu), v, 0)
 
     def log_rollouts() -> None:
