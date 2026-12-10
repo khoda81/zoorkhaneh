@@ -90,13 +90,22 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let listen = match env::var("ZOORKHANEH_EXPERIENCE_ADDR")
+        .unwrap_or_else(|_| "127.0.0.1:8081".into()).parse()
+    {
+        Ok(address) => address,
+        Err(err) => {
+            eprintln!("invalid experience address: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     let target = Arc::new(AtomicU64::new(0));
     let latest = Arc::new(Mutex::new(None));
     let (uri, database) = (args[0].clone(), args[1].clone());
     let (remote_target, remote_status) = (target.clone(), latest.clone());
     thread::spawn(move || control(uri, database, remote_target, remote_status));
 
-    Python::attach(|py| match run(py, &target, chunk, true, None, &args[3..], |s| {
+    Python::attach(|py| match run(py, &target, chunk, true, None, Some(listen), &args[3..], |s| {
         // This lock protects a small copy only. Do not wait even for that.
         if let Ok(mut slot) = latest.try_lock() {
             *slot = Some(s);

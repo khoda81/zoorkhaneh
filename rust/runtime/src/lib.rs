@@ -1,5 +1,11 @@
+mod experience;
+
 use pyo3::prelude::*;
-use pyo3::types::PyList;
+use pyo3::types::{PyBytes, PyList};
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::mpsc::Receiver;
+use experience::{Event, Schema};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -20,6 +26,7 @@ pub fn run(
     chunk: u64,
     persistent: bool,
     output: Option<&str>,
+    listen: Option<SocketAddr>,
     args: &[String],
     mut report: impl FnMut(Status),
 ) -> PyResult<()> {
@@ -31,18 +38,40 @@ pub fn run(
     let trainer = loaded.get_item(0)?;
     let env_id = loaded.get_item(1)?;
     let block = py.import("jax")?.getattr("block_until_ready")?;
+    let replay = trainer.getattr("replay")?;
+    let receiver = if let Some(address) = listen {
+        let spec = trainer.getattr("policy")?.getattr("spec")?;
+        let schema = Schema::new(
+            &env_id.extract::<String>()?,
+            &spec.getattr("obs_shape")?.extract::<Vec<usize>>()?,
+            spec.getattr("num_actions")?.extract()?,
+        )?;
+        Some(experience::listen(address, schema)?)
+    } else {
+        None
+    };
+    let mut streams = HashMap::new();
     let mut status = Status {
-        replay_size: trainer.getattr("replay")?.getattr("size")?.extract()?,
+        replay_size: replay.getattr("size")?.extract()?,
         ..Status::default()
     };
+    if !persistent && status.replay_size == 0 {
+        return Err(pyo3::exceptions::PyValueError::new_err("standalone training requires replay experience"));
+    }
     let mut last_report: Option<Instant> = None;
     let mut previous_target = None;
     let mut was_idle = false;
     let mut pending: Option<(u64, Bound<'_, PyAny>)> = None;
 
     loop {
+        let ingested = if let Some(rx) = &receiver {
+            drain(py, rx, &replay, &bootstrap, &mut streams)?
+        } else { false };
+        if ingested {
+            status.replay_size = replay.getattr("size")?.extract()?;
+        }
         status.target = target.load(Ordering::Acquire);
-        let next = if status.submitted < status.target {
+        let next = if status.submitted < status.target && status.replay_size > 0 {
             let count = chunk.min(status.target - status.submitted);
             let result = trainer.call_method1("update", (count,))?;
             status.submitted += count;
@@ -57,7 +86,7 @@ pub fn run(
             status.loss = loss.is_finite().then_some(loss);
         }
         pending = next;
-        let idle = status.submitted >= status.target && pending.is_none();
+        let idle = (status.submitted >= status.target || status.replay_size == 0) && pending.is_none();
         if previous_target != Some(status.target)
             || idle != was_idle
             || last_report.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
@@ -71,6 +100,9 @@ pub fn run(
             if !persistent {
                 break;
             }
+            if ingested {
+                replay.call_method0("synchronize")?;
+            }
             // No Python objects or database operations cross this sleep.
             py.detach(|| std::thread::sleep(Duration::from_millis(25)));
         }
@@ -83,4 +115,49 @@ pub fn run(
         println!("saved_actor={output}");
     }
     Ok(())
+}
+
+
+fn drain(
+    py: Python<'_>,
+    rx: &Receiver<Event>,
+    replay: &Bound<'_, PyAny>,
+    bootstrap: &Bound<'_, PyModule>,
+    streams: &mut HashMap<u64, u64>,
+) -> PyResult<bool> {
+    let batch = PyList::empty(py);
+    let mut closed = Vec::new();
+    let mut bytes = 0usize;
+    // Bound the work at each training boundary even with fast producers.
+    for event in rx.try_iter().take(256) {
+        match event {
+            Event::Message(id, frame) => {
+                let stream = if let Some(&stream) = streams.get(&id) {
+                    stream
+                } else {
+                    let stream = replay.call_method0("open_stream")?.extract()?;
+                    streams.insert(id, stream);
+                    stream
+                };
+                bytes += frame.observation.len();
+                batch.append((stream, PyBytes::new(py, &frame.observation),
+                              frame.edge, frame.action, frame.reward))?;
+            }
+            Event::Closed(id) => {
+                if let Some(stream) = streams.remove(&id) {
+                    closed.push(stream);
+                }
+            }
+        }
+        if bytes >= 8 * 1024 * 1024 { break; }
+    }
+    let ingested = !batch.is_empty();
+    if ingested {
+        bootstrap.getattr("append_experience")?.call1((replay, batch))?;
+    }
+    // IDs are never reused; a close does not affect the stored edges.
+    for stream in closed {
+        replay.call_method1("close_stream", (stream,))?;
+    }
+    Ok(ingested)
 }

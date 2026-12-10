@@ -112,8 +112,7 @@ def test_new_entrypoint_configs():
     ])
     assert args.load_replay == ("a.npz", "b.npz") and args.mutable_replay
     assert args.temporal_size == 1 and args.device is None
-    with pytest.raises(ValidationError):
-        replace(args, load_replay=())
+    assert replace(args, load_replay=()).load_replay == ()
     with pytest.raises(ValidationError):
         replace(args, lr=float("inf"))
     rec = parse_config(RecordConfig, ["--env", "CartPole-v1", "--output", "demo.npz"])

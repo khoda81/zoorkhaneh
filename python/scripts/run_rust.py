@@ -33,10 +33,6 @@ class OfflineConfig:
     device: Device | None = None
     mutable_replay: bool = False
 
-    def __post_init__(self):
-        if not self.load_replay:
-            raise ValueError("at least one --load-replay archive is required")
-
 
 def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
     from zoorkhaneh import actor_io, replay_io
@@ -55,22 +51,39 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
     definition = spec.build()
     optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
     batches = [replay_io.load(path, source.env) for path in args.load_replay]
-    batch = replay.Batch(*(np.concatenate(xs) for xs in zip(*batches)))
     with jax.default_device(device):
         # Import the existing portable archive, then discard legacy writer metadata.
-        initial = np.zeros((1, *spec.obs_shape), np.float32)
-        storage = replay_io.seed(
-            initial, args.lane_capacity, batch, action_dim=spec.num_actions,
-            discrete=True, device=device,
-        )
+        if batches:
+            batch = replay.Batch(*(np.concatenate(xs) for xs in zip(*batches)))
+            initial = np.zeros((1, *spec.obs_shape), np.float32)
+            seeded = replay_io.seed(
+                initial, args.lane_capacity, batch, action_dim=spec.num_actions,
+                discrete=True, device=device,
+            )
+            storage = replay.FlatReplay(seeded.index.edge, seeded.storage)
+        else:
+            storage = replay.flat_init(args.lane_capacity, spec.obs_shape, (), np.int32)
         params = jax.device_put(source.snapshot.actor, device)
         trainer = Trainer(
             Policy(spec, definition, params), optimizer, optimizer.init(params),
-            HeadReplay(replay.FlatReplay(storage.index.edge, storage.storage),
+            HeadReplay(storage,
                        seed=args.seed, mutable=args.mutable_replay), jax.random.key(args.seed),
             gamma=args.gamma, batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
     return trainer, source.env
+
+
+def append_experience(replay, frames: list[tuple[int, bytes, int, int, float]]) -> None:
+    """Decode validated TCP frames; the owner performs one coalesced append."""
+    import numpy as np
+    from zoorkhaneh.experience import Message, Transition
+
+    shape = replay.storage.storage.obs.shape[1:]
+    replay.append(
+        (stream, Message(np.frombuffer(obs, dtype="<f4").reshape(shape),
+                         None if edge == 0 else Transition(action, reward, edge == 2)))
+        for stream, obs, edge, action, reward in frames
+    )
 
 
 def save_actor(trainer: Trainer, env_id: str, path: str, version: int) -> None:
