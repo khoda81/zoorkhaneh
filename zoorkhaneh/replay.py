@@ -244,3 +244,30 @@ def sample(replay: Memory, key: jax.Array, batch_size: int) -> tuple[jax.Array, 
     """Call only with a nonempty replay. Use host warmup before dispatch."""
     key, indices = sample_indices(replay.index, key, batch_size)
     return key, gather(replay, indices)
+
+
+@jax.jit
+def restart_lanes(memory: Replay, initial_obs: jax.Array) -> Replay:
+    """Start fresh episodes without relinking any old transition to a new reset.
+
+    Preserve the saved last observation (possibly a valid edge's successor).
+    Append a separate unlinked zero-reward node in each lane, evicting any
+    old outgoing edge at that position, exactly as with normal ring reuse.
+    """
+    i, s = memory
+    n, lanes = i.edge.shape
+    dst = (i.head, jnp.arange(lanes))
+    evicted = ((i.edge[dst] & LINK_BIT) != 0).sum(dtype=jnp.int32)
+    return Replay(
+        Index(
+            i.edge.at[dst].set(EMPTY),
+            (i.head + 1) % n,
+            jnp.maximum(i.extent, i.head.max() + 1),
+            i.size - evicted,
+        ),
+        Storage(
+            s.obs.at[dst].set(initial_obs),
+            s.act,
+            s.reward.at[dst].set(0.0),
+        ),
+    )
