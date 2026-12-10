@@ -69,16 +69,16 @@ def train(
             ).astype(np.float32)
             for i, env in enumerate(envs):
                 env.action_space.seed(collection_seed + i)
-        model = ModelSpec(args.model, tuple(space.shape), actions.dim)
-        policy = model.build()
+        model = ModelSpec.from_space(args.model, space, actions.dim)
+        policy = model.build(space)
         optimizer = (
             optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         )
         with jax.default_device(device):
             state = learner.init(policy, optimizer, jax.random.key(args.seed))
             if args.init_actor is not None:
-                source = actor_io.load(args.init_actor, cpu)
-                if source.env != args.env or source.model != model:
+                source = actor_io.load(args.init_actor, cpu, observation_space=space)
+                if source.env != args.env or not source.model.compatible(model):
                     raise ValueError("--init-actor requires matching environment and model")
                 params = jax.device_put(source.snapshot.actor, device)
                 state = state._replace(params=params, optimizer=optimizer.init(params))

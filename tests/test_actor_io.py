@@ -1,3 +1,4 @@
+import gymnasium as gym
 import jax
 import numpy as np
 import pytest
@@ -9,7 +10,8 @@ from zoorkhaneh.model import ModelSpec
 @pytest.mark.parametrize("module,obs_dim", [("mlp", 4), ("carracing", 1024)])
 def test_atomic_actor_snapshot_roundtrip(tmp_path, module, obs_dim):
     cpu = jax.devices("cpu")[0]
-    model = ModelSpec("zoorkhaneh.models." + module, (obs_dim,), 5)
+    space = gym.spaces.Box(0, 1, (obs_dim,), dtype=np.float32)
+    model = ModelSpec.from_space("zoorkhaneh.models." + module, space, 5)
     with jax.default_device(cpu):
         for version in (0, 42):
             actor = model.build().init(jax.random.key(version))
@@ -74,3 +76,38 @@ def test_legacy_latent_snapshot_matches_original_forward(tmp_path, module, obs_d
             loaded.snapshot.actor, obs, latent
         )
         np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+
+
+def test_box_metadata_roundtrip():
+    import json
+    from dataclasses import asdict
+
+    space = gym.spaces.Box(
+        low=np.array([-np.inf, -2, 0], np.float32),
+        high=np.array([np.inf, 3, 10], np.float32),
+    )
+    spec = ModelSpec.from_space("zoorkhaneh.models.mlp", space, 2)
+    restored = ModelSpec.from_dict(json.loads(json.dumps(asdict(spec), allow_nan=False)))
+    assert restored == spec
+    assert hash(restored) == hash(spec)
+    assert restored.observation_space() == space
+    assert restored.build().encoder.embed_dim == 3
+    integer = gym.spaces.Box(0, 255, (2, 2), dtype=np.uint8)
+    spec = ModelSpec.from_space("zoorkhaneh.models.mlp", integer, 2)
+    assert spec.observation_space() == integer
+    assert spec.obs_low == (0,) and spec.obs_high == (255,)
+
+
+def test_model_factory_receives_observation_space(monkeypatch):
+    from types import SimpleNamespace
+    from zoorkhaneh import model
+    from zoorkhaneh.models.mlp import make_policy
+
+    space = gym.spaces.Box(-1, 2, (4,), dtype=np.float32)
+    def factory(observation_space, num_actions):
+        assert observation_space is space
+        return make_policy(observation_space, num_actions)
+
+    monkeypatch.setattr(model, "import_module", lambda _: SimpleNamespace(make_policy=factory))
+    spec = ModelSpec.from_space("example_model", space, 2)
+    assert spec.build(space).num_actions == 2

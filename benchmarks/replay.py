@@ -3,6 +3,7 @@
 import argparse
 from time import perf_counter
 
+import gymnasium as gym
 import jax
 import jax.numpy as jnp
 import optax
@@ -51,7 +52,7 @@ def main() -> None:
             jnp.zeros(shape, bool),
             jnp.zeros((*shape, 33)),
         )
-        model = make_policy((33,), 6)
+        model = make_policy(gym.spaces.Box(-jnp.inf, jnp.inf, (33,)), 6)
         opt = optax.adam(0.003)
         state = learner.init(model, opt, key)
         update = learner.compile_updates(

@@ -57,7 +57,7 @@ def main() -> None:
                         changed = path.stat().st_mtime_ns
                         if changed != stamp:
                             new = actor_io.load(path, cpu)
-                            if new.model != model or new.env != current.env:
+                            if not new.model.compatible(model) or new.env != current.env:
                                 raise ValueError("actor architecture or environment changed; restart viewer")
                             current = new
                             stamp = changed

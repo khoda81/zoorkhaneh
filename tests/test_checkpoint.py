@@ -1,5 +1,6 @@
 from dataclasses import replace
 
+import gymnasium as gym
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -24,7 +25,7 @@ def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
         mutable_replay=mutable, batch_size=4, update_chunk=2,
     )
     from zoorkhaneh.models.mlp import make_policy
-    model = make_policy((4,), 2)
+    model = make_policy(gym.spaces.Box(-np.inf, np.inf, (4,)), 2)
     opt = optax.adam(args.lr)
     cpu = jax.devices("cpu")[0]
     with jax.default_device(cpu):
@@ -159,7 +160,7 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
 
     cpu = jax.devices("cpu")[0]
     args = TrainConfig(device="cpu", envs=2, capacity=16)
-    policy = make_policy((4,), 2)
+    policy = make_policy(gym.spaces.Box(-np.inf, np.inf, (4,)), 2)
     optimizer = optax.adam(args.lr)
     with jax.default_device(cpu):
         template = learner.init(policy, optimizer, jax.random.key(42))

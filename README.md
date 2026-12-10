@@ -23,7 +23,7 @@ Both use one Gaussian latent by default, defined in their model modules.
 - algorithms/discrete.py: single-example encoder/decoder contracts, action
   selection, latent sampling, and residual loss. Parameters are explicit pytrees.
 - models/: example Python model definitions, independently replaceable.
-  Supply any importable module with make_policy(obs_shape, num_actions).
+  Supply any importable module with make_policy(observation_space, num_actions).
 - learner.py: compiled update chunks, gradients and optimizer state.
 - collector.py: CPU environments and independent inference snapshots.
 - replay.py: device-resident node ring, uniform IID rejection sampling.
@@ -39,21 +39,23 @@ overridden; the default update chunk is 128. Mutable replay remains opt-in.
 
 ## Model modules
 
-A model module exports make_policy(obs_shape, num_actions) returning a
+A model module exports make_policy(observation_space, num_actions) returning a
 DiscretePolicy, e.g.:
 
 ```python
 from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.models.layers import IdentityEncoder, DenseDecoder
 
-def make_policy(obs_shape, num_actions):
+def make_policy(observation_space, num_actions):
     return DiscretePolicy.create(
-        num_actions, IdentityEncoder(obs_shape),
+        num_actions, IdentityEncoder(observation_space.shape),
         lambda embed_dim, latent_dim, n: DenseDecoder(embed_dim, latent_dim, n, (128, 128)),
         latent_dim=1,
     )
 ```
 
+The model factory receives the Gymnasium observation space, not just its shape.
+The trainer still supports flat Box observations only.
 Encoder and decoder each implement init(rng_key) and apply(params, ...).
 Single-example inputs use their natural shapes; batching is composed with
 jax.vmap. Do not mutate the policy definition while compiled operations
@@ -77,7 +79,7 @@ Ctrl+C keeps the last successful checkpoint. Use --checkpoint-path
 to choose another output, --checkpoint-every 0 for final-only writes.
 Use --init-actor actor.npz for a weights-only warm start.
 
-Version 2 snapshots identify an importable model module. Known native
+Version 3 snapshots identify an importable model module and preserve the Box observation space (shape, dtype and bounds). Version 2 shape-only snapshots are still readable. Known native
 latent-q MLP (64,64) and CNN (256,256), both with latent_dim=1, have
 a version-1 compatibility path. Other legacy layouts require the old
 branch or explicit conversion. Only load trusted checkpoints/snapshots

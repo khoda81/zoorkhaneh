@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
 
+import gymnasium as gym
 import jax
 import numpy as np
 
@@ -24,7 +25,7 @@ class ActorFile(NamedTuple):
 def save(path: str | Path, env: str, model: ModelSpec, snapshot: collector.ActorSnapshot) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    metadata = dict(format=2, env=env, model=asdict(model), version=snapshot.version)
+    metadata = dict(format=3, env=env, model=asdict(model), version=snapshot.version)
     arrays = [np.asarray(x) for x in jax.tree.leaves(snapshot.actor)]
     tmp = None
     try:
@@ -45,17 +46,24 @@ def _layout(model: ModelSpec, cpu: jax.Device):
     return jax.tree.flatten(abstract)
 
 
-def load(path: str | Path, cpu: jax.Device) -> ActorFile:
+def load(
+    path: str | Path, cpu: jax.Device, *,
+    observation_space: gym.spaces.Box | None = None,
+) -> ActorFile:
     """Only load trusted files: model module names refer to executable Python."""
     with np.load(path, allow_pickle=False) as archive:
         metadata = json.loads(archive["metadata"].item())
         spec = metadata["model"]
         if metadata["format"] == 1:
             model = ModelSpec(legacy_module(spec), (spec["obs_dim"],), spec["action_dim"])
-        elif metadata["format"] == 2:
-            model = ModelSpec(spec["module"], tuple(spec["obs_shape"]), spec["num_actions"])
+        elif metadata["format"] in (2, 3):
+            model = ModelSpec.from_dict(spec)
         else:
             raise ValueError("unsupported actor snapshot format")
+        if observation_space is not None and model.obs_low is None:
+            if model.obs_shape != observation_space.shape:
+                raise ValueError("legacy actor observation shape mismatch")
+            model = ModelSpec.from_space(model.module, observation_space, model.num_actions)
         leaves, tree = _layout(model, cpu)
         if len(archive.files) != len(leaves) + 1:
             raise ValueError("actor snapshot parameter count mismatch")
