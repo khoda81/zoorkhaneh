@@ -97,7 +97,7 @@ class TemporalBatch[A = jax.Array](NamedTuple):
 
 def init(
     initial_obs: ArrayLike,
-    capacity: int,
+    lane_capacity: int,
     action_shape: tuple[int, ...] = (),
     action_dtype: DTypeLike = jnp.float32,
 ) -> Replay:
@@ -105,10 +105,10 @@ def init(
     initial_obs = jnp.asarray(initial_obs)
     lanes = initial_obs.shape[0]
     assert 0 < lanes
-    assert capacity % lanes == 0, "capacity must divide into equal head spacing"
-    assert 3 <= capacity // lanes, "each head needs source, successor and reset space"
+    assert 3<= lane_capacity, "each head needs source, successor and reset space"
+    capacity = lanes * lane_capacity
     assert capacity < 2**31, "ring indices use signed int32"
-    heads = jnp.arange(lanes) * (capacity // lanes)
+    heads = jnp.arange(lanes) * lane_capacity
     return Replay(
         Index(jnp.zeros(capacity, jnp.uint8), jnp.int32(0),
               jnp.int32(1), jnp.int32(lanes), jnp.int32(0)),
