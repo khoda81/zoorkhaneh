@@ -2,7 +2,8 @@ name: reward precision
 on:
   push:
     paths:
-      - scripts/benchmarks/reward_precision.py
+      - python/scripts/benchmarks/reward_precision.py
+      - python/zoorkhaneh/config.py
       - .github/workflows/reward-precision.yml
   workflow_dispatch:
 jobs:

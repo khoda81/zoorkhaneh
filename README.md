@@ -50,8 +50,8 @@ dataclass operations (asdict, replace) continue to work.
 
 ## Module structure
 
-The Python distribution lives in `python/zoorkhaneh/`; executable scripts
-remain at the repository root. Existing model module names are unchanged.
+Both Python packages live under `python/`: `zoorkhaneh/` contains the
+learning implementation, and `scripts/` contains executable entry points. Existing model module names are unchanged.
 
 - algorithms/discrete.py: single-example encoder/decoder contracts, action
   selection, latent sampling, and residual loss. Parameters are explicit pytrees.
@@ -66,7 +66,8 @@ remain at the repository root. Existing model module names are unchanged.
 - runtime.py: existing experiment orchestration over the standalone engine.
 - actor_io.py, checkpoint.py, replay_io.py: separate persistence formats.
 - progress.py: reporting.
-- scripts/train.py, scripts/view.py, scripts/record.py: executable entry points.
+- python/scripts/train.py, view.py, record.py: executable entry points.
+- python/scripts/run_rust.py: native launcher and offline trainer construction.
 
 Online collection and learning run independently, with bounded incoming
 chunks and at most two learner scans in flight. Offline training consumes
@@ -204,6 +205,7 @@ update semantics are not yet supported.
 The Cargo workspace contains one executable. It embeds the installed Python
 package through PyO3; Python still owns JAX buffers, replay and optimization.
 Rust owns the update target, chunk scheduling and completion reporting.
+The standalone executable remains a useful finite-budget regression and benchmark.
 There is no network connection, database, collector or Python training loop.
 
 Install a Rust toolchain and use the uv environment to build and launch:
@@ -217,6 +219,8 @@ must fit the full archive in one frozen stream. This is a weights-only
 warm start, with a fresh optimizer and PRNG; actor output has the new run's
 completed update count. The launcher passes the active Python environment
 and library path to Cargo/CPython, rather than relying on a global Python.
+It constructs the existing Python Trainer using the same Tyro/Pydantic
+configuration conventions as the other Python commands.
 Choose CPU with --device cpu. The CUDA extra is unnecessary for CPU-only runs.
 
 The loop dispatches at most two scans and retires them in order, preserving

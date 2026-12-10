@@ -31,6 +31,8 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/share/spacetime/bin" >> "$GITHUB_PATH"
       - name: Build module and generate Rust bindings
-        run: spacetime generate --lang rust --module-path rust/control/module --out-dir rust/control/client/src/module_bindings
+        run: |
+          cargo build --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-control --release --target wasm32-unknown-unknown
+          spacetime generate --lang rust --bin-path rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm --out-dir rust/control/client/src/module_bindings
       - name: Check embedded control client
-        run: PYO3_PYTHON="$(uv run --no-sync python -c 'import sys; print(sys.executable)')" cargo check --manifest-path rust/control/Cargo.toml -p zoorkhaneh-daemon
+        run: PYO3_PYTHON="$(uv run --no-sync python -c 'import sys; print(sys.executable)')" cargo check --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-daemon

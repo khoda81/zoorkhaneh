@@ -96,3 +96,37 @@ def test_temporal_size_defaults_to_one():
     assert parse_training(["--temporal-size", "8"]).temporal_size == 8
     with pytest.raises(ValidationError):
         make_config(temporal_size=0)
+
+
+def test_new_entrypoint_configs():
+    from scripts.benchmarks.replay import ReplayBenchmarkConfig
+    from scripts.benchmarks.reward_precision import RewardPrecisionConfig
+    from scripts.record import RecordConfig
+    from scripts.run_rust import OfflineConfig
+
+    args = parse_config(OfflineConfig, [
+        "--init-actor", "actor.npz", "--load-replay", "a.npz",
+        "--load-replay", "b.npz", "--lane-capacity", "8",
+        "--batch-size", "4", "--gamma", ".99", "--lr", ".003",
+        "--optimizer", "adam", "--seed", "0", "--mutable-replay",
+    ])
+    assert args.load_replay == ("a.npz", "b.npz") and args.mutable_replay
+    assert args.temporal_size == 1 and args.device is None
+    with pytest.raises(ValidationError):
+        replace(args, load_replay=())
+    with pytest.raises(ValidationError):
+        replace(args, lr=float("inf"))
+    rec = parse_config(RecordConfig, ["--env", "CartPole-v1", "--output", "demo.npz"])
+    with pytest.raises(ValidationError):
+        replace(rec, keys="{}")
+    precision = parse_config(RewardPrecisionConfig, [
+        "--steps", "4", "--seed", "1", "--env", "CartPole-v1", "--env", "Acrobot-v1",
+    ])
+    assert precision.env == ("CartPole-v1", "Acrobot-v1")
+    bench = parse_config(ReplayBenchmarkConfig, [
+        "--gamma", ".99", "--lr", ".003", "--device", "cpu", "--lane-capacity", "8",
+        "--lanes", "2", "--batch-size", "4", "--chunk", "2", "--iterations", "3",
+        "--update-chunk", "2",
+    ])
+    with pytest.raises(ValidationError):
+        replace(bench, learner_updates=5)
