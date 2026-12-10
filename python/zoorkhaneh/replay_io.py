@@ -74,7 +74,7 @@ def load(path: str | PathLike[str], env_id: str) -> replay.Batch[np.ndarray]:
 
 
 def export(memory: replay.Replay | replay.FlatReplay) -> replay.Batch[np.ndarray]:
-    """Export valid edges in chronological order within each collector stream.
+    """Export valid edges (physical order for flat replay, lane order for legacy).
 
     Terminal successors are intentionally absent in the ring; export zero
     placeholders (the archive's bootstrap flag declares them irrelevant).
@@ -96,7 +96,7 @@ def export(memory: replay.Replay | replay.FlatReplay) -> replay.Batch[np.ndarray
         src = positions[(edge[positions] & replay.LINK_BIT) != 0]
     dst = (src + 1) % capacity
     bootstrap = (edge[src] & replay.BOOTSTRAP_BIT) != 0
-    next_obs = np.where(bootstrap[:, None], s.obs[dst], 0.0)
+    next_obs = np.where(bootstrap.reshape((-1,) + (1,) * (s.obs.ndim - 1)), s.obs[dst], 0.0)
     return replay.Batch(
         s.obs[src], s.act[src], s.reward[dst] - s.reward[src],
         bootstrap, next_obs,

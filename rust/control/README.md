@@ -52,3 +52,25 @@ This is not yet a persistent trainer identity: restarting the daemon resets
 local update counters, while the database target survives. Reset target to zero
 before starting a new process if needed. No live ingestion or snapshot commands
 yet. Ctrl+C terminates the daemon without saving a snapshot.
+
+
+## Replay head lifecycle
+
+The native runtime now uses a flat four-array replay (observations, actions,
+float32 cumulative rewards, outgoing edge bytes). Host-side HeadReplay owns
+connection-local stream handles. A message carries an observation and an
+optional incoming Transition(action, reward, is_terminal); None means unlink.
+A terminal message can carry the reset observation, while a truncated episode
+sends the final observation with a nonterminal transition, then an unlink.
+
+On a new or displaced stream, allocate a uniformly random cell. Overwriting
+a cell clears both adjacent edges and evicts any head at that position.
+A displaced stream retains its current observation in host memory. Closing a
+stream drops its head mapping without removing past experience. One batch
+is planned in arrival order, then scattered as unique final writes.
+
+Sampling is uniform over the whole capacity, including empty cells. Sparse
+archive preloads can therefore have many masked candidates; benchmark before
+adding an occupancy-aware sampler. The original CLI --lane-capacity currently
+means total capacity in the native single-buffer path; the legacy Python
+orchestrator still uses its old synchronized layout. No network ingestion yet.
