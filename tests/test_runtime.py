@@ -333,13 +333,17 @@ def test_worker_shutdown_precedes_environment_close(monkeypatch):
             order.append("close")
 
     def fail(_args, _saved, _path, _envs, workers, stop, _log, **_kwargs):
+        from threading import Event
+
+        started = Event()
+
         def collect_until_stopped():
+            started.set()
             assert stop.wait(timeout=5), "collector was not signalled before shutdown"
             order.append("stop")
 
-        future = workers.submit(collect_until_stopped)
-        # Ensure the worker has been submitted before the failure.
-        assert not future.cancelled()
+        workers.submit(collect_until_stopped)
+        assert started.wait(timeout=5), "collector did not start"
         raise RuntimeError("training failed")
 
     monkeypatch.setattr(trainer.gym, "make", lambda _: Env())
