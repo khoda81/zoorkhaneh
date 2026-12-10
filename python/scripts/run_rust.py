@@ -41,7 +41,7 @@ class OfflineConfig:
 def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
     from zoorkhaneh import actor_io, replay_io
     from zoorkhaneh.engine import replay
-    from zoorkhaneh.engine.replay_runtime import ReplayRuntime
+    from zoorkhaneh.engine.replay_runtime import HeadReplay
     from zoorkhaneh.engine.trainer import Policy, Trainer
     import jax
     import numpy as np
@@ -57,7 +57,7 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
     batches = [replay_io.load(path, source.env) for path in args.load_replay]
     batch = replay.Batch(*(np.concatenate(xs) for xs in zip(*batches)))
     with jax.default_device(device):
-        # A single frozen stream; no live environment or collection workers.
+        # Import the existing portable archive, then discard legacy writer metadata.
         initial = np.zeros((1, *spec.obs_shape), np.float32)
         storage = replay_io.seed(
             initial, args.lane_capacity, batch, action_dim=spec.num_actions,
@@ -66,7 +66,8 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
         params = jax.device_put(source.snapshot.actor, device)
         trainer = Trainer(
             Policy(spec, definition, params), optimizer, optimizer.init(params),
-            ReplayRuntime(storage, mutable=args.mutable_replay), jax.random.key(args.seed),
+            HeadReplay(replay.FlatReplay(storage.index.edge, storage.storage),
+                       seed=args.seed, mutable=args.mutable_replay), jax.random.key(args.seed),
             gamma=args.gamma, batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
     return trainer, source.env

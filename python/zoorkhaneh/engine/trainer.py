@@ -7,7 +7,7 @@ import jax
 import optax
 
 from . import learner
-from .replay_runtime import ReplayRuntime
+from .replay_runtime import HeadReplay, ReplayRuntime
 
 
 @dataclass
@@ -39,7 +39,7 @@ class Trainer:
 
     def __init__(
         self, policy: Policy, optimizer: optax.GradientTransformation,
-        optimizer_state: optax.OptState, replay: ReplayRuntime,
+        optimizer_state: optax.OptState, replay: ReplayRuntime | HeadReplay,
         key: jax.Array, *, gamma: float, batch_size: int, temporal_size: int = 1,
     ):
         self.policy = policy

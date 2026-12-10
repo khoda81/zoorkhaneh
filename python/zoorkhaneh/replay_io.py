@@ -73,23 +73,29 @@ def load(path: str | PathLike[str], env_id: str) -> replay.Batch[np.ndarray]:
             raise ValueError(f"replay archive {path}: {exc}") from exc
 
 
-def export(memory: replay.Replay) -> replay.Batch[np.ndarray]:
+def export(memory: replay.Replay | replay.FlatReplay) -> replay.Batch[np.ndarray]:
     """Export valid edges in chronological order within each collector stream.
 
     Terminal successors are intentionally absent in the ring; export zero
     placeholders (the archive's bootstrap flag declares them irrelevant).
     """
     i, s = jax.device_get(memory)
-    capacity = len(i.edge)
-    lanes = int(i.lanes)
-    spacing = capacity // lanes
-    positions = (
-        int(i.cursor) - spacing + 1 + np.arange(lanes, dtype=np.int64)[:, None] * spacing
-        + np.arange(spacing)
-    ) % capacity
-    src = positions[(i.edge[positions] & replay.LINK_BIT) != 0]
+    if isinstance(memory, replay.FlatReplay):
+        edge = i
+        capacity = len(edge)
+        src = np.flatnonzero(edge & replay.LINK_BIT)
+    else:
+        edge = i.edge
+        capacity = len(edge)
+        lanes = int(i.lanes)
+        spacing = capacity // lanes
+        positions = (
+            int(i.cursor) - spacing + 1 + np.arange(lanes, dtype=np.int64)[:, None] * spacing
+            + np.arange(spacing)
+        ) % capacity
+        src = positions[(edge[positions] & replay.LINK_BIT) != 0]
     dst = (src + 1) % capacity
-    bootstrap = (i.edge[src] & replay.BOOTSTRAP_BIT) != 0
+    bootstrap = (edge[src] & replay.BOOTSTRAP_BIT) != 0
     next_obs = np.where(bootstrap[:, None], s.obs[dst], 0.0)
     return replay.Batch(
         s.obs[src], s.act[src], s.reward[dst] - s.reward[src],

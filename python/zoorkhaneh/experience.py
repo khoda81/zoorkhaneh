@@ -46,3 +46,16 @@ class TemporalBatch[A = jax.Array](NamedTuple):
     @property
     def reward(self):
         return self.cumulative_reward[:, 1:] - self.cumulative_reward[:, :-1]
+
+
+class Transition[A = jax.Array](NamedTuple):
+    """Incoming edge from the stream's preceding observation."""
+    action: A
+    reward: float
+    is_terminal: bool
+
+
+class Message[A = jax.Array](NamedTuple):
+    """A node and its incoming edge; None denotes Unlink."""
+    observation: A
+    edge: Transition[A] | None = None
