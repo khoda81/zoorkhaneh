@@ -8,8 +8,8 @@ import optax
 import pytest
 
 from scripts.train import parse_train_config
+from tests.settings import make_config
 from zoorkhaneh import actor_io, checkpoint, learner, replay, replay_io
-from zoorkhaneh.config import TrainConfig
 from zoorkhaneh.trainer import train
 
 
@@ -21,7 +21,7 @@ def assert_tree_equal(a, b):
 
 @pytest.mark.parametrize("mutable", [False, True])
 def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
-    args = TrainConfig(
+    args = make_config(
         gamma=0.99, device="cpu", envs=2, capacity=16,
         mutable_replay=mutable, batch_size=4, update_chunk=2,
     )
@@ -84,12 +84,12 @@ def test_restart_lanes_preserves_old_successor_and_no_fake_transition():
 
 
 @pytest.mark.parametrize("mutable", [False, True])
-def test_online_resume_and_actor_warm_start(tmp_path, mutable):
+def test_online_resume_and_actor_warm_start(tmp_path, mutable, monkeypatch):
     path = str(tmp_path / "run.ckpt")
     actor = str(tmp_path / "actor.npz")
-    args = TrainConfig(
+    args = make_config(
         gamma=0.99, device="cpu", envs=2, capacity=128, steps=64,
-        batch_size=4, warmup=4, collect_chunk=4, update_chunk=2,
+        batch_size=4, collect_chunk=4, update_chunk=2,
         eval_episodes=0, mutable_replay=mutable, checkpoint_path=path,
         checkpoint_every=16, actor_path=actor,
     )
@@ -109,11 +109,14 @@ def test_online_resume_and_actor_warm_start(tmp_path, mutable):
     loaded = actor_io.load(actor, jax.devices("cpu")[0])
     assert loaded.snapshot.version == result["updates"]
 
-    # A run shorter than warmup makes no optimizer updates. Published weights
-    # should therefore be exactly the previous latent Q network.
+    # With no collected transitions the learner cannot update. This isolates
+    # actor warm-start from any learning or arbitrary warmup thresholds.
+    from zoorkhaneh import collector
+
+    monkeypatch.setattr(collector, "collect", lambda *a, **kw: 0)
     new_actor = str(tmp_path / "warm.npz")
     warm = replace(
-        args, steps=2, warmup=1024, checkpoint_path=None,
+        args, steps=2, checkpoint_path=None,
         init_actor=actor, actor_path=new_actor,
     )
     assert train(warm, lambda _: None)["updates"] == 0
@@ -128,7 +131,7 @@ def test_offline_resume_exact_budget(tmp_path):
         np.ones(4, np.float32), np.ones(4, bool), np.ones((4, 4), np.float32),
     )
     replay_io.save(demo, batch, "CartPole-v1")
-    args = TrainConfig(
+    args = make_config(
         gamma=0.99, device="cpu", envs=2, capacity=32, batch_size=4,
         update_chunk=2, offline_updates=5, load_replay=(demo,),
         eval_episodes=0, checkpoint_path=path, checkpoint_every=2,
@@ -161,7 +164,7 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
         anchor: tuple
 
     cpu = jax.devices("cpu")[0]
-    args = TrainConfig(gamma=0.99, device="cpu", envs=2, capacity=16)
+    args = make_config(gamma=0.99, device="cpu", envs=2, capacity=16)
     policy = make_policy(gym.spaces.Box(-np.inf, np.inf, (4,)), 2)
     optimizer = optax.adam(args.lr)
     with jax.default_device(cpu):
@@ -184,11 +187,14 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
         config = asdict(args)
         config.pop("model")
         config.update(critic="latent", architecture="silu", hidden=[64, 64],
-                      latent_dim=1, initializer="native", detach_value=False)
+                      latent_dim=1, initializer="native", detach_value=False,
+                      warmup=1024, epsilon=0.1)
         meta["config"] = config
         arrays["metadata"] = np.asarray(json.dumps(meta))
         with path.open("wb") as file:
             np.savez(file, **arrays)
+        migrated = checkpoint.saved_config(checkpoint.metadata(path))
+        assert "warmup" not in migrated and "epsilon" not in migrated
         restored, ring, _ = checkpoint.restore(path, args, template, 4, (), np.int32, cpu)
         assert_tree_equal(restored.params, template.params)
         assert_tree_equal(ring, memory)

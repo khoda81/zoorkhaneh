@@ -4,6 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 from scripts.view import ViewConfig
+from tests.settings import SETTINGS, make_config, parse_training, train_argv
 from zoorkhaneh.config import TrainConfig, parse_config
 
 
@@ -20,17 +21,17 @@ from zoorkhaneh.config import TrainConfig, parse_config
 ])
 def test_invalid_config_identifies_fields(kwargs, fields):
     with pytest.raises(ValidationError) as error:
-        TrainConfig(**({"gamma": 0.99} | kwargs))
+        make_config(**kwargs)
     assert {item["loc"][0] for item in error.value.errors()} == fields
 
 
 def test_capacity_relationship():
     with pytest.raises(ValidationError, match=r"capacity \(65\) must be divisible by envs \(8\)"):
-        TrainConfig(gamma=0.99, capacity=65)
+        make_config(capacity=65)
 
 
 def test_dataclass_and_cli_compatibility():
-    args = parse_config(TrainConfig, [
+    args = parse_training([
         "--envs", "2", "--capacity", "64", "--gamma", "0.9",
         "--load-replay", "a.npz", "--load-replay", "b.npz",
     ])
@@ -47,10 +48,40 @@ def test_view_config_seed():
         ViewConfig(actor_path="actor.npz", seed=-1)
 
 
-def test_gamma_is_required():
+@pytest.mark.parametrize("field", [
+    "env", "model", "capacity", "batch_size",
+    "gamma", "lr", "optimizer", "collect_chunk", "update_chunk",
+    "publish_seconds", "log_seconds",
+])
+def test_experiment_choices_are_required(field):
     with pytest.raises(ValidationError) as error:
-        TrainConfig()
-    assert error.value.errors()[0]["loc"] == ("gamma",)
+        TrainConfig(**{k: v for k, v in SETTINGS.items() if k != field})
+    assert any(item["loc"] == (field,) and item["type"] == "missing"
+               for item in error.value.errors())
     with pytest.raises(SystemExit):
-        parse_config(TrainConfig, [])
-    assert parse_config(TrainConfig, ["--gamma", "1"]).gamma == 1
+        parse_config(TrainConfig, train_argv([], omit=(field,)))
+
+
+def test_online_requires_steps_and_offline_does_not():
+    with pytest.raises(ValidationError, match="online training requires --steps"):
+        make_config(steps=None)
+    assert make_config(steps=None, offline_updates=5, load_replay=("demo.npz",)).steps is None
+
+
+def test_optional_features_are_off():
+    args = make_config()
+    assert args.seed is None
+    assert args.eval_every == args.eval_episodes == args.checkpoint_every == 0
+    assert not args.mutable_replay and not args.wandb
+
+
+def test_undiscounted_is_allowed():
+    assert parse_training(["--gamma", "1"]).gamma == 1
+
+
+def test_single_lane_and_automatic_device_defaults():
+    config = TrainConfig(**{k: v for k, v in SETTINGS.items() if k not in ("envs", "device")})
+    assert config.envs == 1
+    assert config.device is None
+    cli = parse_config(TrainConfig, train_argv([], omit=("envs", "device")))
+    assert cli == config

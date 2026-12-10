@@ -13,7 +13,7 @@ from zoorkhaneh.models.mlp import make_policy
 @pytest.mark.parametrize("shape", [(63,), (16,), (65,)])
 def test_cnn_shape_contract(shape):
     with pytest.raises(AssertionError):
-        CNNEncoder(shape).embed_dim
+        CNNEncoder(shape, (16, 32, 64)).embed_dim
 
 
 @pytest.mark.parametrize("lanes,capacity", [(0, 8), (2, 7), (2, 4), (2, 2**31)])

@@ -8,17 +8,26 @@ Historical algorithms and their experiments remain in Git history.
 ## Run
 
     uv sync --extra cuda --extra lunar --extra wandb
-    uv run zoorkhaneh --env LunarLander-v3 --model zoorkhaneh.models.mlp --gamma 0.99 --steps 1000000 --wandb
+    uv run zoorkhaneh --env LunarLander-v3 --model zoorkhaneh.models.mlp --device gpu --envs 8 --capacity 1000000 --batch-size 128 --gamma 0.99 --lr 0.003 --optimizer adam --collect-chunk 32 --update-chunk 128 --publish-seconds 1 --log-seconds 2 --steps 1000000 --eval-every 5000 --eval-episodes 10 --wandb
 
 For the existing discrete grayscale CarRacing experiment:
 
-    uv run zoorkhaneh --env zoorkhaneh.envs:CarRacingCNN-v3 --model zoorkhaneh.models.carracing --capacity 65536 --batch-size 64 --epsilon 0 --gamma 0.99 --steps 1000000 --eval-episodes 0 --actor-path actor.npz --checkpoint-path run.ckpt --wandb
+    uv run zoorkhaneh --env zoorkhaneh.envs:CarRacingCNN-v3 --model zoorkhaneh.models.carracing --device gpu --envs 8 --capacity 65536 --batch-size 64 --gamma 0.99 --lr 0.003 --optimizer adam --collect-chunk 32 --update-chunk 128 --publish-seconds 1 --log-seconds 2 --steps 1000000 --checkpoint-every 10000 --actor-path actor.npz --checkpoint-path run.ckpt --wandb
 
 The CNN uses 32x32 grayscale observations, three strided convolutions
 and two 256-wide dense layers. The MLP uses two 64-wide dense layers.
-Both use one Gaussian latent by default, defined in their model modules.
+Both use one Gaussian latent explicitly, defined in their model modules.
 
-Choose --gamma explicitly for new runs; it defines the return objective.
+New runs require explicit experiment and runtime parameters, including
+--gamma, --lr, --optimizer, --capacity, --batch-size,
+--collect-chunk, --update-chunk, --publish-seconds and --log-seconds.
+One environment lane is the default; device selection defaults to JAX's automatic backend.
+Collection samples the latent-conditioned policy without epsilon exploration or warmup.
+Learning requires at least one valid transition; sampling is with replacement.
+Online runs require --steps; offline runs require --offline-updates instead.
+Evaluation is opt-in (--eval-episodes, optionally --eval-every).
+Checkpoints are final-only unless --checkpoint-every is supplied.
+The commands above are examples, not implicit defaults.
 Undiscounted training (--gamma 1) is allowed, but zero-reward cycles can
 admit suboptimal zero-residual solutions. Resume inherits the saved discount.
 
@@ -52,7 +61,7 @@ Online collection and learning run independently, with bounded incoming
 chunks and at most two learner scans in flight. Offline training consumes
 a frozen replay archive with the same learner. CUDA CLI enables WHILE
 command-buffer capture on detected Linux NVIDIA systems unless explicitly
-overridden; the default update chunk is 128. Mutable replay remains opt-in.
+overridden; update chunk size is chosen explicitly. Mutable replay remains opt-in.
 
 ## Model modules
 
@@ -115,7 +124,6 @@ be divisible by lanes. Truncation still bootstraps.
 ## Tests
 
     uv run pytest -q
-    uv run --extra cuda python -m benchmarks.replay --device gpu --gamma 0.99
+    uv run --extra cuda python -m benchmarks.replay --device gpu --gamma 0.99 --lr 0.003 --capacity 1000000 --lanes 32 --batch-size 256 --chunk 32 --iterations 100 --update-chunk 16
 
-The module refactor intentionally leaves runtime hyperparameter defaults
-and the existing scheduling/collector topology unchanged.
+The scheduling/collector topology is unchanged by the configuration refactor.

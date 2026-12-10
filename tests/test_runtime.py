@@ -3,14 +3,12 @@ from dataclasses import replace
 
 import pytest
 
-from zoorkhaneh.config import TrainConfig, parse_config
+from tests.settings import make_config, parse_training
 from zoorkhaneh.trainer import train
 
 
 def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
-    args = parse_config(
-        TrainConfig,
-        [
+    args = parse_training([
             "--gamma", "0.99",
             "--env",
             "MountainCar-v0",
@@ -25,7 +23,7 @@ def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
             "--wandb",
         ],
     )
-    assert args == TrainConfig(
+    assert args == make_config(
         gamma=0.99, env="MountainCar-v0",
         load_replay=("a.npz", "b.npz"),
         offline_updates=5,
@@ -35,9 +33,7 @@ def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
 
 @pytest.mark.parametrize("mutable_replay", [False, True])
 def test_async_cpu_smoke(mutable_replay, tmp_path):
-    args = parse_config(
-        TrainConfig,
-        [
+    args = parse_training([
             "--gamma", "0.99",
             "--device",
             "cpu",
@@ -48,8 +44,6 @@ def test_async_cpu_smoke(mutable_replay, tmp_path):
             "--capacity",
             "128",
             "--batch-size",
-            "8",
-            "--warmup",
             "8",
             "--collect-chunk",
             "4",
@@ -121,19 +115,20 @@ def test_collector_preserves_both_end_flags():
     cpu = jax.devices("cpu")[0]
     envs = [Lane(True, False), Lane(False, True), Lane(True, True)]
     incoming, events = Queue(), SimpleQueue()
+    policy = make_policy(gym.spaces.Box(-np.inf, np.inf, (1,)), 2)
+    with jax.default_device(cpu):
+        actor = policy.init(jax.random.key(0))
     collected = collector.collect(
         envs,
         np.zeros((3, 1), np.float32),
         collector.ActionSpace(gym.spaces.Discrete(2)),
-        make_policy(gym.spaces.Box(-np.inf, np.inf, (1,)), 2),
-        collector.Mailbox(collector.ActorSnapshot(0, make_policy(gym.spaces.Box(-np.inf, np.inf, (1,)), 2).init(jax.random.key(0)))),
+        policy,
+        collector.Mailbox(collector.ActorSnapshot(0, collector.cpu_snapshot(actor, cpu))),
         incoming,
         Event(),
         steps=18,
-        warmup=18,
-        epsilon=0.0,
         chunk=3,
-        seed=0,
+        jax_seed=0,
         cpu=cpu,
         events=events,
     )
@@ -164,8 +159,7 @@ def test_collector_failure_reaches_training_thread(monkeypatch):
         raise SystemExit("collector failed")
 
     monkeypatch.setattr(collector, "collect", fail)
-    args = parse_config(
-        TrainConfig, ["--gamma", "0.99", "--device", "cpu", "--capacity", "32", "--eval-episodes", "0"]
+    args = parse_training(["--gamma", "0.99", "--device", "cpu", "--capacity", "32", "--eval-episodes", "0"]
     )
     with pytest.raises(SystemExit, match="collector failed"):
         train(args)
@@ -191,9 +185,7 @@ def test_preload_and_save_replay(tmp_path, mutable_replay):
         env.close()
     b = replay.Batch(*(np.stack(xs) for xs in zip(*rows)))
     replay_io.save(path, b, "CartPole-v1")
-    args = parse_config(
-        TrainConfig,
-        [
+    args = parse_training([
             "--gamma", "0.99",
             "--device",
             "cpu",
@@ -205,8 +197,6 @@ def test_preload_and_save_replay(tmp_path, mutable_replay):
             "128",
             "--batch-size",
             "8",
-            "--warmup",
-            "16",
             "--collect-chunk",
             "2",
             "--update-chunk",
@@ -235,7 +225,7 @@ def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
     from zoorkhaneh import collector, replay, replay_io
 
     path, output = tmp_path / "demo.npz", tmp_path / "after.npz"
-    # Deliberately smaller than both the batch and the online warmup.
+    # Sampling with replacement permits fewer transitions than the batch size.
     b = replay.Batch(
         np.zeros((3, 4), np.float32),
         np.zeros(3, np.int32),
@@ -256,9 +246,7 @@ def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
         "evaluate",
         lambda *a: {"eval/sample_mean_return": 1.0, "eval/actor_mean_return": 2.0},
     )
-    args = parse_config(
-        TrainConfig,
-        [
+    args = parse_training([
             "--gamma", "0.99",
             "--device",
             "cpu",
@@ -303,7 +291,7 @@ def test_frozen_requires_replay():
     import pytest
 
     with pytest.raises(ValueError, match="requires.*--load-replay"):
-        TrainConfig(gamma=0.99, offline_updates=10)
+        make_config(gamma=0.99, offline_updates=10)
 
 
 def test_partial_environment_creation_closes_previous_lanes(monkeypatch):
@@ -323,7 +311,7 @@ def test_partial_environment_creation_closes_previous_lanes(monkeypatch):
 
     monkeypatch.setattr(trainer.gym, "make", make)
     with pytest.raises(RuntimeError, match="environment creation failed"):
-        train(TrainConfig(gamma=0.99, device="cpu", envs=2))
+        train(make_config(gamma=0.99, device="cpu", envs=2))
     assert closed == [True]
 
 
@@ -353,5 +341,16 @@ def test_worker_shutdown_precedes_environment_close(monkeypatch):
     monkeypatch.setattr(trainer.gym, "make", lambda _: Env())
     monkeypatch.setattr(trainer, "_run_training", fail)
     with pytest.raises(RuntimeError, match="training failed"):
-        train(TrainConfig(gamma=0.99, device="cpu", envs=1))
+        train(make_config(gamma=0.99, device="cpu", envs=1))
     assert order == ["stop", "close"]
+
+
+def test_online_single_transition_can_fill_large_batch():
+    args = make_config(
+        envs=1, capacity=3, steps=1, batch_size=8,
+        collect_chunk=1, update_chunk=1,
+    )
+    result = train(args, lambda _: None)
+    assert result["env_steps"] == 1
+    assert result["replay_size"] == 1
+    assert result["updates"] > 0

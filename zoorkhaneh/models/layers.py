@@ -26,7 +26,7 @@ class IdentityEncoder:
 @dataclass(frozen=True)
 class CNNEncoder:
     obs_shape: tuple[int, ...]
-    channels: tuple[int, ...] = (16, 32, 64)
+    channels: tuple[int, ...]
 
     @property
     def side(self) -> int:

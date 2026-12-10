@@ -11,7 +11,7 @@ from zoorkhaneh.models.layers import CNNEncoder, DenseDecoder, IdentityEncoder
 @pytest.mark.parametrize("cnn,obs_dim", [(False, 4), (True, 1024)])
 @pytest.mark.parametrize("latent_dim", [1, 3])
 def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
-    encoder = CNNEncoder((obs_dim,)) if cnn else IdentityEncoder((obs_dim,))
+    encoder = CNNEncoder((obs_dim,), (16, 32, 64)) if cnn else IdentityEncoder((obs_dim,))
     policy = DiscretePolicy.create(
         3, encoder, lambda e, d, n: DenseDecoder(e, d, n, (8, 8)), latent_dim
     )

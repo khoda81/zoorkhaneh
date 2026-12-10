@@ -47,7 +47,7 @@ class DiscretePolicy:
     @classmethod
     def create(
         cls, num_actions: int, encoder: Encoder,
-        make_decoder: DecoderFactory, latent_dim: int=1,
+        make_decoder: DecoderFactory, latent_dim: int = 1,
     ) -> "DiscretePolicy":
         assert 0 < num_actions
         assert 0 < encoder.embed_dim

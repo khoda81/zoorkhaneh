@@ -1,5 +1,5 @@
 from scripts import train as cli
-from zoorkhaneh.config import TrainConfig
+from tests.settings import make_config
 
 
 def test_cuda_defaults_preserve_user_flags(monkeypatch):
@@ -29,5 +29,5 @@ def test_cpu_and_non_cuda_do_not_change_flags(monkeypatch):
     assert "XLA_FLAGS" not in cli.os.environ
 
 
-def test_update_chunk_default():
-    assert TrainConfig(gamma=0.99).update_chunk == 128
+def test_explicit_update_chunk():
+    assert make_config(update_chunk=17).update_chunk == 17

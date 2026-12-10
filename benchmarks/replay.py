@@ -15,13 +15,14 @@ from zoorkhaneh.models.mlp import make_policy
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--gamma", type=float, required=True)
-    p.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
-    p.add_argument("--capacity", type=int, default=1_000_000)
-    p.add_argument("--lanes", type=int, default=32)
-    p.add_argument("--batch-size", type=int, default=256)
-    p.add_argument("--chunk", type=int, default=32)
-    p.add_argument("--iterations", type=int, default=100)
-    p.add_argument("--update-chunk", type=int, default=16)
+    p.add_argument("--lr", type=float, required=True)
+    p.add_argument("--device", choices=("cpu", "gpu"), required=True)
+    p.add_argument("--capacity", type=int, required=True)
+    p.add_argument("--lanes", type=int, required=True)
+    p.add_argument("--batch-size", type=int, required=True)
+    p.add_argument("--chunk", type=int, required=True)
+    p.add_argument("--iterations", type=int, required=True)
+    p.add_argument("--update-chunk", type=int, required=True)
     p.add_argument(
         "--learner-updates",
         type=int,
@@ -54,7 +55,7 @@ def main() -> None:
             jnp.zeros((*shape, 33)),
         )
         model = make_policy(gym.spaces.Box(-jnp.inf, jnp.inf, (33,)), 6)
-        opt = optax.adam(0.003)
+        opt = optax.adam(args.lr)
         state = learner.init(model, opt, key)
         update = learner.compile_updates(
             model, opt, args.gamma, args.batch_size, args.update_chunk

@@ -55,11 +55,6 @@ class ActionSpace:
             2 * (np.asarray(action) - space.low) / (space.high - space.low) - 1, -1, 1
         ).astype(np.float32)
 
-    def random(self, rng: np.random.Generator, count: int) -> np.ndarray:
-        if self.discrete:
-            return rng.integers(self.dim, size=count, dtype=np.int32)
-        return rng.uniform(-1, 1, (count, self.dim)).astype(np.float32)
-
 
 class ActorSnapshot(NamedTuple):
     version: int
@@ -123,16 +118,12 @@ def collect(
     stop: Event,
     *,
     steps: int,
-    warmup: int,
-    epsilon: float,
     chunk: int,
-    seed: int,
+    jax_seed: int,
     cpu: jax.Device,
     events: SimpleQueue[EpisodeEnd],
 ) -> int:
     """Single CPU owner of environment lanes. Queue entries own their arrays."""
-    numpy_seed, jax_seed = spawn_seeds(seed, 2)
-    rng = np.random.default_rng(numpy_seed)
     obs = initial_obs.copy()
     lanes = len(envs)
     collected = 0
@@ -148,12 +139,7 @@ def collect(
                 if steps <= collected or stop.is_set():
                     break
                 key, sub = jax.random.split(key)
-                if collected < warmup:
-                    a = actions.random(rng, lanes)
-                else:
-                    a = np.array(infer(snapshot.actor, jax.device_put(obs, cpu), sub))
-                    explore = rng.random(lanes) < epsilon
-                    a[explore] = actions.random(rng, lanes)[explore]
+                a = np.array(infer(snapshot.actor, jax.device_put(obs, cpu), sub))
                 next_obs, reset_obs, rewards, terminal, truncation = [], [], [], [], []
                 for i, env in enumerate(envs):
                     sn, r, term, trunc, _ = env.step(actions.native(a[i]))

@@ -156,7 +156,7 @@ def _run_training(
     environment_seeds = streams[1:1 + args.envs]
     action_seeds = streams[1 + args.envs:]
     cpu = jax.devices("cpu")[0]
-    device = jax.devices(args.device)[0]
+    device = jax.devices(args.device)[0]  # None selects JAX's default backend.
     incoming: Queue[collector.ExperienceChunk] = Queue(maxsize=2)
     events: SimpleQueue[collector.EpisodeEnd] = SimpleQueue()
     space = envs[0].observation_space
@@ -278,8 +278,13 @@ def _run_training(
             ),
         )
 
+    # IID replay sampling is with replacement: only nonemptiness is required.
+    has_experience = bool(int(memory.index.size[...] if args.mutable_replay else memory.index.size))
+    if offline:
+        assert has_experience, "offline training requires at least one replay transition"
     collection = None
     if mailbox is not None:
+        assert args.steps is not None
         collection = workers.submit(
             collector.collect,
             envs,
@@ -290,10 +295,8 @@ def _run_training(
             incoming,
             stop,
             steps=args.steps - saved.env_steps,
-            warmup=max(0, args.warmup - saved.env_steps),
-            epsilon=args.epsilon,
             chunk=args.collect_chunk,
-            seed=collection_seed,
+            jax_seed=collection_seed,
             cpu=cpu,
             events=events,
         )
@@ -319,6 +322,7 @@ def _run_training(
             terminated += int(np.count_nonzero(steps.terminated))
             truncated += int(np.count_nonzero(steps.truncated))
             received = True
+            has_experience = True
         if received and progress_update is not None:
             progress_update(accepted)
         if mailbox is not None and pending is not None and pending.done():
@@ -341,10 +345,9 @@ def _run_training(
             and not received
         ):
             break
-        if collection is not None and accepted + preloaded < max(
-            args.warmup, args.batch_size
-        ):
-            # Before warmup, block only the otherwise-idle learner.
+        if not has_experience:
+            assert collection is not None
+            # Empty replay cannot be sampled; wait for the first transition.
             if not received:
                 wait((collection,), timeout=0.002)
             continue

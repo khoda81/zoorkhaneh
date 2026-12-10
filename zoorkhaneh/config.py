@@ -24,50 +24,54 @@ def parse_config[T](schema: type[T], argv: Sequence[str] | None = None) -> T:
 class TrainConfig:
     """Asynchronous CPU collection and device-resident discrete learning."""
 
-    env: str = "CartPole-v1"
+    env: str
     # Importable Python module exposing make_policy(observation_space, num_actions).
-    model: str = "zoorkhaneh.models.mlp"
-    envs: PositiveInt = 8
-    device: Device = "gpu"
-    steps: PositiveInt = 1_000_000
+    model: str
+    envs: PositiveInt = 1
+    device: Device | None = None
+    # Required for online collection; unused in offline mode.
+    steps: PositiveInt | None = None
     # Exact update budget on frozen replay.
     offline_updates: PositiveInt | None = None
-    capacity: Capacity = 1_000_000
+    capacity: Capacity
     # Experimental in-place JAX Ref replay; compare against donated arrays.
     mutable_replay: bool = False
+    # TODO: remove after interactive replay management is implemented.
     # Preload a transition archive. Repeat to combine files.
     load_replay: tyro.conf.UseAppendAction[tuple[str, ...]] = ()
+    # TODO: remove after interactive replay management is implemented.
     # Save the final replay as an NPZ archive.
     save_replay: str | None = None
     # Full learner/replay checkpoint; periodic and on normal completion.
     checkpoint_path: str | None = None
-    checkpoint_every: NonNegativeInt = 10000
+    checkpoint_every: NonNegativeInt = 0
     resume: str | None = None
     # Warm-start published weights only, with a fresh optimizer and replay.
     init_actor: str | None = None
-    batch_size: PositiveInt = 128
-    warmup: NonNegativeInt = 1024
+    batch_size: PositiveInt
     # Discount defines the return objective; choose it explicitly.
     gamma: Probability
-    lr: PositiveFinite = 0.003
-    optimizer: Literal["adam", "sgd"] = "adam"
-    epsilon: Probability = 0.1
+    lr: PositiveFinite
+    optimizer: Literal["adam", "sgd"]
     seed: Seed | None = None
-    collect_chunk: PositiveInt = 32
-    update_chunk: PositiveInt = 128
-    publish_seconds: PositiveFinite = 1.0
+    # TODO: move execution cadence and publication/logging into runtime scheduling/hooks.
+    collect_chunk: PositiveInt
+    update_chunk: PositiveInt
+    publish_seconds: PositiveFinite
     # Optional atomically replaced actor-only snapshot for an independent viewer.
     actor_path: str | None = None
-    log_seconds: PositiveFinite = 2.0
+    log_seconds: PositiveFinite
     # Evaluation interval in environment steps (online) or updates (offline).
-    eval_every: NonNegativeInt = 5000
-    eval_episodes: NonNegativeInt = 10
+    eval_every: NonNegativeInt = 0
+    eval_episodes: NonNegativeInt = 0
     wandb: bool = False
     wandb_project: str = "zoorkhaneh"
     wandb_name: str | None = None
 
     def __post_init__(self) -> None:
         # Pydantic has validated the individual fields before this hook.
+        if self.offline_updates is None and self.steps is None:
+            raise ValueError("online training requires --steps")
         if self.capacity % self.envs:
             raise ValueError(f"capacity ({self.capacity}) must be divisible by envs ({self.envs})")
         if self.capacity // self.envs < 3:

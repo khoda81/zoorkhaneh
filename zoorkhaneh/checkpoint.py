@@ -52,6 +52,9 @@ def saved_config(meta: dict) -> dict:
         for key in ("architecture", "hidden", "initializer", "feature_dim", "critic",
                     "latent_dim", "policy", "policy_bins", "mode", "regret_gap", "detach_value"):
             config.pop(key, None)
+    # Old behavior-policy warmup/exploration settings are no longer used.
+    config.pop("warmup", None)
+    config.pop("epsilon", None)
     config["load_replay"] = tuple(config["load_replay"])
     return config
 
@@ -67,8 +70,10 @@ def validate(meta: dict, args: TrainConfig) -> Counters:
     if args.offline_updates is not None:
         if args.offline_updates <= counters.updates:
             raise ValueError("--offline-updates must exceed checkpoint updates")
-    elif args.steps <= counters.env_steps:
-        raise ValueError("--steps must exceed checkpoint environment steps")
+    else:
+        assert args.steps is not None
+        if args.steps <= counters.env_steps:
+            raise ValueError("--steps must exceed checkpoint environment steps")
     return counters
 
 

@@ -18,6 +18,8 @@ class TrainingProgress:
     def __init__(self, args: TrainConfig, *, file: TextIO | None = None) -> None:
         self.offline = args.offline_updates is not None
         self.env = args.env
+        if args.offline_updates is None:
+            assert args.steps is not None
         self.collector = (
             None
             if self.offline
