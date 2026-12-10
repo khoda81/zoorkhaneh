@@ -1,0 +1,48 @@
+# Local control plane
+
+One daemon per database, initially paused until a subscription delivers a target.
+This is a trusted local prototype: public read access and public reducers, no
+authorization yet. Bind the server to loopback; do not expose it to other users.
+
+Use SpacetimeDB CLI/server version **2.11.0**, matching the pinned Rust crates.
+Install the CLI from https://spacetimedb.com/docs/getting-started/ and select
+that version. Run the server in a separate terminal:
+
+    spacetime start --listen-addr 127.0.0.1:3000
+
+From the repository root:
+
+    spacetime publish --server local --module-path rust/control/module zoorkhaneh
+    spacetime generate --lang rust --module-path rust/control/module --out-dir rust/control/client/src/module_bindings
+
+The generated bindings are deliberately not hand-written. The control workspace
+is separate temporarily so the existing locked standalone runtime is unaffected.
+Its Cargo.lock is generated on the first build and should be committed after
+verification. Use a matching initial actor and replay as in the standalone
+example:
+
+    uv run --extra cuda python -m scripts.run_rust --control http://127.0.0.1:3000 zoorkhaneh 128 --init-actor initial.npz --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu
+
+From another terminal:
+
+    spacetime call --server local zoorkhaneh set_target 10000
+    spacetime sql --server local zoorkhaneh "SELECT * FROM trainer_status"
+    spacetime call --server local zoorkhaneh set_target 20000
+    spacetime call --server local zoorkhaneh set_target 0
+
+Targets are absolute update counts within this process, not increments.
+Setting zero pauses after already submitted chunks finish. A target below
+completed updates never rolls back weights. The daemon stays alive at its target.
+The client retains the last received target on disconnect, reconnects in its
+own thread, then reconciles against the current database target. Status is
+coalesced and published at most once per second; reported_at indicates freshness.
+
+To verify: start paused, set target 5 with chunk 2 and observe completed=5,
+raise to 9, then set zero and confirm completion stops increasing. While a
+long target is active, stop the database and verify the terminal still reports
+progress. Restart the database and verify status catches up.
+
+This is not yet a persistent trainer identity: restarting the daemon resets
+local update counters, while the database target survives. Reset target to zero
+before starting a new process if needed. No live ingestion or snapshot commands
+yet. Ctrl+C terminates the daemon without saving a snapshot.

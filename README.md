@@ -227,3 +227,8 @@ The original online Python CLI remains unchanged.
 To run the cross-language integration test (requires Cargo):
 
     ZOORKHANEH_TEST_RUST=1 uv run pytest -q tests/test_embedding.py
+
+## Local SpacetimeDB control plane
+
+See [rust/control/README.md](rust/control/README.md) for the database-controlled
+runtime, which subscribes to an absolute training target and reports progress.

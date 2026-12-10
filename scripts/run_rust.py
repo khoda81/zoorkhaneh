@@ -28,9 +28,19 @@ def main() -> None:
         env["DYLD_FALLBACK_LIBRARY_PATH"] = os.pathsep.join(
             p for p in (libdir, env.get("DYLD_FALLBACK_LIBRARY_PATH")) if p
         )
+    args = sys.argv[1:]
+    if args and args[0] == "--control":
+        manifest = root / "rust/control/Cargo.toml"
+        package = "zoorkhaneh-daemon"
+        args = args[1:]
+        lock = []
+    else:
+        manifest = root / "Cargo.toml"
+        package = "zoorkhaneh-runtime"
+        lock = ["--locked"]
     command = [
-        "cargo", "run", "--locked", "--release", "--manifest-path", str(root / "Cargo.toml"),
-        "-p", "zoorkhaneh-runtime", "--", *sys.argv[1:],
+        "cargo", "run", *lock, "--release", "--manifest-path", str(manifest),
+        "-p", package, "--", *args,
     ]
     os.execvpe(command[0], command, env)
 

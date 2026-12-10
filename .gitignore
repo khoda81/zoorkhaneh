@@ -22,3 +22,6 @@ htmlcov/
 
 # Rust
 /target/
+
+/rust/control/target/
+/rust/control/client/src/module_bindings/

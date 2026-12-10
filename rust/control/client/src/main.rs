@@ -1,0 +1,113 @@
+mod module_bindings;
+
+use module_bindings::*;
+use pyo3::prelude::*;
+use spacetimedb_sdk::{DbContext, Table};
+use std::env;
+use std::process::ExitCode;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use std::thread;
+use std::time::Duration;
+use zoorkhaneh_runtime::{Status, run};
+
+// The SDK is used only here. Network stalls cannot block the training loop.
+fn control(
+    uri: String,
+    database: String,
+    target: Arc<AtomicU64>,
+    latest: Arc<Mutex<Option<Status>>>,
+) {
+    loop {
+        let subscribed = Arc::new(AtomicBool::new(false));
+        let applied = subscribed.clone();
+        let connection = DbConnection::builder()
+            .with_uri(&uri)
+            .with_database_name(&database)
+            .with_token(env::var("ZOORKHANEH_STDB_TOKEN").ok())
+            .on_connect(|_, _, _| eprintln!("connected to control database"))
+            .on_connect_error(|_, err| eprintln!("connection error: {err:?}"))
+            .on_disconnect(|_, err| eprintln!("disconnected: {err:?}"))
+            .build();
+
+        match connection {
+        Ok(conn) => {
+            let failed = Arc::new(AtomicBool::new(false));
+            let subscription_failed = failed.clone();
+            let _subscription = conn
+                .subscription_builder()
+                .on_applied(move |_| applied.store(true, Ordering::Release))
+                .on_error(move |_, err| {
+                    eprintln!("subscription error: {err:?}");
+                    subscription_failed.store(true, Ordering::Release);
+                })
+                .subscribe("SELECT * FROM trainer_config");
+
+            let mut last_report = None;
+            while conn.frame_tick().is_ok() && !failed.load(Ordering::Acquire) {
+                if subscribed.load(Ordering::Acquire) {
+                    if let Some(config) = conn.db.trainer_config().iter().next() {
+                        target.store(config.target_updates, Ordering::Release);
+                    }
+                    // Copy only the newest report; never queue a history of telemetry.
+                    let status = *latest.lock().expect("status lock");
+                    if let Some(s) = status {
+                        let now = std::time::Instant::now();
+                        if last_report.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+                            if let Err(err) = conn.reducers.report_status(
+                                s.target, s.submitted, s.completed, s.replay_size, s.loss,
+                            ) {
+                                eprintln!("status update failed: {err:?}");
+                                break;
+                            }
+                            last_report = Some(now);
+                        }
+                    }
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            let _ = conn.disconnect();
+        }
+        Err(err) => eprintln!("connection failed: {err:?}"),
+        }
+        // Do not clear the locally cached target on disconnect.
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.len() < 3 {
+        eprintln!("usage: zoorkhaneh-daemon URI DATABASE UPDATE_CHUNK [engine args]");
+        return ExitCode::FAILURE;
+    }
+    let Ok(chunk) = args[2].parse::<u64>() else {
+        return ExitCode::FAILURE;
+    };
+    if chunk == 0 {
+        return ExitCode::FAILURE;
+    }
+
+    let target = Arc::new(AtomicU64::new(0));
+    let latest = Arc::new(Mutex::new(None));
+    let (uri, database) = (args[0].clone(), args[1].clone());
+    let (remote_target, remote_status) = (target.clone(), latest.clone());
+    thread::spawn(move || control(uri, database, remote_target, remote_status));
+
+    Python::attach(|py| match run(py, &target, chunk, true, None, &args[3..], |s| {
+        // This lock protects a small copy only. Do not wait even for that.
+        if let Ok(mut slot) = latest.try_lock() {
+            *slot = Some(s);
+        }
+        println!("updates={} target={} submitted={} loss={:?}",
+                 s.completed, s.target, s.submitted, s.loss);
+    }) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            err.print(py);
+            ExitCode::FAILURE
+        }
+    })
+}
