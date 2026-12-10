@@ -1,18 +1,19 @@
 """Fused sampling and update chunks. No environment or scheduler dependency."""
 
 from collections.abc import Callable
-from typing import NamedTuple, cast
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import optax
 from jax import lax, random
 
-from . import replay, rmrl
+from . import replay
+from .algorithms.discrete import DiscretePolicy, Parameters
 
 
 class State(NamedTuple):
-    params: rmrl.Params
+    params: Parameters
     optimizer: optax.OptState
     key: jax.Array
 
@@ -20,73 +21,33 @@ class State(NamedTuple):
 type Update = Callable[[State, replay.Memory], tuple[State, dict[str, jax.Array]]]
 
 
-def init(
-    model: rmrl.Model,
-    optimizer: optax.GradientTransformation,
-    key: jax.Array,
-) -> State:
-    ki, ku = random.split(key)
-    params = rmrl.init(model, ki)
-    return State(params, optimizer.init(params), ku)
+def init(policy: DiscretePolicy, optimizer: optax.GradientTransformation, rng_key: jax.Array) -> State:
+    init_key, update_key = random.split(rng_key)
+    params = policy.init(init_key)
+    return State(params, optimizer.init(params), update_key)
 
 
 def compile_updates(
-    model: rmrl.Model,
-    optimizer: optax.GradientTransformation,
-    gamma: float,
-    batch_size: int,
-    chunk_size: int,
-    mode: str,
-    *,
-    detach_value: bool = False,
-    regret_gap: str = "squared",
+    policy: DiscretePolicy, optimizer: optax.GradientTransformation,
+    gamma: float, batch_size: int, chunk_size: int,
 ) -> Update:
-    """Keep replay resident, fuse sampling/gradients/optimizer into a scan.
+    """Keep replay resident; fuse sampling, gradients and optimizer into a scan."""
+    def objective(params, batch, rng_key):
+        return policy.loss(params, batch, rng_key, gamma)
 
-    No donation of learner state: an immutable actor snapshot may still be
-    read asynchronously by the publisher. Replay donation is on insertion.
-    """
-
-    def objective(
-        params: rmrl.Params,
-        batch: replay.Batch,
-        key: jax.Array,
-    ) -> tuple[jax.Array, dict[str, jax.Array]]:
-        return rmrl.loss(
-            model,
-            params,
-            batch,
-            key,
-            gamma,
-            mode,
-            detach_value=detach_value,
-            regret_gap=regret_gap,
-        )
-
-    def update(
-        state: State, memory: replay.Memory
-    ) -> tuple[State, dict[str, jax.Array]]:
+    def update(state: State, memory: replay.Memory):
         key, batch = replay.sample(memory, state.key, batch_size)
         key, sub = random.split(key)
-        (_, metrics), grads = jax.value_and_grad(objective, has_aux=True)(
-            state.params, batch, sub
-        )
+        loss, grads = jax.value_and_grad(objective)(state.params, batch, sub)
         updates, opt = optimizer.update(grads, state.optimizer, state.params)
-        params = cast(rmrl.Params, optax.apply_updates(state.params, updates))
-        metrics = dict(
-            metrics,
+        params = optax.apply_updates(state.params, updates)
+        return State(params, opt, key), dict(
+            loss=loss, grad_norm=optax.global_norm(grads),
             terminal_fraction=jnp.mean(~batch.bootstrap),
-            actor_grad_norm=(
-                jnp.zeros(()) if model.critic == "latent" else optax.global_norm(grads.actor)
-            ),
-            critic_grad_norm=optax.global_norm(
-                grads.actor if model.critic == "latent" else grads[1:]
-            ),
         )
-        return State(params, opt, key), metrics
 
     @jax.jit
-    def run(state: State, memory: replay.Memory) -> tuple[State, dict[str, jax.Array]]:
+    def run(state: State, memory: replay.Memory):
         state, metrics = lax.scan(
             lambda s, _: update(s, memory), state, None, length=chunk_size
         )

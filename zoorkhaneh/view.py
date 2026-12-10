@@ -24,7 +24,7 @@ def main() -> None:
     os.environ["JAX_PLATFORMS"] = "cpu"
     import jax
 
-    from . import actor_io, collector, rmrl
+    from . import actor_io, collector
     from .config import parse_config
 
     args = parse_config(ViewConfig)
@@ -37,12 +37,11 @@ def main() -> None:
         stamp = path.stat().st_mtime_ns
         current = actor_io.load(path, cpu)
         model = current.model
-        if args.latent_per_episode and model.critic != "latent":
-            raise ValueError("--latent-per-episode requires a latent Q snapshot")
+        policy = model.build()
         env = gym.make(current.env, render_mode="human")
         actions = collector.ActionSpace(env.action_space)
-        greedy = jax.jit(lambda actor, s: rmrl.greedy(model, actor, s))
-        sample = jax.jit(lambda actor, s, k: rmrl.sample_action(model, actor, s, k))
+        greedy = jax.jit(policy.greedy)
+        sample = jax.jit(policy.sample)
         key = jax.random.key(args.seed)
         try:
             obs, _ = env.reset(seed=args.seed)
@@ -64,7 +63,7 @@ def main() -> None:
                             stamp = changed
                     except FileNotFoundError:
                         pass
-                x = jax.device_put(np.asarray(obs, np.float32)[None], cpu)
+                x = jax.device_put(np.asarray(obs, np.float32), cpu)
                 if args.latent_per_episode:
                     # JAX keys are immutable; the same key and observation shape
                     # reproduce the same Gaussian draw throughout the episode.
@@ -75,7 +74,7 @@ def main() -> None:
                 else:
                     action = greedy(current.snapshot.actor, x)
                 obs, reward, terminated, truncated, _ = env.step(
-                    actions.native(np.asarray(action)[0])
+                    actions.native(np.asarray(action))
                 )
                 score += float(reward)
                 if not getattr(env.unwrapped, "isopen", True):

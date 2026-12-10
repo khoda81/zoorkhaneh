@@ -13,32 +13,21 @@ def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
         [
             "--env",
             "MountainCar-v0",
-            "--hidden",
-            "16",
-            "32",
+            "--model",
+            "zoorkhaneh.models.mlp",
             "--load-replay",
             "a.npz",
             "--load-replay",
             "b.npz",
             "--offline-updates",
             "5",
-            "--mode",
-            "single-exact",
-            "--critic",
-            "direct",
-            "--policy",
-            "simplex-transfer",
             "--wandb",
         ],
     )
     assert args == TrainConfig(
         env="MountainCar-v0",
-        hidden=(16, 32),
         load_replay=("a.npz", "b.npz"),
         offline_updates=5,
-        mode="single-exact",
-        critic="direct",
-        policy="simplex-transfer",
         wandb=True,
     )
 
@@ -64,9 +53,6 @@ def test_async_cpu_smoke(mutable_replay, tmp_path):
             "4",
             "--update-chunk",
             "2",
-            "--hidden",
-            "8",
-            "8",
             "--eval-episodes",
             "0",
         ],
@@ -113,7 +99,8 @@ def test_collector_preserves_both_end_flags():
     import jax
     import numpy as np
 
-    from zoorkhaneh import collector, rmrl
+    from zoorkhaneh import collector
+    from zoorkhaneh.models.mlp import make_policy
 
     class Lane:
         def __init__(self, term, trunc):
@@ -136,8 +123,8 @@ def test_collector_preserves_both_end_flags():
         envs,
         np.zeros((3, 1), np.float32),
         collector.ActionSpace(gym.spaces.Discrete(2)),
-        rmrl.Model(1, 2, True),
-        collector.Mailbox(collector.ActorSnapshot(0, ())),
+        make_policy((1,), 2),
+        collector.Mailbox(collector.ActorSnapshot(0, make_policy((1,), 2).init(jax.random.key(0)))),
         incoming,
         Event(),
         steps=18,
@@ -285,8 +272,6 @@ def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
             "2",
             "--hidden",
             "8",
-            "--mode",
-            "single",
             "--eval-every",
             "2",
             "--eval-episodes",

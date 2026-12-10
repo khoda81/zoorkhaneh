@@ -11,6 +11,7 @@ import numpy as np
 
 from . import learner, replay
 from .config import TrainConfig
+from .model import legacy_module
 
 
 @dataclass(frozen=True)
@@ -26,15 +27,13 @@ class Counters:
 # These settings define the learner, environment and replay layout. Runtime
 # scheduling, logging, target budgets and backend may change on resume.
 COMPATIBLE = (
-    "env", "envs", "capacity", "architecture", "hidden", "initializer",
-    "feature_dim", "critic", "latent_dim", "policy", "policy_bins",
-    "optimizer", "lr", "gamma", "mode", "regret_gap", "detach_value",
+    "env", "envs", "capacity", "model", "optimizer", "lr", "gamma",
 )
 
 
 def _metadata(archive) -> dict:
     meta = json.loads(archive["metadata"].item())
-    if meta["format"] != 1:
+    if meta["format"] not in (1, 2):
         raise ValueError("unsupported checkpoint format")
     return meta
 
@@ -46,7 +45,13 @@ def metadata(path: str | Path) -> dict:
 
 def saved_config(meta: dict) -> dict:
     config = dict(meta["config"])
-    config["hidden"] = tuple(config["hidden"])
+    if meta["format"] == 1:
+        if config.get("detach_value"):
+            raise ValueError("legacy semi-gradient checkpoints require latent-q")
+        config["model"] = legacy_module(config)
+        for key in ("architecture", "hidden", "initializer", "feature_dim", "critic",
+                    "latent_dim", "policy", "policy_bins", "mode", "regret_gap", "detach_value"):
+            config.pop(key, None)
     config["load_replay"] = tuple(config["load_replay"])
     return config
 
@@ -79,7 +84,7 @@ def save(
     if args.mutable_replay:
         memory = replay.snapshot_refs(memory)
     meta = dict(
-        format=1, config=asdict(args), counters=asdict(counters),
+        format=2, config=asdict(args), counters=asdict(counters),
         key_impl=str(jax.random.key_impl(state.key)),
     )
     leaves = jax.tree.leaves((state.params, state.optimizer))

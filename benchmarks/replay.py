@@ -7,7 +7,8 @@ import jax
 import jax.numpy as jnp
 import optax
 
-from zoorkhaneh import learner, replay, rmrl
+from zoorkhaneh import learner, replay
+from zoorkhaneh.models.mlp import make_policy
 
 
 def main() -> None:
@@ -18,7 +19,6 @@ def main() -> None:
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--chunk", type=int, default=32)
     p.add_argument("--iterations", type=int, default=100)
-    p.add_argument("--mode", choices=("double", "single"), default="double")
     p.add_argument("--update-chunk", type=int, default=16)
     p.add_argument(
         "--learner-updates",
@@ -39,23 +39,23 @@ def main() -> None:
     device = jax.devices(args.device)[0]
     with jax.default_device(device):
         s = jnp.zeros((args.lanes, 33), jnp.float32)
-        memory = replay.init(s, args.capacity, (6,))
+        memory = replay.init(s, args.capacity, (), jnp.int32)
         shape = (args.chunk, args.lanes)
         key = jax.random.key(0)
         closed = jax.random.bernoulli(key, 0.01, shape)
         steps = replay.Step(
-            jnp.zeros((*shape, 6)),
+            jnp.zeros(shape, jnp.int32),
             jnp.ones(shape),
             jnp.zeros((*shape, 33)),
             closed,
             jnp.zeros(shape, bool),
             jnp.zeros((*shape, 33)),
         )
-        model = rmrl.Model(33, 6, False)
+        model = make_policy((33,), 6)
         opt = optax.adam(0.003)
         state = learner.init(model, opt, key)
         update = learner.compile_updates(
-            model, opt, 0.99, args.batch_size, args.update_chunk, args.mode
+            model, opt, 0.99, args.batch_size, args.update_chunk
         )
         # Populate the ring before timing. Compilation excluded.
         for _ in range((args.capacity // args.lanes + args.chunk - 1) // args.chunk):

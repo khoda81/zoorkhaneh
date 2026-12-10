@@ -20,10 +20,11 @@ def assert_tree_equal(a, b):
 @pytest.mark.parametrize("mutable", [False, True])
 def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
     args = TrainConfig(
-        device="cpu", envs=2, capacity=16, hidden=(8, 8),
-        critic="latent", mutable_replay=mutable, batch_size=4, update_chunk=2,
+        device="cpu", envs=2, capacity=16,
+        mutable_replay=mutable, batch_size=4, update_chunk=2,
     )
-    model = args.model(4, 2, True, critic=args.critic, latent_dim=args.latent_dim)
+    from zoorkhaneh.models.mlp import make_policy
+    model = make_policy((4,), 2)
     opt = optax.adam(args.lr)
     cpu = jax.devices("cpu")[0]
     with jax.default_device(cpu):
@@ -34,7 +35,7 @@ def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
             jnp.zeros(2, bool), jnp.zeros(2, bool), obs + 1,
         ))
         active = replay.as_refs(memory) if mutable else memory
-        update = learner.compile_updates(model, opt, args.gamma, 4, 2, args.mode)
+        update = learner.compile_updates(model, opt, args.gamma, 4, 2)
         state, _ = update(state, active)
         path = tmp_path / "run.ckpt"
         counters = checkpoint.Counters(env_steps=2, updates=2, wall_time_s=3.0)
@@ -85,17 +86,17 @@ def test_online_resume_and_actor_warm_start(tmp_path, mutable):
     path = str(tmp_path / "run.ckpt")
     actor = str(tmp_path / "actor.npz")
     args = TrainConfig(
-        device="cpu", envs=2, capacity=128, hidden=(8, 8), steps=64,
+        device="cpu", envs=2, capacity=128, steps=64,
         batch_size=4, warmup=4, collect_chunk=4, update_chunk=2,
         eval_episodes=0, mutable_replay=mutable, checkpoint_path=path,
-        checkpoint_every=16, actor_path=actor, critic="latent",
+        checkpoint_every=16, actor_path=actor,
     )
     first = train(args, lambda _: None)
     saved = checkpoint.metadata(path)["counters"]
     assert saved["env_steps"] == first["env_steps"] == 64
     assert saved["updates"] == first["updates"]
     resumed = parse_train_config(["--resume", path, "--steps", "128"])
-    assert resumed.critic == "latent" and resumed.hidden == (8, 8)
+    assert resumed.model == args.model
     assert resumed.capacity == 128 and resumed.mutable_replay == mutable
     result = train(resumed, lambda _: None)
     assert result["env_steps"] == 128
@@ -125,7 +126,7 @@ def test_offline_resume_exact_budget(tmp_path):
     )
     replay_io.save(demo, batch, "CartPole-v1")
     args = TrainConfig(
-        device="cpu", envs=2, capacity=32, hidden=(8, 8), batch_size=4,
+        device="cpu", envs=2, capacity=32, batch_size=4,
         update_chunk=2, offline_updates=5, load_replay=(demo,),
         eval_episodes=0, checkpoint_path=path, checkpoint_every=2,
     )

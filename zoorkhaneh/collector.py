@@ -10,7 +10,8 @@ import jax
 import numpy as np
 from numpy.typing import ArrayLike
 
-from . import replay, rmrl
+from . import replay
+from .algorithms.discrete import DiscretePolicy, Parameters
 
 
 class ActionSpace:
@@ -64,7 +65,7 @@ class ActionSpace:
 
 class ActorSnapshot(NamedTuple):
     version: int
-    actor: rmrl.Actor
+    actor: Parameters
 
 
 class ExperienceChunk(NamedTuple):
@@ -99,7 +100,7 @@ class Mailbox:
             self._value = value
 
 
-def cpu_snapshot[T: (rmrl.Actor, rmrl.Params)](tree: T, cpu: jax.Device) -> T:
+def cpu_snapshot[T](tree: T, cpu: jax.Device) -> T:
     """Run in publisher thread. Device-to-host readiness is not a learner wait."""
     return jax.tree.map(lambda x: jax.device_put(np.asarray(x), cpu), tree)
 
@@ -118,7 +119,7 @@ def collect(
     envs: Sequence[gym.Env],
     initial_obs: np.ndarray,
     actions: ActionSpace,
-    model: rmrl.Model,
+    policy: DiscretePolicy,
     mailbox: Mailbox,
     queue: Queue[ExperienceChunk],
     stop: Event,
@@ -137,7 +138,7 @@ def collect(
     lanes = len(envs)
     collected = 0
     key = jax.device_put(jax.random.key(seed + 1), cpu)
-    infer = jax.jit(lambda actor, s, k: rmrl.sample_action(model, actor, s, k))
+    infer = jax.jit(policy.sample_batch)
     returns = np.zeros(lanes, np.float64)
     lengths = np.zeros(lanes, np.int64)
     with jax.default_device(cpu):
@@ -199,9 +200,9 @@ def collect(
 
 def evaluate(
     env_id: str,
-    model: rmrl.Model,
+    policy: DiscretePolicy,
     actions: ActionSpace,
-    actor: rmrl.Actor,
+    actor: Parameters,
     cpu: jax.Device,
     episodes: int,
     seed: int,
@@ -210,8 +211,8 @@ def evaluate(
     env = gym.make(env_id)
     try:
         with jax.default_device(cpu):
-            sample = jax.jit(lambda s, k: rmrl.sample_action(model, actor, s, k))
-            greedy = jax.jit(lambda s: rmrl.greedy(model, actor, s))
+            sample = jax.jit(lambda s, k: policy.sample_batch(actor, s, k))
+            greedy = jax.jit(lambda s: jax.vmap(policy.greedy, in_axes=(None, 0))(actor, s))
             key = jax.device_put(jax.random.key(seed), cpu)
             result: dict[str, int | float | list[float]] = {}
             for mode in ("sample", "actor"):

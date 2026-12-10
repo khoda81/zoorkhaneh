@@ -15,7 +15,9 @@ import numpy as np
 import optax
 import tyro
 
-from . import actor_io, checkpoint, collector, learner, replay, replay_io, rmrl
+from . import actor_io, checkpoint, collector, learner, replay, replay_io
+from .algorithms.discrete import Parameters
+from .model import ModelSpec
 from .config import CLI_MARKERS, TrainConfig, parse_config
 from .dispatch import ScanPipeline
 from .progress import LogRecord, TrainingObserver
@@ -56,19 +58,8 @@ def train(
         if not isinstance(space, gym.spaces.Box) or len(space.shape) != 1:
             raise ValueError("v1 supports flat Box observations")
         actions = collector.ActionSpace(envs[0].action_space)
-        if args.mode in ("exact", "single-exact") and not actions.discrete:
-            raise ValueError("exact modes only support discrete actions")
-        if args.regret_gap == "linear" and args.mode not in ("single", "single-exact"):
-            raise ValueError("linear regret requires single or single-exact mode")
-        if args.policy != "softmax" and (
-            not actions.discrete
-            or args.mode != "single-exact"
-            or args.regret_gap != "squared"
-            or args.detach_value
-        ):
-            raise ValueError(
-                "simplex policies require discrete single-exact, squared regret and full gradients"
-            )
+        if not actions.discrete:
+            raise ValueError("the learner currently supports discrete action spaces only")
         if offline:
             # Unlinked live heads are unused in frozen replay. No rollouts or resets.
             initial = np.zeros((args.envs, *space.shape), np.float32)
@@ -78,25 +69,18 @@ def train(
             ).astype(np.float32)
             for i, env in enumerate(envs):
                 env.action_space.seed(collection_seed + i)
-        model = args.model(
-            space.shape[0],
-            actions.dim,
-            actions.discrete,
-            bins=args.policy_bins,
-            critic=args.critic,
-            policy=args.policy,
-            latent_dim=args.latent_dim,
-        )
+        model = ModelSpec(args.model, tuple(space.shape), actions.dim)
+        policy = model.build()
         optimizer = (
             optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
         )
         with jax.default_device(device):
-            state = learner.init(model, optimizer, jax.random.key(args.seed))
+            state = learner.init(policy, optimizer, jax.random.key(args.seed))
             if args.init_actor is not None:
                 source = actor_io.load(args.init_actor, cpu)
                 if source.env != args.env or source.model != model:
                     raise ValueError("--init-actor requires matching environment and model")
-                params = state.params._replace(actor=jax.device_put(source.snapshot.actor, device))
+                params = jax.device_put(source.snapshot.actor, device)
                 state = state._replace(params=params, optimizer=optimizer.init(params))
             if args.resume is not None:
                 state, memory, saved = checkpoint.restore(
@@ -133,16 +117,13 @@ def train(
                 raise RuntimeError("--mutable-replay requires a JAX version with new_ref")
             memory = replay.as_refs(memory)
         update = learner.compile_updates(
-            model,
+            policy,
             optimizer,
             args.gamma,
             args.batch_size,
             args.update_chunk,
-            args.mode,
-            detach_value=args.detach_value,
-            regret_gap=args.regret_gap,
         )
-        def publish_actor(actor: rmrl.Actor, version: int) -> collector.ActorSnapshot:
+        def publish_actor(actor: Parameters, version: int) -> collector.ActorSnapshot:
             snapshot = collector.ActorSnapshot(version, collector.cpu_snapshot(actor, cpu))
             if args.actor_path is not None:
                 actor_io.save(args.actor_path, args.env, model, snapshot)
@@ -153,26 +134,23 @@ def train(
             tail = (offline_updates - saved.updates) % args.update_chunk
             update_tail = (
                 learner.compile_updates(
-                    model,
+                    policy,
                     optimizer,
                     args.gamma,
                     args.batch_size,
                     tail,
-                    args.mode,
-                    detach_value=args.detach_value,
-                    regret_gap=args.regret_gap,
                 )
                 if tail
                 else None
             )
             mailbox = None
         else:
-            mailbox = collector.Mailbox(publish_actor(state.params.actor, saved.updates))
+            mailbox = collector.Mailbox(publish_actor(state.params, saved.updates))
 
-        def evaluate_snapshot(actor: rmrl.Actor, v: int, steps: int) -> LogRecord:
+        def evaluate_snapshot(actor: Parameters, v: int, steps: int) -> LogRecord:
             result = collector.evaluate(
                 args.env,
-                model,
+                policy,
                 actions,
                 actor,
                 cpu,
@@ -181,7 +159,7 @@ def train(
             )
             return dict(result, **{"eval/env_steps": steps, "eval/actor_version": v})
 
-        def evaluate_device_snapshot(actor: rmrl.Actor, v: int) -> LogRecord:
+        def evaluate_device_snapshot(actor: Parameters, v: int) -> LogRecord:
             return evaluate_snapshot(collector.cpu_snapshot(actor, cpu), v, 0)
 
         def log_rollouts() -> None:
@@ -240,7 +218,7 @@ def train(
                 envs,
                 initial,
                 actions,
-                model,
+                policy,
                 mailbox,
                 incoming,
                 stop,
@@ -327,7 +305,7 @@ def train(
                 and args.publish_seconds <= now - last_publish
                 and pending is None
             ):
-                actor = ready_state.params.actor  # immutable, completed scan
+                actor = ready_state.params  # immutable, completed scan
                 jax.tree.map(lambda x: x.copy_to_host_async(), actor)
                 pending = workers.submit(
                     publish_actor,
@@ -343,7 +321,7 @@ def train(
                 and evaluation is None
             ):
                 if mailbox is None:
-                    actor = ready_state.params.actor
+                    actor = ready_state.params
                     jax.tree.map(lambda x: x.copy_to_host_async(), actor)
                     evaluation = workers.submit(
                         evaluate_device_snapshot, actor, updates
@@ -421,12 +399,12 @@ def train(
         result.update({f"train/{k}": float(v) for k, v in metrics.items()})
         log(result)
         if args.eval_episodes:
-            actor = collector.cpu_snapshot(state.params.actor, cpu)
+            actor = collector.cpu_snapshot(state.params, cpu)
             log(
                 dict(
                     collector.evaluate(
                         args.env,
-                        model,
+                        policy,
                         actions,
                         actor,
                         cpu,
@@ -437,7 +415,7 @@ def train(
                 )
             )
         if args.actor_path is not None:
-            publish_actor(state.params.actor, updates)
+            publish_actor(state.params, updates)
         if args.save_replay:
             snapshot = replay.snapshot_refs(memory) if args.mutable_replay else memory
             replay_io.save(args.save_replay, replay_io.export(snapshot), args.env)

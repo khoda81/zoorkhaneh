@@ -7,8 +7,6 @@ from typing import Literal
 
 import tyro
 
-from . import networks, rmrl, simplex
-
 type Device = Literal["cpu", "gpu"]
 CLI_MARKERS = (tyro.conf.FlagCreatePairsOff, tyro.conf.DisallowNone)
 
@@ -18,50 +16,12 @@ def parse_config[T](schema: type[T], argv: Sequence[str] | None = None) -> T:
 
 
 @dataclass(frozen=True, kw_only=True)
-class NetworkConfig:
-    # Hidden network shared by the actor and critic heads.
-    architecture: networks.Architecture = rmrl.Model.architecture
-    hidden: tuple[int, ...] = rmrl.Model.hidden
-    # Legacy initialization reuses the tanh baseline's affine initializer.
-    initializer: networks.Initializer = rmrl.Model.initializer
-    # Continuous regret embedding width.
-    feature_dim: int = rmrl.Model.feature_dim
-
-    def __post_init__(self) -> None:
-        if not self.hidden or min(self.feature_dim, *self.hidden) < 1:
-            raise ValueError("network widths must be positive")
-
-    def model(
-        self,
-        obs_dim: int,
-        action_dim: int,
-        discrete: bool,
-        *,
-        bins: int = rmrl.Model.bins,
-        critic: rmrl.Critic = rmrl.Model.critic,
-        policy: simplex.Policy = rmrl.Model.policy,
-        latent_dim: int = rmrl.Model.latent_dim,
-    ) -> rmrl.Model:
-        return rmrl.Model(
-            obs_dim,
-            action_dim,
-            discrete,
-            hidden=self.hidden,
-            bins=bins,
-            critic=critic,
-            architecture=self.architecture,
-            initializer=self.initializer,
-            feature_dim=self.feature_dim,
-            policy=policy,
-            latent_dim=latent_dim,
-        )
-
-
-@dataclass(frozen=True, kw_only=True)
-class TrainConfig(NetworkConfig):
-    """Asynchronous CPU collection and device-resident RMRL learning."""
+class TrainConfig:
+    """Asynchronous CPU collection and device-resident discrete learning."""
 
     env: str = "CartPole-v1"
+    # Importable Python module exposing make_policy(obs_shape, num_actions).
+    model: str = "zoorkhaneh.models.mlp"
     envs: int = 8
     device: Device = "gpu"
     steps: int = 1_000_000
@@ -85,17 +45,6 @@ class TrainConfig(NetworkConfig):
     gamma: float = 0.99
     lr: float = 0.003
     optimizer: Literal["adam", "sgd"] = "adam"
-    mode: rmrl.LossMode = "double"
-    # Power of the regret inside the single or single-exact policy expectation.
-    regret_gap: rmrl.RegretGap = "squared"
-    # Direct Q or Gaussian latent Q (discrete only), or anchored V-D critic.
-    critic: rmrl.Critic = rmrl.Model.critic
-    # Gaussian latent width; zero removes the latent for the residual baseline.
-    latent_dim: int = rmrl.Model.latent_dim
-    # Stop the gradient through the successor value only.
-    detach_value: bool = False
-    policy: simplex.Policy = rmrl.Model.policy
-    policy_bins: int = rmrl.Model.bins
     epsilon: float = 0.1
     seed: int = 0
     collect_chunk: int = 32
@@ -112,9 +61,6 @@ class TrainConfig(NetworkConfig):
     wandb_name: str | None = None
 
     def __post_init__(self) -> None:
-        super().__post_init__()
-        if self.latent_dim < 0:
-            raise ValueError("latent_dim must be nonnegative")
         if (
             min(
                 self.envs,
@@ -130,7 +76,6 @@ class TrainConfig(NetworkConfig):
             or 2**31 <= self.capacity
             or self.warmup < 0
             or self.checkpoint_every < 0
-            or self.policy_bins < 2
             or self.eval_every < 0
             or self.eval_episodes < 0
             or not 0 <= self.gamma <= 1

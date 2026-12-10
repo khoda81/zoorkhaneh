@@ -1,4 +1,4 @@
-"""Atomic, portable actor-only snapshots; no optimizer or replay state."""
+"""Atomic inference snapshots with explicit model module identity."""
 
 import json
 import os
@@ -10,34 +10,26 @@ from typing import NamedTuple
 import jax
 import numpy as np
 
-from . import collector, networks, rmrl
+from . import collector
+from .model import ModelSpec, legacy_module
 
 
 class ActorFile(NamedTuple):
     env: str
-    model: rmrl.Model
+    model: ModelSpec
     snapshot: collector.ActorSnapshot
 
 
-def save(
-    path: str | Path,
-    env: str,
-    model: rmrl.Model,
-    snapshot: collector.ActorSnapshot,
-) -> None:
+def save(path: str | Path, env: str, model: ModelSpec, snapshot: collector.ActorSnapshot) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    layout = [(len(net.affine), len(net.norm)) for net in snapshot.actor]
-    metadata = dict(
-        format=1, env=env, model=asdict(model), version=snapshot.version, layout=layout
-    )
+    metadata = dict(format=2, env=env, model=asdict(model), version=snapshot.version)
     arrays = [np.asarray(x) for x in jax.tree.leaves(snapshot.actor)]
     tmp = None
     try:
         with NamedTemporaryFile(dir=path.parent, delete=False) as file:
             tmp = Path(file.name)
-            np.savez(file, metadata=np.asarray(json.dumps(metadata)), *arrays)
-        # Readers see either the complete previous file or the complete new one.
+            np.savez(file, *arrays, metadata=np.asarray(json.dumps(metadata)))
         os.replace(tmp, path)
     finally:
         if tmp is not None:
@@ -45,29 +37,25 @@ def save(
 
 
 def load(path: str | Path, cpu: jax.Device) -> ActorFile:
+    """Only load trusted files: model module names refer to executable Python."""
     with np.load(path, allow_pickle=False) as archive:
         metadata = json.loads(archive["metadata"].item())
-        if metadata["format"] != 1:
-            raise ValueError("unsupported actor snapshot format")
         spec = metadata["model"]
-        spec["hidden"] = tuple(spec["hidden"])
-        model = rmrl.Model(**spec)
-        index = 0
-
-        def pairs(count: int):
-            nonlocal index
-            result = []
-            for _ in range(count):
-                result.append(
-                    tuple(jax.device_put(archive[f"arr_{index + j}"], cpu) for j in range(2))
-                )
-                index += 2
-            return tuple(result)
-
-        actor = tuple(
-            networks.Weights(pairs(affine), pairs(norm))
-            for affine, norm in metadata["layout"]
-        )
-    return ActorFile(
-        metadata["env"], model, collector.ActorSnapshot(metadata["version"], actor)
-    )
+        if metadata["format"] == 1:
+            model = ModelSpec(legacy_module(spec), (spec["obs_dim"],), spec["action_dim"])
+        elif metadata["format"] == 2:
+            model = ModelSpec(spec["module"], tuple(spec["obs_shape"]), spec["num_actions"])
+        else:
+            raise ValueError("unsupported actor snapshot format")
+        with jax.default_device(cpu):
+            leaves, tree = jax.tree.flatten(model.build().init(jax.random.key(0)))
+        if len(archive.files) != len(leaves) + 1:
+            raise ValueError("actor snapshot parameter count mismatch")
+        restored = []
+        for i, template in enumerate(leaves):
+            value = archive[f"arr_{i}"]
+            if value.shape != template.shape or value.dtype != template.dtype:
+                raise ValueError(f"actor snapshot parameter mismatch: arr_{i}")
+            restored.append(jax.device_put(value, cpu))
+        actor = tree.unflatten(restored)
+    return ActorFile(metadata["env"], model, collector.ActorSnapshot(metadata["version"], actor))
