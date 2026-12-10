@@ -196,6 +196,13 @@ supported by the trainer. The development server serves frontend assets only. Fo
 hosting, run bun run build and serve dashboard/dist. No trainer credential
 is embedded in the frontend. The database is a trusted local prototype.
 
+The header shows database report interval, WebSocket arrival interval, chart
+redraw interval and render duration separately. Counters update immediately
+on received reports, independently of chart rendering. If report intervals
+are still around one second, restart the daemon with the current source
+(rebuilding the executable); an optimizer chunk may also take that long.
+No database module republish is needed for the reporting change.
+
 History lives in the browser (last 3600 reports); a decreasing completed
 counter clears it. Rates use the database report timestamps, not browser
 arrival times. The control client coalesces intermediate reports on its

@@ -35,6 +35,19 @@ let hasRow = false;
 let scheduled = false;
 let rendering = false;
 let dirty = false;
+let lastArrival: number | undefined;
+let lastPaint: number | undefined;
+let reportInterval: number | undefined;
+let arrivalInterval: number | undefined;
+let paintInterval: number | undefined;
+let renderDuration: number | undefined;
+const ms = (n: number | undefined) => n === undefined ? "—" : Math.round(n) + " ms";
+function timing() {
+  $("timing").textContent = "DB report Δ " + ms(reportInterval) +
+    " · WS arrival Δ " + ms(arrivalInterval) +
+    " · chart Δ " + ms(paintInterval) +
+    " · chart render " + ms(renderDuration);
+}
 
 function health() {
   const row = history.points.at(-1);
@@ -44,6 +57,7 @@ function health() {
 }
 function fail(error: unknown) {
   connected = false;
+  lastArrival = undefined;
   health();
   $("errors").textContent = String(error ?? "Connection closed");
 }
@@ -60,7 +74,7 @@ function chart(id: string, x: number[], y: (number | null)[], xTitle: string, yT
     annotations: y.some(Number.isFinite) ? [] : [{ text: "Waiting for data", xref: "paper", yref: "paper", x: .5, y: .5, showarrow: false }],
   }, { responsive: true, displaylogo: false });
 }
-async function render() {
+function renderCounters() {
   health();
   const s = hasRow ? history.points.at(-1) : undefined;
   $("updates").textContent = fmt(s?.completedUpdates ?? null);
@@ -69,6 +83,9 @@ async function render() {
   $("replay").textContent = fmt(s?.replaySize ?? null);
   $("loss").textContent = s?.loss == null ? "—" : s.loss.toPrecision(4);
   $("progress").style.width = (s?.targetUpdates ? Math.min(100, Number(s.completedUpdates) / Number(s.targetUpdates) * 100) : 0) + "%";
+}
+
+async function render() {
   const points = history.points;
   const elapsed = points.map(p => p.elapsed);
   await Promise.all([
@@ -87,14 +104,33 @@ function invalidate() {
     scheduled = false;
     dirty = false;
     rendering = true;
-    try { await render(); }
+    const started = performance.now();
+    try {
+      await render();
+      const now = performance.now();
+      renderDuration = now - started;
+      paintInterval = lastPaint === undefined ? undefined : now - lastPaint;
+      lastPaint = now;
+      timing();
+    }
     catch (error) { $("errors").textContent = String(error); }
     finally { rendering = false; if (dirty) invalidate(); }
   });
 }
 function receive(row: Status) {
   hasRow = true;
-  history.add(row);
+  const previous = history.points.at(-1);
+  const oldGeneration = history.generation;
+  if (history.add(row)) {
+    const now = performance.now();
+    const restarted = oldGeneration !== history.generation;
+    reportInterval = previous && !restarted
+      ? Number(row.reportedAt.microsSinceUnixEpoch - previous.reportedAt.microsSinceUnixEpoch) / 1000 : undefined;
+    arrivalInterval = lastArrival === undefined || restarted ? undefined : now - lastArrival;
+    lastArrival = now;
+    timing();
+  }
+  renderCounters();
   invalidate();
 }
 function applied(conn: DbConnection) {
@@ -104,7 +140,7 @@ function applied(conn: DbConnection) {
   const row = conn.db.trainerStatus.iter().next().value;
   hasRow = row !== undefined;
   if (row) receive(row);
-  else invalidate();
+  else { renderCounters(); invalidate(); }
 }
 
 $("health").textContent = "Connecting…";
@@ -116,13 +152,13 @@ const conn = DbConnection.builder()
   .onConnect(connection => {
     connection.db.trainerStatus.onInsert((_ctx, row) => receive(row));
     connection.db.trainerStatus.onUpdate((_ctx, _old, row) => receive(row));
-    connection.db.trainerStatus.onDelete(() => { hasRow = false; invalidate(); });
+    connection.db.trainerStatus.onDelete(() => { hasRow = false; renderCounters(); invalidate(); });
     connection.db.trainerConfig.onInsert((_ctx, row) => config(row.targetUpdates));
     connection.db.trainerConfig.onUpdate((_ctx, _old, row) => config(row.targetUpdates));
     connection.db.trainerConfig.onDelete(() => config(undefined));
     connection.subscriptionBuilder()
       .onApplied(() => applied(connection))
-      .onError((_ctx, error) => fail(error))
+      .onError(ctx => fail(ctx.event))
       .subscribe(["SELECT * FROM trainer_status", "SELECT * FROM trainer_config"]);
   })
   .onConnectError((_ctx, error) => fail(error))

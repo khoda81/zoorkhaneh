@@ -16,7 +16,7 @@ h1{font-size:26px;margin:0 0 5px}h2{font-size:15px;margin:0 0 12px}p{color:var(-
 form{display:flex;flex-wrap:wrap;align-items:end;gap:12px}form label{display:grid;gap:6px;color:var(--muted)}input,button{font:inherit;border:1px solid var(--line);border-radius:6px;padding:8px 12px;background:var(--bg);color:var(--ink)}button:enabled{cursor:pointer}button:disabled,input:disabled{opacity:.5}#errors{white-space:pre-wrap;color:var(--orange);margin-top:12px}a{color:var(--cyan)}
 @media(max-width:800px){main{padding:15px}.cards{grid-template-columns:1fr 1fr}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.value{font-size:22px}}
 </style></head>
-<body><main><header><div><h1>Cerberus</h1><p id="env">Live training monitor</p></div><div id="health">Connecting…</div></header>
+<body><main><header><div><h1>Cerberus</h1><p id="env">Live training monitor</p></div><div><div id="health">Connecting…</div><p id="timing" style="text-align:right;font-size:12px;font-variant-numeric:tabular-nums">Waiting for telemetry timing…</p></div></header>
 <section class="cards">
 <div class="card"><div class="label">Completed updates</div><div class="value" id="updates">—</div><div class="sub" id="target">Target —</div><div class="track"><div id="progress"></div></div></div>
 <div class="card"><div class="label">Optimizer throughput</div><div class="value" id="speed">—</div><div class="sub">updates / second</div></div>
