@@ -53,6 +53,44 @@ training publishes to the file at the normal actor publication cadence
 and on normal completion. Snapshots are actor-only, not resumable
 learner checkpoints. Closing or stopping the viewer does not stop training.
 
+## Checkpoints and warm starts
+
+Save the complete learner and replay ring with:
+
+    uv run zoorkhaneh --env CartPole-v1 --checkpoint-path run.ckpt --checkpoint-every 10000 --steps 100000
+
+Resume with the original configuration automatically loaded:
+
+    uv run zoorkhaneh --resume run.ckpt --steps 200000
+
+`--steps` is the **total** environment step target, not an additional
+budget. For frozen replay, use `--offline-updates` as the total update
+target. Checkpoints include all network parameters, optimizer state,
+learner PRNG, ring payload and topology, counters and configuration.
+Periodic checkpoints use accepted environment steps (or completed
+updates offline); zero disables periodic writes but not the final
+checkpoint. Normal completion always writes the latest checkpoint.
+The file is an uncompressed, versioned NPZ regardless of extension,
+written to a temporary file and atomically replaced. A crash or Ctrl+C
+leaves the last completed checkpoint; it does not force a new one.
+For online resumption, simulator state, collector RNG and outstanding
+experience chunks are not saved. Each lane begins a fresh episode at a
+new unlinked reset node; a small number of old edges may be evicted to
+make room. Frozen replay preserves all ring contents and learner RNG.
+A new W&B run is created by default, with cumulative training axes.
+
+To reuse an existing actor-only snapshot in a fresh run, pass
+`--init-actor actor.npz` along with the matching environment and model
+settings. Optimizer, replay and counters start fresh. In latent Q mode
+the actor snapshot contains the entire latent Q network.
+
+`--resume` defaults to writing back to the same checkpoint; use
+`--checkpoint-path other.ckpt` to preserve the original. Model, objective,
+optimizer and replay shape settings must match. Runtime settings such as
+device, replay backend, batch size and update chunk may change.
+Use a checkpoint and actor path on the same local filesystem as their
+temporary files, with enough space for two checkpoint copies.
+
 ## CUDA scheduling
 
 The training CLI enables XLA CUDA graph while-loop capture on Linux NVIDIA
@@ -129,8 +167,7 @@ completed optimizer updates, not environment steps. Evaluation still runs on
 independent environments and does not insert transitions. The progress bar
 and W&B training/evaluation axes count updates; online environment steps stay
 zero. The same learner, objective, optimizer, replay and evaluator are used
-in both modes. Model checkpointing and interprocess communication remain
-future work.
+in both modes. Full learner checkpoints are available via --checkpoint-path and --resume.
 
 ## Replay representation
 
@@ -189,7 +226,7 @@ The benchmark times warmed-up insertion, sampling and fused updates
 separately. It is not an end-to-end rollout/learning overlap benchmark.
 CPU smoke test covers the threaded scheduler. This first version does
 not port TD3/DQN, support GPU simulators, multiprocessing environment
-lanes, CPU-backed replay, checkpoints/resume, or raw gradient snapshots.
+lanes, CPU-backed replay or raw gradient snapshots.
 No finite-step neural AROSE or variable-replay stability claim is made.
 
 
