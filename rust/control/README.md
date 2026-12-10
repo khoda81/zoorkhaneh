@@ -156,6 +156,13 @@ The trainer does not depend on the collector remaining connected.
 
     curl http://127.0.0.1:8080/policy -o actor.npz
 
+Watch the current live policy directly (refreshes once per second):
+
+    uv run --extra cuda --extra human python -m scripts.view --sample
+
+Use --actor-path actor.npz to watch a local snapshot instead, or --policy-url
+for a nondefault trainer. Omit --sample for greedy evaluation.
+
 The HTTP response is an existing inference NPZ snapshot, encoded in memory.
 Only download from a trusted trainer: snapshot metadata names executable
 model modules. GET requests are bounded and coalesced, and the same update

@@ -91,3 +91,15 @@ def load(
 def loads(data: bytes, cpu: jax.Device) -> ActorFile:
     """Load a trusted in-memory snapshot; model modules are executable code."""
     return load(io.BytesIO(data), cpu)
+
+
+def download(url: str, cpu: jax.Device) -> ActorFile:
+    """Fetch an inference snapshot from a trusted trainer without local files."""
+    from urllib.request import urlopen
+
+    limit = 128 * 1024 * 1024
+    with urlopen(url, timeout=30) as response:
+        data = response.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("policy snapshot exceeds 128 MiB")
+    return loads(data, cpu)

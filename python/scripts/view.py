@@ -1,4 +1,4 @@
-"""Render a live, independent CPU actor from atomically replaced snapshots."""
+"""Render a live CPU actor from a trainer or a local snapshot."""
 
 import os
 from pathlib import Path
@@ -12,11 +12,16 @@ from zoorkhaneh.config import CONFIG, Seed, parse_config
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
 class ViewConfig:
-    actor_path: str
+    actor_path: str | None = None
+    policy_url: str | None = None
     sample: bool = False
     # For latent Q, sample one Gaussian latent at each episode reset.
     latent_per_episode: bool = False
     seed: Seed | None = None
+
+    def __post_init__(self):
+        if self.actor_path is not None and self.policy_url is not None:
+            raise ValueError("choose either --actor-path or --policy-url")
 
 
 def main() -> None:
@@ -32,14 +37,20 @@ def main() -> None:
     seed = resolve_seed(args.seed)
     print(f"seed={seed}", flush=True)
     env_seed, jax_seed = spawn_seeds(seed, 2)
-    path = Path(args.actor_path)
-    while not path.exists():
-        sleep(0.25)
+    path = Path(args.actor_path) if args.actor_path is not None else None
+    url = args.policy_url or "http://127.0.0.1:8080/policy"
+    if path is not None:
+        while not path.exists():
+            sleep(0.25)
 
     cpu = jax.devices("cpu")[0]
     with jax.default_device(cpu):
-        stamp = path.stat().st_mtime_ns
-        current = actor_io.load(path, cpu)
+        if path is None:
+            current = actor_io.download(url, cpu)
+            stamp = None
+        else:
+            stamp = path.stat().st_mtime_ns
+            current = actor_io.load(path, cpu)
         model = current.model
         policy = model.build()
         env = gym.make(current.env, render_mode="human")
@@ -56,17 +67,22 @@ def main() -> None:
             while True:
                 now = monotonic()
                 if now >= next_poll:
-                    next_poll = now + 0.25
-                    try:
-                        changed = path.stat().st_mtime_ns
-                        if changed != stamp:
-                            new = actor_io.load(path, cpu)
-                            if not new.model.compatible(model) or new.env != current.env:
-                                raise ValueError("actor architecture or environment changed; restart viewer")
-                            current = new
-                            stamp = changed
-                    except FileNotFoundError:
-                        pass
+                    next_poll = now + (1.0 if path is None else 0.25)
+                    new = None
+                    if path is None:
+                        new = actor_io.download(url, cpu)
+                    else:
+                        try:
+                            changed = path.stat().st_mtime_ns
+                            if changed != stamp:
+                                new = actor_io.load(path, cpu)
+                                stamp = changed
+                        except FileNotFoundError:
+                            pass
+                    if new is not None:
+                        if not new.model.compatible(model) or new.env != current.env:
+                            raise ValueError("actor architecture or environment changed; restart viewer")
+                        current = new
                 x = jax.device_put(np.asarray(obs, np.float32), cpu)
                 if args.latent_per_episode:
                     # JAX keys are immutable; the same key and observation shape

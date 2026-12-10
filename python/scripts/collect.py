@@ -3,7 +3,6 @@
 import os
 from contextlib import ExitStack
 from time import monotonic
-from urllib.request import urlopen
 
 from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
@@ -19,17 +18,6 @@ class CollectConfig:
     steps: PositiveInt | None = None
     refresh_seconds: PositiveFinite = 1.0
     seed: Seed | None = None
-
-
-def download(url, cpu):
-    from zoorkhaneh import actor_io
-
-    # Only use a trusted trainer: model metadata selects executable Python.
-    with urlopen(url, timeout=30) as response:
-        data = response.read(128 * 1024 * 1024 + 1)
-    if len(data) > 128 * 1024 * 1024:
-        raise ValueError("policy snapshot exceeds 128 MiB")
-    return actor_io.loads(data, cpu)
 
 
 def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=None):
@@ -81,6 +69,7 @@ def main():
     import gymnasium as gym
     import jax
     from tqdm.auto import tqdm
+    from zoorkhaneh.actor_io import download
     from zoorkhaneh.collectors.stream import ExperienceStream
     from zoorkhaneh.model import ModelSpec
     from zoorkhaneh.rng import resolve_seed, spawn_seeds

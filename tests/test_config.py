@@ -47,6 +47,10 @@ def test_dataclass_and_cli_compatibility():
 
 
 def test_view_config_seed():
+    assert parse_config(ViewConfig, []).actor_path is None
+    assert parse_config(ViewConfig, ["--policy-url", "http://localhost:9000/policy"]).policy_url == "http://localhost:9000/policy"
+    with pytest.raises(ValidationError, match="choose either"):
+        ViewConfig(actor_path="actor.npz", policy_url="http://localhost:9000/policy")
     assert parse_config(ViewConfig, ["--actor-path", "actor.npz", "--seed", "0"]).seed == 0
     with pytest.raises(ValidationError):
         ViewConfig(actor_path="actor.npz", seed=-1)

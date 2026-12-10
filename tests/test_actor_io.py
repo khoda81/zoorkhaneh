@@ -114,3 +114,25 @@ def test_model_factory_receives_observation_space(monkeypatch):
     monkeypatch.setattr(model, "import_module", lambda _: SimpleNamespace(make_policy=factory))
     spec = ModelSpec.from_space("example_model", space, 2)
     assert spec.build(space).num_actions == 2
+
+
+def test_download_uses_existing_snapshot_format(monkeypatch):
+    from io import BytesIO
+    from urllib import request
+
+    cpu = jax.devices("cpu")[0]
+    spec = ModelSpec("zoorkhaneh.models.mlp", (4,), 2)
+    with jax.default_device(cpu):
+        params = spec.build().init(jax.random.key(42))
+    payload = actor_io.dumps("CartPole-v1", spec, collector.ActorSnapshot(17, params))
+
+    def open_url(url, *, timeout):
+        assert url == "http://localhost:8080/policy"
+        assert timeout == 30
+        return BytesIO(payload)
+
+    monkeypatch.setattr(request, "urlopen", open_url)
+    loaded = actor_io.download("http://localhost:8080/policy", cpu)
+    assert loaded.env == "CartPole-v1" and loaded.snapshot.version == 17
+    for actual, expected in zip(jax.tree.leaves(loaded.snapshot.actor), jax.tree.leaves(params)):
+        np.testing.assert_array_equal(actual, expected)
