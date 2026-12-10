@@ -44,7 +44,7 @@ def test_pipeline_matches_serial_with_donated_replay():
                 jnp.full((1, 2, 1), i, jnp.float32),
                 closed,
                 jnp.zeros_like(closed),
-                jnp.zeros((1, 2, 1)),
+                jnp.ones_like(closed),
             )
             memory = replay.append_many(memory, chunk)
             state, metrics = update(state, memory)
