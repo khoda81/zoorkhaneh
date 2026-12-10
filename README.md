@@ -57,7 +57,9 @@ dataclass operations (asdict, replace) continue to work.
 - learner.py: compiled update chunks, gradients and optimizer state.
 - collector.py: CPU environments and independent inference snapshots.
 - replay.py: flat device-resident node ring, rejection-free temporal sampling.
-- trainer.py: reusable orchestration; replay has no dependency on the behavior policy.
+- trainer.py: single-owner Trainer and policy state, with no environment or scheduler dependency.
+- replay_runtime.py: synchronous replay ownership, ingestion, sampling and snapshots.
+- runtime.py: existing experiment orchestration over the standalone engine.
 - actor_io.py, checkpoint.py, replay_io.py: separate persistence formats.
 - progress.py: reporting.
 - scripts/train.py, scripts/view.py, scripts/record.py: executable entry points.
@@ -156,3 +158,32 @@ float32 values on random-policy trajectories. It reports both the previous
 per-episode rebasing and the new truncation-only rebasing. Errors depend on
 policy, reward distribution and the number of transitions between invalid
 edges. A ring wrap does not reset cumulative rewards.
+
+
+## Standalone engine
+
+The Python engine can be constructed without creating an environment. It
+owns exactly one policy, optimizer (and optimizer state), and replay runtime.
+The policy owns the static model definition, model specification and weights.
+Calls must be serialized by the engine's owner; device execution remains
+asynchronous and the compiled update scan still samples replay on-device.
+
+```python
+engine.replay.append(experience)  # existing time-major Step chunk
+state, metrics = engine.update(128)
+
+policy = engine.policy_snapshot(include_optimizer=True)
+buffer = engine.replay.snapshot()
+
+engine.restore_policy(policy)
+engine.replay.restore(buffer)
+```
+
+Policy-only snapshots reset optimizer moments on restoration. Optimizer-inclusive
+snapshots also restore the learner PRNG and require the same optimizer definition.
+Replay snapshots own their buffers, including when appends use donation or Refs.
+ReplayRuntime maintains exact host-side valid-edge counts, avoiding a device
+synchronization in the update loop. The existing training CLI and file formats
+remain intact; its orchestration is now in runtime.py. A control interface,
+independent stream registration and transport are subsequent layers, not
+implemented by this synchronous engine.
