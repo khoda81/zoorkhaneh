@@ -10,7 +10,6 @@ import jax
 import numpy as np
 from numpy.typing import ArrayLike
 
-from ..contracts import DiscreteInference
 from ..experience import Step
 from ..rng import spawn_seeds
 
@@ -112,7 +111,7 @@ def collect(
     envs: Sequence[gym.Env],
     initial_obs: np.ndarray,
     actions: ActionSpace,
-    policy: DiscreteInference,
+    policy,
     mailbox: Mailbox,
     queue: Queue[ExperienceChunk],
     stop: Event,
@@ -191,7 +190,7 @@ def collect(
 
 def evaluate(
     env_id: str,
-    policy: DiscreteInference,
+    policy,
     actions: ActionSpace,
     actor: Any,
     cpu: jax.Device,

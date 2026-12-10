@@ -1,26 +1,21 @@
 """Single-owner learning engine. No environment, scheduling or persistence I/O."""
 
 from dataclasses import dataclass
-from typing import Any, NamedTuple, Protocol, Self
+from typing import Any, NamedTuple
 
 import jax
 import optax
 
 from . import learner
-from ..contracts import Algorithm
 from .replay_runtime import ReplayRuntime
-
-
-class PolicySpec(Protocol):
-    def compatible(self, other: Self) -> bool: ...
 
 
 @dataclass
 class Policy:
     """One policy instance owns its model definition, parameters and space spec."""
 
-    spec: PolicySpec
-    definition: Algorithm
+    spec: Any
+    definition: Any
     params: Any
 
 
@@ -30,7 +25,7 @@ class OptimizationSnapshot(NamedTuple):
 
 
 class PolicySnapshot(NamedTuple):
-    spec: PolicySpec
+    spec: Any
     params: Any
     optimization: OptimizationSnapshot | None
 

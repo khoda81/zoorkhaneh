@@ -63,7 +63,6 @@ remain at the repository root. Existing model module names are unchanged.
 - engine/trainer.py: single-owner Trainer and policy state, with no environment or scheduler dependency.
 - engine/replay_runtime.py: synchronous replay ownership, ingestion, sampling and snapshots.
 - experience.py: shared experience data contract.
-- contracts.py: structural algorithm and inference interfaces.
 - runtime.py: existing experiment orchestration over the standalone engine.
 - actor_io.py, checkpoint.py, replay_io.py: separate persistence formats.
 - progress.py: reporting.
@@ -77,7 +76,7 @@ overridden; update chunk size is chosen explicitly. Mutable replay remains opt-i
 
 ## Model modules
 
-A model module exports make_policy(observation_space, num_actions) returning an implementation of the discrete algorithm contract, e.g.:
+A model module exports make_policy(observation_space, num_actions) returning a DiscretePolicy, e.g.:
 
 ```python
 import gymnasium as gym
@@ -194,7 +193,7 @@ implemented by this synchronous engine.
 
 The engine imports no bundled algorithms or model factories. A custom algorithm
 only needs `init(key)` and `loss(params, batch, key, gamma)`, with arbitrary
-JAX parameter pytrees and the shared temporal experience contract. The legacy
-Gymnasium CLI additionally requires discrete action sampling and greedy inference.
+JAX parameter pytrees and the shared temporal experience contract. The engine uses those methods directly, without a base class or protocol.
+The existing CLI's model factory continues to validate the concrete DiscretePolicy.
 The current learner remains scalar-loss/Optax based; algorithms requiring other
 update semantics are not yet supported.

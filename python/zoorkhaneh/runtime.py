@@ -17,7 +17,6 @@ import optax
 
 from . import actor_io, checkpoint, replay_io
 from .collectors import gymnasium as collector
-from .contracts import DiscreteAlgorithm
 from .engine import learner, replay
 from .config import TrainConfig
 from .engine.dispatch import ScanPipeline
@@ -41,7 +40,7 @@ def resolve_run_config(args: TrainConfig) -> TrainConfig:
 
 def _initialize(
     args: TrainConfig,
-    policy: DiscreteAlgorithm,
+    policy,
     model: ModelSpec,
     optimizer: optax.GradientTransformation,
     space: gym.spaces.Box,

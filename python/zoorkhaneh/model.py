@@ -6,7 +6,7 @@ from importlib import import_module
 import gymnasium as gym
 import numpy as np
 
-from .contracts import DiscreteAlgorithm
+from .algorithms.discrete import DiscretePolicy
 
 
 @dataclass(frozen=True)
@@ -72,11 +72,11 @@ class ModelSpec:
             and (self.obs_low is None or other.obs_low is None)
         )
 
-    def build(self, observation_space: gym.spaces.Box | None = None) -> DiscreteAlgorithm:
+    def build(self, observation_space: gym.spaces.Box | None = None) -> DiscretePolicy:
         if observation_space is None:
             observation_space = self.observation_space()
         policy = import_module(self.module).make_policy(observation_space, self.num_actions)
-        assert isinstance(policy, DiscreteAlgorithm)
+        assert isinstance(policy, DiscretePolicy)
         assert policy.num_actions == self.num_actions, "model must match the environment action count"
         return policy
 

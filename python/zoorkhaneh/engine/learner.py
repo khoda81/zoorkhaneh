@@ -9,7 +9,6 @@ import optax
 from jax import lax, random
 
 from . import replay
-from ..contracts import Algorithm
 
 
 class State(NamedTuple):
@@ -21,14 +20,14 @@ class State(NamedTuple):
 type Update = Callable[[State, replay.Memory], tuple[State, dict[str, jax.Array]]]
 
 
-def init(policy: Algorithm, optimizer: optax.GradientTransformation, rng_key: jax.Array) -> State:
+def init(policy, optimizer: optax.GradientTransformation, rng_key: jax.Array) -> State:
     init_key, update_key = random.split(rng_key)
     params = policy.init(init_key)
     return State(params, optimizer.init(params), update_key)
 
 
 def compile_updates(
-    policy: Algorithm, optimizer: optax.GradientTransformation,
+    policy, optimizer: optax.GradientTransformation,
     gamma: float, batch_size: int, chunk_size: int, temporal_size: int = 1,
     *, sample=replay.sample,
 ) -> Update:
