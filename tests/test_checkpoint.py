@@ -138,3 +138,56 @@ def test_offline_resume_exact_budget(tmp_path):
     assert second["updates"] == 8
     assert second["replay_size"] == first["replay_size"]
     assert second["env_steps"] == 0
+
+
+def test_legacy_checkpoint_leaf_layout(tmp_path):
+    import json
+    from dataclasses import asdict
+    from typing import NamedTuple
+
+    from zoorkhaneh.models.mlp import make_policy
+
+    class LegacyWeights(NamedTuple):
+        affine: tuple
+        norm: tuple
+
+    class LegacyParams(NamedTuple):
+        actor: tuple
+        value: tuple
+        feature: LegacyWeights
+        anchor: tuple
+
+    cpu = jax.devices("cpu")[0]
+    args = TrainConfig(device="cpu", envs=2, capacity=16)
+    policy = make_policy((4,), 2)
+    optimizer = optax.adam(args.lr)
+    with jax.default_device(cpu):
+        template = learner.init(policy, optimizer, jax.random.key(42))
+        legacy = LegacyParams(
+            (LegacyWeights(template.params.decoder, ()),), (),
+            LegacyWeights((), ()), (),
+        )
+        # Populate moments using the actual legacy pytree structure.
+        grads = jax.tree.map(jnp.ones_like, legacy)
+        _, moments = optimizer.update(grads, optimizer.init(legacy), legacy)
+        old_state = learner.State(legacy, moments, template.key)
+        memory = replay.init(jnp.zeros((2, 4)), 16, (), np.int32)
+        path = tmp_path / "old.ckpt"
+        checkpoint.save(path, args, old_state, memory, checkpoint.Counters())
+        with np.load(path, allow_pickle=False) as archive:
+            arrays = {name: archive[name] for name in archive.files}
+        meta = json.loads(arrays["metadata"].item())
+        meta["format"] = 1
+        config = asdict(args)
+        config.pop("model")
+        config.update(critic="latent", architecture="silu", hidden=[64, 64],
+                      latent_dim=1, initializer="native", detach_value=False)
+        meta["config"] = config
+        arrays["metadata"] = np.asarray(json.dumps(meta))
+        with path.open("wb") as file:
+            np.savez(file, **arrays)
+        restored, ring, _ = checkpoint.restore(path, args, template, 4, (), np.int32, cpu)
+        assert_tree_equal(restored.params, template.params)
+        assert_tree_equal(ring, memory)
+        for a, b in zip(jax.tree.leaves(restored.optimizer), jax.tree.leaves(moments)):
+            np.testing.assert_array_equal(a, b)

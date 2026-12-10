@@ -125,6 +125,8 @@ def restore(
             return jax.device_put(value, device)
 
         leaves, tree = jax.tree.flatten((template.params, template.optimizer))
+        if sum(name.startswith("state_") for name in archive.files) != len(leaves):
+            raise ValueError("checkpoint state parameter count mismatch")
         params, optimizer = tree.unflatten([
             array(f"state_{i}", x.shape, x.dtype) for i, x in enumerate(leaves)
         ])

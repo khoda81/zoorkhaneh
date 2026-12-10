@@ -3,6 +3,7 @@
 import json
 import os
 from dataclasses import asdict
+from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import NamedTuple
@@ -36,6 +37,14 @@ def save(path: str | Path, env: str, model: ModelSpec, snapshot: collector.Actor
             tmp.unlink(missing_ok=True)
 
 
+@lru_cache(maxsize=16)
+def _layout(model: ModelSpec, cpu: jax.Device):
+    # Reloading a snapshot need not execute random network initialization.
+    with jax.default_device(cpu):
+        abstract = jax.eval_shape(model.build().init, jax.random.key(0))
+    return jax.tree.flatten(abstract)
+
+
 def load(path: str | Path, cpu: jax.Device) -> ActorFile:
     """Only load trusted files: model module names refer to executable Python."""
     with np.load(path, allow_pickle=False) as archive:
@@ -47,8 +56,7 @@ def load(path: str | Path, cpu: jax.Device) -> ActorFile:
             model = ModelSpec(spec["module"], tuple(spec["obs_shape"]), spec["num_actions"])
         else:
             raise ValueError("unsupported actor snapshot format")
-        with jax.default_device(cpu):
-            leaves, tree = jax.tree.flatten(model.build().init(jax.random.key(0)))
+        leaves, tree = _layout(model, cpu)
         if len(archive.files) != len(leaves) + 1:
             raise ValueError("actor snapshot parameter count mismatch")
         restored = []
