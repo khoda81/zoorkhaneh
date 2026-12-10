@@ -24,8 +24,8 @@ pub fn run(
     mut report: impl FnMut(Status),
 ) -> PyResult<()> {
     assert!(chunk > 0);
-    let embedding = py.import("zoorkhaneh.embedding")?;
-    let loaded = embedding
+    let bootstrap = py.import("scripts.run_rust")?;
+    let loaded = bootstrap
         .getattr("create_trainer")?
         .call1((PyList::new(py, args)?,))?;
     let trainer = loaded.get_item(0)?;
@@ -77,7 +77,7 @@ pub fn run(
     }
 
     if let Some(output) = output {
-        embedding.getattr("save_actor")?.call1((
+        bootstrap.getattr("save_actor")?.call1((
             &trainer, &env_id, output, status.completed,
         ))?;
         println!("saved_actor={output}");

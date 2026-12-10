@@ -1,8 +1,11 @@
 """Play a Gymnasium environment and record learner-compatible transitions."""
 
-import argparse
 import json
 from typing import Any, SupportsFloat
+
+from pydantic import PositiveInt
+from pydantic.dataclasses import dataclass
+from zoorkhaneh.config import CONFIG, parse_config
 
 import gymnasium as gym
 import numpy as np
@@ -44,16 +47,23 @@ def controls(
     )
 
 
+@dataclass(frozen=True, kw_only=True, config=CONFIG)
+class RecordConfig:
+    env: str
+    output: str
+    fps: PositiveInt | None = None
+    # JSON map from key combinations to native actions.
+    keys: str | None = None
+    # JSON native action for no key press.
+    noop: str | None = None
+
+    def __post_init__(self):
+        if (self.keys is None) != (self.noop is None):
+            raise ValueError("--keys and --noop must be specified together")
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--env", required=True)
-    p.add_argument("--output", required=True)
-    p.add_argument("--fps", type=int)
-    p.add_argument("--keys", help="JSON map from key combinations to native actions")
-    p.add_argument("--noop", help="JSON native action for no key press")
-    args = p.parse_args()
-    if (args.keys is None) != (args.noop is None):
-        p.error("--keys and --noop must be specified together")
+    args = parse_config(RecordConfig)
     from gymnasium.utils.play import play
 
     env = gym.make(args.env, render_mode="rgb_array")

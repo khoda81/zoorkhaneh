@@ -1,7 +1,10 @@
 """Device replay sampling/insert and fused learner throughput (no simulator)."""
 
-import argparse
 from time import perf_counter
+
+from pydantic import PositiveInt
+from pydantic.dataclasses import dataclass
+from zoorkhaneh.config import CONFIG, Device, LaneCapacity, PositiveFinite, Probability, parse_config
 
 import gymnasium as gym
 import jax
@@ -11,34 +14,32 @@ from zoorkhaneh.engine import learner, replay
 from zoorkhaneh.models.mlp import make_policy
 
 
+@dataclass(frozen=True, kw_only=True, config=CONFIG)
+class ReplayBenchmarkConfig:
+    gamma: Probability
+    lr: PositiveFinite
+    device: Device
+    lane_capacity: LaneCapacity
+    lanes: PositiveInt
+    batch_size: PositiveInt
+    temporal_size: PositiveInt = 1
+    chunk: PositiveInt
+    iterations: PositiveInt
+    update_chunk: PositiveInt
+    learner_updates: PositiveInt | None = None
+
+    def __post_init__(self):
+        if self.learner_updates is not None and self.learner_updates % self.update_chunk:
+            raise ValueError("learner-updates must be divisible by update-chunk")
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--gamma", type=float, required=True)
-    p.add_argument("--lr", type=float, required=True)
-    p.add_argument("--device", choices=("cpu", "gpu"), required=True)
-    p.add_argument("--lane-capacity", type=int, required=True)
-    p.add_argument("--lanes", type=int, required=True)
-    p.add_argument("--batch-size", type=int, required=True)
-    p.add_argument("--temporal-size", type=int, default=1)
-    p.add_argument("--chunk", type=int, required=True)
-    p.add_argument("--iterations", type=int, required=True)
-    p.add_argument("--update-chunk", type=int, required=True)
-    p.add_argument(
-        "--learner-updates",
-        type=int,
-        default=None,
-        help="total timed updates; default iterations * update-chunk",
-    )
-    args = p.parse_args()
-    if args.update_chunk <= 0 or args.iterations <= 0:
-        p.error("update-chunk and iterations must be positive")
+    args = parse_config(ReplayBenchmarkConfig)
     total_updates = (
         args.iterations * args.update_chunk
         if args.learner_updates is None
         else args.learner_updates
     )
-    if total_updates <= 0 or total_updates % args.update_chunk:
-        p.error("learner-updates must be positive and divisible by update-chunk")
     device = jax.devices(args.device)[0]
     with jax.default_device(device):
         s = jnp.zeros((args.lanes, 33), jnp.float32)

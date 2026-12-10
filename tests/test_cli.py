@@ -1,4 +1,4 @@
-from scripts import train as cli
+import scripts as cli
 from tests.settings import make_config
 
 

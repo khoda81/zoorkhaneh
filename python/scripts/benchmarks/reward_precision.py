@@ -5,11 +5,14 @@ Compare per-episode rebasing with the new policy of rebasing only after
 nonterminal truncation. One stream models one collector lane.
 """
 
-import argparse
 import json
 
 import gymnasium as gym
 import numpy as np
+import tyro
+from pydantic import PositiveInt
+from pydantic.dataclasses import dataclass
+from zoorkhaneh.config import CONFIG, Seed, parse_config
 
 
 def reconstruct(rewards: np.ndarray, rebase: np.ndarray) -> tuple[np.ndarray, float]:
@@ -71,14 +74,19 @@ def probe(env_id: str, steps: int, seed: int) -> dict:
     }
 
 
+@dataclass(frozen=True, kw_only=True, config=CONFIG)
+class RewardPrecisionConfig:
+    steps: PositiveInt
+    seed: Seed
+    env: tyro.conf.UseAppendAction[tuple[str, ...]] = ()
+
+    def __post_init__(self):
+        if not self.env:
+            raise ValueError("at least one --env is required")
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--env", action="append", required=True)
-    parser.add_argument("--steps", type=int, required=True)
-    parser.add_argument("--seed", type=int, required=True)
-    args = parser.parse_args()
-    if args.steps < 1:
-        parser.error("--steps must be positive")
+    args = parse_config(RewardPrecisionConfig)
     for env in args.env:
         print(json.dumps(probe(env, args.steps, args.seed)), flush=True)
 

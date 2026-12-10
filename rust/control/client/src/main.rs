@@ -101,8 +101,6 @@ fn main() -> ExitCode {
         if let Ok(mut slot) = latest.try_lock() {
             *slot = Some(s);
         }
-        println!("updates={} target={} submitted={} loss={:?}",
-                 s.completed, s.target, s.submitted, s.loss);
     }) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

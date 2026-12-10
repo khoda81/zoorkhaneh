@@ -17,13 +17,15 @@ Run the server in a separate terminal:
 
 From the repository root:
 
-    spacetime publish --server local --module-path rust/control/module zoorkhaneh
-    spacetime generate --lang rust --module-path rust/control/module --out-dir rust/control/client/src/module_bindings
+    cargo build --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-control --release --target wasm32-unknown-unknown
+    spacetime publish --server local --bin-path rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm zoorkhaneh
+    spacetime generate --lang rust --bin-path rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm --out-dir rust/control/client/src/module_bindings
+
+Building directly avoids incompatible compact imports emitted by newer wasm-opt versions.
 
 The generated bindings are deliberately not hand-written. The control workspace
 is separate temporarily so the existing locked standalone runtime is unaffected.
-Its Cargo.lock is generated on the first build and should be committed after
-verification. Use a matching initial actor and replay as in the standalone
+Both Cargo.lock files are committed. Use a matching initial actor and replay as in the standalone
 example:
 
     uv run --extra cuda python -m scripts.run_rust --control http://127.0.0.1:3000 zoorkhaneh 128 --init-actor initial.npz --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu
@@ -39,13 +41,12 @@ Targets are absolute update counts within this process, not increments.
 Setting zero pauses after already submitted chunks finish. A target below
 completed updates never rolls back weights. The daemon stays alive at its target.
 The client retains the last received target on disconnect, reconnects in its
-own thread, then reconciles against the current database target. Status is
+own thread, then reconciles against the current database target. Routine console logging is disabled. Status is
 coalesced and published at most once per second; reported_at indicates freshness.
 
 To verify: start paused, set target 5 with chunk 2 and observe completed=5,
 raise to 9, then set zero and confirm completion stops increasing. While a
-long target is active, stop the database and verify the terminal still reports
-progress. Restart the database and verify status catches up.
+long target is active, stop the database and verify that completed updates have advanced after reconnecting. Restart the database and verify status catches up.
 
 This is not yet a persistent trainer identity: restarting the daemon resets
 local update counters, while the database target survives. Reset target to zero
