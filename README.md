@@ -50,15 +50,20 @@ dataclass operations (asdict, replace) continue to work.
 
 ## Module structure
 
+The Python distribution lives in `python/zoorkhaneh/`; executable scripts
+remain at the repository root. Existing model module names are unchanged.
+
 - algorithms/discrete.py: single-example encoder/decoder contracts, action
   selection, latent sampling, and residual loss. Parameters are explicit pytrees.
 - models/: example Python model definitions, independently replaceable.
   Supply any importable module with make_policy(observation_space, num_actions).
-- learner.py: compiled update chunks, gradients and optimizer state.
-- collector.py: CPU environments and independent inference snapshots.
-- replay.py: flat device-resident node ring, rejection-free temporal sampling.
-- trainer.py: single-owner Trainer and policy state, with no environment or scheduler dependency.
-- replay_runtime.py: synchronous replay ownership, ingestion, sampling and snapshots.
+- engine/learner.py: compiled update chunks, gradients and optimizer state.
+- collectors/gymnasium.py: CPU environments and independent inference snapshots.
+- engine/replay.py: flat device-resident node ring, rejection-free temporal sampling.
+- engine/trainer.py: single-owner Trainer and policy state, with no environment or scheduler dependency.
+- engine/replay_runtime.py: synchronous replay ownership, ingestion, sampling and snapshots.
+- experience.py: shared experience data contract.
+- contracts.py: structural algorithm and inference interfaces.
 - runtime.py: existing experiment orchestration over the standalone engine.
 - actor_io.py, checkpoint.py, replay_io.py: separate persistence formats.
 - progress.py: reporting.
@@ -72,8 +77,7 @@ overridden; update chunk size is chosen explicitly. Mutable replay remains opt-i
 
 ## Model modules
 
-A model module exports make_policy(observation_space, num_actions) returning a
-DiscretePolicy, e.g.:
+A model module exports make_policy(observation_space, num_actions) returning an implementation of the discrete algorithm contract, e.g.:
 
 ```python
 import gymnasium as gym
@@ -93,7 +97,7 @@ def make_policy(observation_space: gym.spaces.Box, num_actions: int) -> Discrete
 
 The model factory receives the Gymnasium observation space, not just its shape.
 Use @typechecked to enforce the factory's annotated space type at runtime.
-The trainer still supports flat Box observations only.
+The existing CLI still supports flat Box observations and discrete actions only.
 Encoder and decoder each implement init(rng_key) and apply(params, ...).
 Single-example inputs use their natural shapes; batching is composed with
 jax.vmap. Do not mutate the policy definition while compiled operations
@@ -187,3 +191,10 @@ synchronization in the update loop. The existing training CLI and file formats
 remain intact; its orchestration is now in runtime.py. A control interface,
 independent stream registration and transport are subsequent layers, not
 implemented by this synchronous engine.
+
+The engine imports no bundled algorithms or model factories. A custom algorithm
+only needs `init(key)` and `loss(params, batch, key, gamma)`, with arbitrary
+JAX parameter pytrees and the shared temporal experience contract. The legacy
+Gymnasium CLI additionally requires discrete action sampling and greedy inference.
+The current learner remains scalar-loss/Optax based; algorithms requiring other
+update semantics are not yet supported.
