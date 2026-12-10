@@ -61,31 +61,28 @@ class TrainConfig:
     wandb_name: str | None = None
 
     def __post_init__(self) -> None:
-        if (
-            min(
-                self.envs,
-                self.steps,
-                self.capacity,
-                self.batch_size,
-                self.collect_chunk,
-                self.update_chunk,
-            )
-            < 1
-            or self.capacity % self.envs
-            or self.capacity // self.envs < 3
-            or 2**31 <= self.capacity
-            or self.warmup < 0
-            or self.checkpoint_every < 0
-            or self.eval_every < 0
-            or self.eval_episodes < 0
-            or not 0 <= self.gamma <= 1
-            or not 0 <= self.epsilon <= 1
-            or not all(
-                isfinite(x) and 0 < x
-                for x in (self.lr, self.publish_seconds, self.log_seconds)
-            )
-        ):
-            raise ValueError("invalid configuration")
+        for name in ("envs", "steps", "capacity", "batch_size", "collect_chunk", "update_chunk"):
+            value = getattr(self, name)
+            if value < 1:
+                raise ValueError(f"{name}: expected a positive integer, got {value}")
+        if self.capacity % self.envs:
+            raise ValueError(f"capacity ({self.capacity}) must be divisible by envs ({self.envs})")
+        if self.capacity // self.envs < 3:
+            raise ValueError(f"capacity: expected at least 3 nodes per environment ({3 * self.envs} total), got {self.capacity}")
+        if 2**31 <= self.capacity:
+            raise ValueError(f"capacity: must fit in signed int32, got {self.capacity}")
+        for name in ("warmup", "checkpoint_every", "eval_every", "eval_episodes"):
+            value = getattr(self, name)
+            if value < 0:
+                raise ValueError(f"{name}: expected a nonnegative integer, got {value}")
+        for name in ("gamma", "epsilon"):
+            value = getattr(self, name)
+            if not 0 <= value <= 1:
+                raise ValueError(f"{name}: expected a value in [0, 1], got {value}")
+        for name in ("lr", "publish_seconds", "log_seconds"):
+            value = getattr(self, name)
+            if not (isfinite(value) and 0 < value):
+                raise ValueError(f"{name}: expected a finite positive value, got {value}")
         if self.resume is not None and (self.load_replay or self.init_actor is not None):
             raise ValueError("--resume cannot be combined with --load-replay or --init-actor")
         if self.offline_updates is not None and self.actor_path is not None:

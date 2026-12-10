@@ -11,25 +11,40 @@ from . import replay
 
 def _validate(batch: replay.Batch[ArrayLike]) -> replay.Batch[np.ndarray]:
     obs, act, reward, bootstrap, next_obs = map(np.asarray, batch)
-    n = len(reward) if reward.ndim == 1 else -1
-    if (
-        n < 1
-        or obs.ndim != 2
-        or obs.shape != next_obs.shape
-        or obs.shape[0] != n
-        or act.ndim not in (1, 2)
-        or act.shape[0] != n
-        or bootstrap.shape != (n,)
-        or obs.dtype != np.float32
-        or next_obs.dtype != np.float32
-        or reward.dtype != np.float32
-        or bootstrap.dtype != np.bool_
-        or act.dtype != (np.int32 if act.ndim == 1 else np.float32)
-        or not all(np.isfinite(x).all() for x in (obs, act, reward, next_obs))
+    if reward.ndim != 1:
+        raise ValueError(f"reward: expected a 1D array, got shape {reward.shape}")
+    n = len(reward)
+    if n == 0:
+        raise ValueError("reward: replay archive contains no transitions")
+    if obs.ndim != 2:
+        raise ValueError(f"obs: expected a 2D array, got shape {obs.shape}")
+    if next_obs.shape != obs.shape:
+        raise ValueError(f"next_obs: expected shape {obs.shape}, got {next_obs.shape}")
+    if obs.shape[0] != n:
+        raise ValueError(f"obs: expected {n} transitions, got {obs.shape[0]}")
+    if act.ndim not in (1, 2):
+        raise ValueError(f"act: expected a 1D or 2D array, got shape {act.shape}")
+    if act.shape[0] != n:
+        raise ValueError(f"act: expected {n} transitions, got {act.shape[0]}")
+    if bootstrap.shape != (n,):
+        raise ValueError(f"bootstrap: expected shape {(n,)}, got {bootstrap.shape}")
+    action_dtype = np.int32 if act.ndim == 1 else np.float32
+    for name, array, dtype in (
+        ("obs", obs, np.float32),
+        ("next_obs", next_obs, np.float32),
+        ("reward", reward, np.float32),
+        ("bootstrap", bootstrap, np.bool_),
+        ("act", act, action_dtype),
     ):
-        raise ValueError("invalid replay archive arrays")
+        if array.dtype != dtype:
+            raise ValueError(f"{name}: expected dtype {np.dtype(dtype)}, got {array.dtype}")
+    for name, array in (("obs", obs), ("act", act), ("reward", reward), ("next_obs", next_obs)):
+        nonfinite = ~np.isfinite(array)
+        if nonfinite.any():
+            index = np.unravel_index(nonfinite.argmax(), array.shape)
+            raise ValueError(f"{name}: nonfinite value {array[index]} at index {tuple(map(int, index))}")
     if act.ndim == 2 and np.any(1 < np.abs(act)):
-        raise ValueError("continuous actions must be normalized to [-1, 1]")
+        raise ValueError(f"continuous actions must be normalized to [-1, 1]; got range [{act.min()}, {act.max()}]")
     return replay.Batch(obs, act, reward, bootstrap, next_obs)
 
 
@@ -46,9 +61,16 @@ def save(
 
 def load(path: str | PathLike[str], env_id: str) -> replay.Batch[np.ndarray]:
     with np.load(path, allow_pickle=False) as data:
-        if data["version"].item() != 1 or data["env_id"].item() != env_id:
-            raise ValueError(f"incompatible replay archive: {path} (expected {env_id})")
-        return _validate(replay.Batch(*(data[k] for k in replay.Batch._fields)))
+        version = data["version"].item()
+        if version != 1:
+            raise ValueError(f"incompatible replay archive {path}: expected version 1, got {version}")
+        actual_env = data["env_id"].item()
+        if actual_env != env_id:
+            raise ValueError(f"incompatible replay archive {path}: expected environment {env_id!r}, got {actual_env!r}")
+        try:
+            return _validate(replay.Batch(*(data[k] for k in replay.Batch._fields)))
+        except (ValueError, KeyError) as exc:
+            raise ValueError(f"replay archive {path}: {exc}") from exc
 
 
 def export(memory: replay.Replay) -> replay.Batch[np.ndarray]:
@@ -87,16 +109,17 @@ def seed(
     obs, act, reward, bootstrap, next_obs = _validate(batch)
     initial_obs = np.asarray(initial_obs, np.float32)
     lanes = len(initial_obs)
-    if (
-        lanes < 1
-        or capacity % lanes
-        or capacity // lanes < 3
-        or 2**31 <= capacity
-        or obs.shape[1:] != initial_obs.shape[1:]
-        or act.shape[1:] != (() if discrete else (action_dim,))
-        or (discrete and (np.any(act < 0) or np.any(action_dim <= act)))
-    ):
-        raise ValueError("replay archive is incompatible with the trainer")
+    assert 0 < lanes
+    assert capacity % lanes == 0, "capacity must divide into equal lanes"
+    assert 3 <= capacity // lanes, "each lane needs source, successor and reset nodes"
+    assert capacity < 2**31, "ring indices use signed int32"
+    if obs.shape[1:] != initial_obs.shape[1:]:
+        raise ValueError(f"obs: expected observation shape {initial_obs.shape[1:]}, got {obs.shape[1:]}")
+    action_shape = () if discrete else (action_dim,)
+    if act.shape[1:] != action_shape:
+        raise ValueError(f"act: expected action shape {action_shape}, got {act.shape[1:]}")
+    if discrete and (np.any(act < 0) or np.any(action_dim <= act)):
+        raise ValueError(f"act: expected indices in [0, {action_dim}), got range [{act.min()}, {act.max()}]")
     n = capacity // lanes
     shape = (n, lanes)
     edge = np.zeros(shape, np.uint8)
@@ -120,7 +143,10 @@ def seed(
             for chain in np.split(indices, split):
                 end = cursor + len(chain)
                 if n <= end + 1:
-                    raise ValueError("replay archive does not fit; increase --capacity")
+                    raise ValueError(
+                        f"replay archive does not fit in lane {lane}: "
+                        f"needs at least {end + 2} nodes, has {n}; increase --capacity"
+                    )
                 storage.obs[cursor:end, lane] = obs[chain]
                 storage.obs[end, lane] = next_obs[chain[-1]]
                 storage.act[cursor:end, lane] = act[chain]

@@ -113,3 +113,22 @@ def test_full_ring_export_and_seed():
     )
     assert int(seeded.index.size) == 3
     assert rows(replay_io.export(seeded))[-1] == (100.0, 0, 1.0, True, 101.0)
+
+
+@pytest.mark.parametrize("field,value,message", [
+    ("bootstrap", np.ones(5, np.int32), "bootstrap: expected dtype bool, got int32"),
+    ("obs", np.zeros((5, 1), np.float64), "obs: expected dtype float32, got float64"),
+    ("act", np.zeros(4, np.int32), "act: expected 5 transitions, got 4"),
+    ("reward", np.array([0, 1, 2, np.nan, 4], np.float32), "reward: nonfinite value nan at index (3,)"),
+])
+def test_archive_validation_identifies_field(tmp_path, field, value, message):
+    b = batch()._replace(**{field: value})
+    path = tmp_path / "bad.npz"
+    with pytest.raises(ValueError) as error:
+        replay_io.save(path, b, "env")
+    assert str(error.value) == message
+    np.savez(path, version=np.int32(1), env_id=np.asarray("env"), **b._asdict())
+    with pytest.raises(ValueError) as error:
+        replay_io.load(path, "env")
+    assert str(path) in str(error.value)
+    assert message in str(error.value)
