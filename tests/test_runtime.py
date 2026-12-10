@@ -11,6 +11,7 @@ def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
     args = parse_config(
         TrainConfig,
         [
+            "--gamma", "0.99",
             "--env",
             "MountainCar-v0",
             "--model",
@@ -25,7 +26,7 @@ def test_training_cli_keeps_repeatable_paths_and_flag_syntax():
         ],
     )
     assert args == TrainConfig(
-        env="MountainCar-v0",
+        gamma=0.99, env="MountainCar-v0",
         load_replay=("a.npz", "b.npz"),
         offline_updates=5,
         wandb=True,
@@ -37,6 +38,7 @@ def test_async_cpu_smoke(mutable_replay, tmp_path):
     args = parse_config(
         TrainConfig,
         [
+            "--gamma", "0.99",
             "--device",
             "cpu",
             "--envs",
@@ -163,7 +165,7 @@ def test_collector_failure_reaches_training_thread(monkeypatch):
 
     monkeypatch.setattr(collector, "collect", fail)
     args = parse_config(
-        TrainConfig, ["--device", "cpu", "--capacity", "32", "--eval-episodes", "0"]
+        TrainConfig, ["--gamma", "0.99", "--device", "cpu", "--capacity", "32", "--eval-episodes", "0"]
     )
     with pytest.raises(SystemExit, match="collector failed"):
         train(args)
@@ -192,6 +194,7 @@ def test_preload_and_save_replay(tmp_path, mutable_replay):
     args = parse_config(
         TrainConfig,
         [
+            "--gamma", "0.99",
             "--device",
             "cpu",
             "--envs",
@@ -256,6 +259,7 @@ def test_frozen_training(tmp_path, monkeypatch, mutable_replay):
     args = parse_config(
         TrainConfig,
         [
+            "--gamma", "0.99",
             "--device",
             "cpu",
             "--envs",
@@ -299,7 +303,7 @@ def test_frozen_requires_replay():
     import pytest
 
     with pytest.raises(ValueError, match="requires.*--load-replay"):
-        TrainConfig(offline_updates=10)
+        TrainConfig(gamma=0.99, offline_updates=10)
 
 
 def test_partial_environment_creation_closes_previous_lanes(monkeypatch):
@@ -319,7 +323,7 @@ def test_partial_environment_creation_closes_previous_lanes(monkeypatch):
 
     monkeypatch.setattr(trainer.gym, "make", make)
     with pytest.raises(RuntimeError, match="environment creation failed"):
-        train(TrainConfig(device="cpu", envs=2))
+        train(TrainConfig(gamma=0.99, device="cpu", envs=2))
     assert closed == [True]
 
 
@@ -349,5 +353,5 @@ def test_worker_shutdown_precedes_environment_close(monkeypatch):
     monkeypatch.setattr(trainer.gym, "make", lambda _: Env())
     monkeypatch.setattr(trainer, "_run_training", fail)
     with pytest.raises(RuntimeError, match="training failed"):
-        train(TrainConfig(device="cpu", envs=1))
+        train(TrainConfig(gamma=0.99, device="cpu", envs=1))
     assert order == ["stop", "close"]

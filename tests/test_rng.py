@@ -10,9 +10,9 @@ from zoorkhaneh.trainer import resolve_run_config
 
 def test_unset_seed_resolved_once(monkeypatch):
     monkeypatch.setattr(rng, "randbits", lambda n: 12345)
-    assert TrainConfig().seed is None
+    assert TrainConfig(gamma=0.99).seed is None
     assert parse_config(ViewConfig, ["--actor-path", "actor.npz"]).seed is None
-    args = resolve_run_config(TrainConfig())
+    args = resolve_run_config(TrainConfig(gamma=0.99))
     assert args.seed == 12345
     assert resolve_run_config(args) == args
     assert resolve_run_config(replace(args, seed=0)).seed == 0
@@ -34,7 +34,7 @@ def test_resume_seed(monkeypatch):
 
     config = {"seed": 42, "load_replay": []}
     monkeypatch.setattr(checkpoint, "metadata", lambda _: {"format": 2, "config": config})
-    args = TrainConfig(resume="run.ckpt")
+    args = TrainConfig(gamma=0.99, resume="run.ckpt")
     assert resolve_run_config(args).seed == 42
     with pytest.raises(ValueError, match="original run seed"):
         resolve_run_config(replace(args, seed=7))

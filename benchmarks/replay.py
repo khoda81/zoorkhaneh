@@ -14,6 +14,7 @@ from zoorkhaneh.models.mlp import make_policy
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--gamma", type=float, required=True)
     p.add_argument("--device", choices=("cpu", "gpu"), default="gpu")
     p.add_argument("--capacity", type=int, default=1_000_000)
     p.add_argument("--lanes", type=int, default=32)
@@ -56,7 +57,7 @@ def main() -> None:
         opt = optax.adam(0.003)
         state = learner.init(model, opt, key)
         update = learner.compile_updates(
-            model, opt, 0.99, args.batch_size, args.update_chunk
+            model, opt, args.gamma, args.batch_size, args.update_chunk
         )
         # Populate the ring before timing. Compilation excluded.
         for _ in range((args.capacity // args.lanes + args.chunk - 1) // args.chunk):

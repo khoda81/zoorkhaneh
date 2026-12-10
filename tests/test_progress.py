@@ -7,7 +7,7 @@ from zoorkhaneh.progress import TrainingObserver, TrainingProgress
 
 def test_progress_and_eval_do_not_change_metrics():
     output = StringIO()
-    args = TrainConfig(env="CartPole-v1", steps=9, envs=4)
+    args = TrainConfig(gamma=0.99, env="CartPole-v1", steps=9, envs=4)
     with TrainingProgress(args, file=output) as progress:
         assert progress.bar.total == 12
         assert progress.trainer.total is None
@@ -63,7 +63,7 @@ def test_progress_and_eval_do_not_change_metrics():
 
 
 def test_advance_counts_every_chunk_without_forcing_redraw(monkeypatch):
-    args = TrainConfig(env="CartPole-v1", steps=100, envs=4)
+    args = TrainConfig(gamma=0.99, env="CartPole-v1", steps=100, envs=4)
     with TrainingProgress(args, file=StringIO()) as progress:
         # Prevent tqdm's own redraw during this test. The counter should
         # still advance on every accepted chunk, with no forced refresh.
@@ -92,7 +92,7 @@ def test_advance_counts_every_chunk_without_forcing_redraw(monkeypatch):
 
 def test_offline_progress_uses_updates():
     args = TrainConfig(
-        env="CartPole-v1",
+        gamma=0.99, env="CartPole-v1",
         steps=100,
         envs=4,
         offline_updates=5,
@@ -131,7 +131,7 @@ def test_offline_progress_uses_updates():
 
 
 def test_trainer_counter_independent_of_collection():
-    args = TrainConfig(steps=100, envs=4)
+    args = TrainConfig(gamma=0.99, steps=100, envs=4)
     with TrainingProgress(args, file=StringIO()) as progress:
         progress.advance(12)
         progress.advance_updates(128)
@@ -142,7 +142,7 @@ def test_trainer_counter_independent_of_collection():
 
 
 def test_observer_drains_ordered_metrics_on_another_thread():
-    args = TrainConfig(steps=100, envs=4)
+    args = TrainConfig(gamma=0.99, steps=100, envs=4)
     output = StringIO()
     seen = []
     caller = get_ident()

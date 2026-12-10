@@ -30,4 +30,4 @@ def test_cpu_and_non_cuda_do_not_change_flags(monkeypatch):
 
 
 def test_update_chunk_default():
-    assert TrainConfig().update_chunk == 128
+    assert TrainConfig(gamma=0.99).update_chunk == 128

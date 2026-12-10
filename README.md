@@ -8,15 +8,19 @@ Historical algorithms and their experiments remain in Git history.
 ## Run
 
     uv sync --extra cuda --extra lunar --extra wandb
-    uv run zoorkhaneh --env LunarLander-v3 --model zoorkhaneh.models.mlp --steps 1000000 --wandb
+    uv run zoorkhaneh --env LunarLander-v3 --model zoorkhaneh.models.mlp --gamma 0.99 --steps 1000000 --wandb
 
 For the existing discrete grayscale CarRacing experiment:
 
-    uv run zoorkhaneh --env zoorkhaneh.envs:CarRacingCNN-v3 --model zoorkhaneh.models.carracing --capacity 65536 --batch-size 64 --epsilon 0 --steps 1000000 --eval-episodes 0 --actor-path actor.npz --checkpoint-path run.ckpt --wandb
+    uv run zoorkhaneh --env zoorkhaneh.envs:CarRacingCNN-v3 --model zoorkhaneh.models.carracing --capacity 65536 --batch-size 64 --epsilon 0 --gamma 0.99 --steps 1000000 --eval-episodes 0 --actor-path actor.npz --checkpoint-path run.ckpt --wandb
 
 The CNN uses 32x32 grayscale observations, three strided convolutions
 and two 256-wide dense layers. The MLP uses two 64-wide dense layers.
 Both use one Gaussian latent by default, defined in their model modules.
+
+Choose --gamma explicitly for new runs; it defines the return objective.
+Undiscounted training (--gamma 1) is allowed, but zero-reward cycles can
+admit suboptimal zero-residual solutions. Resume inherits the saved discount.
 
 Unless --seed is supplied, training and the viewer choose a random
 32-bit seed from OS entropy and print it. Training records the resolved
@@ -111,7 +115,7 @@ be divisible by lanes. Truncation still bootstraps.
 ## Tests
 
     uv run pytest -q
-    uv run --extra cuda python -m benchmarks.replay --device gpu
+    uv run --extra cuda python -m benchmarks.replay --device gpu --gamma 0.99
 
 The module refactor intentionally leaves runtime hyperparameter defaults
 and the existing scheduling/collector topology unchanged.

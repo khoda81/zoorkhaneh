@@ -47,7 +47,8 @@ class TrainConfig:
     init_actor: str | None = None
     batch_size: PositiveInt = 128
     warmup: NonNegativeInt = 1024
-    gamma: Probability = 0.99
+    # Discount defines the return objective; choose it explicitly.
+    gamma: Probability
     lr: PositiveFinite = 0.003
     optimizer: Literal["adam", "sgd"] = "adam"
     epsilon: Probability = 0.1

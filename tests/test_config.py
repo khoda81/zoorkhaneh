@@ -20,13 +20,13 @@ from zoorkhaneh.config import TrainConfig, parse_config
 ])
 def test_invalid_config_identifies_fields(kwargs, fields):
     with pytest.raises(ValidationError) as error:
-        TrainConfig(**kwargs)
+        TrainConfig(**({"gamma": 0.99} | kwargs))
     assert {item["loc"][0] for item in error.value.errors()} == fields
 
 
 def test_capacity_relationship():
     with pytest.raises(ValidationError, match=r"capacity \(65\) must be divisible by envs \(8\)"):
-        TrainConfig(capacity=65)
+        TrainConfig(gamma=0.99, capacity=65)
 
 
 def test_dataclass_and_cli_compatibility():
@@ -45,3 +45,12 @@ def test_view_config_seed():
     assert parse_config(ViewConfig, ["--actor-path", "actor.npz", "--seed", "0"]).seed == 0
     with pytest.raises(ValidationError):
         ViewConfig(actor_path="actor.npz", seed=-1)
+
+
+def test_gamma_is_required():
+    with pytest.raises(ValidationError) as error:
+        TrainConfig()
+    assert error.value.errors()[0]["loc"] == ("gamma",)
+    with pytest.raises(SystemExit):
+        parse_config(TrainConfig, [])
+    assert parse_config(TrainConfig, ["--gamma", "1"]).gamma == 1

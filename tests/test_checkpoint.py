@@ -22,7 +22,7 @@ def assert_tree_equal(a, b):
 @pytest.mark.parametrize("mutable", [False, True])
 def test_checkpoint_roundtrip_and_next_update(tmp_path, mutable):
     args = TrainConfig(
-        device="cpu", envs=2, capacity=16,
+        gamma=0.99, device="cpu", envs=2, capacity=16,
         mutable_replay=mutable, batch_size=4, update_chunk=2,
     )
     from zoorkhaneh.models.mlp import make_policy
@@ -88,7 +88,7 @@ def test_online_resume_and_actor_warm_start(tmp_path, mutable):
     path = str(tmp_path / "run.ckpt")
     actor = str(tmp_path / "actor.npz")
     args = TrainConfig(
-        device="cpu", envs=2, capacity=128, steps=64,
+        gamma=0.99, device="cpu", envs=2, capacity=128, steps=64,
         batch_size=4, warmup=4, collect_chunk=4, update_chunk=2,
         eval_episodes=0, mutable_replay=mutable, checkpoint_path=path,
         checkpoint_every=16, actor_path=actor,
@@ -129,7 +129,7 @@ def test_offline_resume_exact_budget(tmp_path):
     )
     replay_io.save(demo, batch, "CartPole-v1")
     args = TrainConfig(
-        device="cpu", envs=2, capacity=32, batch_size=4,
+        gamma=0.99, device="cpu", envs=2, capacity=32, batch_size=4,
         update_chunk=2, offline_updates=5, load_replay=(demo,),
         eval_episodes=0, checkpoint_path=path, checkpoint_every=2,
     )
@@ -161,7 +161,7 @@ def test_legacy_checkpoint_leaf_layout(tmp_path):
         anchor: tuple
 
     cpu = jax.devices("cpu")[0]
-    args = TrainConfig(device="cpu", envs=2, capacity=16)
+    args = TrainConfig(gamma=0.99, device="cpu", envs=2, capacity=16)
     policy = make_policy(gym.spaces.Box(-np.inf, np.inf, (4,)), 2)
     optimizer = optax.adam(args.lr)
     with jax.default_device(cpu):
