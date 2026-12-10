@@ -69,3 +69,19 @@ def test_rust_runs_exact_target_and_matches_python(offline_args, tmp_path):
         engine.update(count)
     for a, b in zip(jax.tree.leaves(actual.snapshot.actor), jax.tree.leaves(engine.policy.params)):
         np.testing.assert_allclose(a, b, rtol=1e-6, atol=1e-7)
+
+
+def test_launcher_uses_current_source_tree(monkeypatch):
+    from pathlib import Path
+
+    from scripts import run_rust
+
+    captured = {}
+    monkeypatch.setattr(run_rust, "configure_xla", lambda: None)
+    monkeypatch.setattr(run_rust.sys, "argv", ["run_rust"])
+    monkeypatch.setattr(run_rust.os, "execvpe", lambda exe, cmd, env: captured.update(env))
+    run_rust.main()
+    paths = captured["PYTHONPATH"].split(os.pathsep)
+    root = Path(run_rust.__file__).resolve().parents[1]
+    assert paths[0] == str(root / "python")
+    assert captured["PYO3_PYTHON"] == sys.executable

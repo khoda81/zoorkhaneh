@@ -16,13 +16,23 @@ from jax.typing import ArrayLike, DTypeLike
 
 # Re-export the data contract for existing replay callers.
 from ..experience import (
+    BOOTSTRAP_BIT,
     EMPTY,
     LINK_BIT,
     LINKED,
     TERMINAL,
+    Batch,
     Step,
     TemporalBatch,
 )
+
+
+__all__ = [
+    "BOOTSTRAP_BIT", "EMPTY", "LINK_BIT", "LINKED", "TERMINAL",
+    "Batch", "Step", "TemporalBatch", "Storage", "Index", "Replay", "Memory",
+    "as_refs", "snapshot_refs", "init", "append", "append_many", "append_ref",
+    "append_many_ref", "sample_indices", "gather", "sample", "restart_lanes",
+]
 
 
 class Storage[A = jax.Array](NamedTuple):

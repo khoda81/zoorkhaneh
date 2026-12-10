@@ -10,11 +10,15 @@ from scripts.train import configure_xla
 
 def main() -> None:
     configure_xla()
+    root = Path(__file__).resolve().parents[1]
     env = os.environ.copy()
     env["PYO3_PYTHON"] = sys.executable
     # Embedded CPython does not automatically discover the invoking venv.
     # Preserve the resolved import paths, including editable source installs.
-    env["PYTHONPATH"] = os.pathsep.join(str(Path(p or ".").resolve()) for p in sys.path)
+    # Resolve the current checkout directly instead of depending on a
+    # setuptools editable finder left over from an older package layout.
+    paths = [root / "python", root, *(Path(p or ".").resolve() for p in sys.path)]
+    env["PYTHONPATH"] = os.pathsep.join(map(str, dict.fromkeys(paths)))
     libdir = sysconfig.get_config_var("LIBDIR")
     if libdir and sys.platform.startswith("linux"):
         env["LD_LIBRARY_PATH"] = os.pathsep.join(
@@ -24,9 +28,8 @@ def main() -> None:
         env["DYLD_FALLBACK_LIBRARY_PATH"] = os.pathsep.join(
             p for p in (libdir, env.get("DYLD_FALLBACK_LIBRARY_PATH")) if p
         )
-    root = Path(__file__).resolve().parents[1]
     command = [
-        "cargo", "run", "--release", "--manifest-path", str(root / "Cargo.toml"),
+        "cargo", "run", "--locked", "--release", "--manifest-path", str(root / "Cargo.toml"),
         "-p", "zoorkhaneh-runtime", "--", *sys.argv[1:],
     ]
     os.execvpe(command[0], command, env)
