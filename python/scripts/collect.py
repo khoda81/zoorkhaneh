@@ -77,8 +77,6 @@ def main():
     cpu = jax.devices("cpu")[0]
     seed = resolve_seed(args.seed)
     key_seed, *seeds = spawn_seeds(seed, args.envs + 1)
-    host, port = args.address.rsplit(":", 1)
-    address = (host.strip("[]"), int(port))
     current = download(args.policy_url, cpu)
     spec = current.model
     deadline = monotonic() + args.refresh_seconds
@@ -107,7 +105,7 @@ def main():
                 raise ValueError("collector environment does not match policy spaces")
             envs.append(env)
             streams.append(stack.enter_context(
-                ExperienceStream(address, current.env, spec.obs_shape, spec.num_actions)))
+                ExperienceStream(args.address, current.env, spec.obs_shape, spec.num_actions)))
         print(f"collecting {current.env} with {args.envs} streams; seed={seed}", flush=True)
         with tqdm(total=args.steps, desc="Collection", unit="step",
                   dynamic_ncols=True, mininterval=0.25) as bar:

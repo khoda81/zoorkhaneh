@@ -25,9 +25,12 @@ def _read_exact(sock: socket.socket, size: int) -> bytes:
 
 class ExperienceStream:
     def __init__(
-        self, address: tuple[str, int], env: str, observation_shape: tuple[int, ...],
+        self, address: str | tuple[str, int], env: str, observation_shape: tuple[int, ...],
         num_actions: int | None = None,
     ):
+        if isinstance(address, str):
+            host, port = address.rsplit(":", 1)
+            address = (host.strip("[]"), int(port))
         self._socket = socket.create_connection(address)
         try:
             if _read_exact(self._socket, 5) != b"ZKEX\x01":

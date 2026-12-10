@@ -28,7 +28,7 @@ human = ["gymnasium[classic-control]>=1,<2"]
 wandb = ["wandb"]
 
 [project.scripts]
-zoorkhaneh = "scripts.train:main"
+zoorkhaneh = "scripts.run_rust:main"
 
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1"]

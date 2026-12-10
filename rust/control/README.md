@@ -87,8 +87,8 @@ nodes and can evict adjacent snapshot edges.
 Sampling is uniform over the whole capacity, including empty cells. Sparse
 archive preloads can therefore have many masked candidates; benchmark before
 adding an occupancy-aware sampler. The original CLI --lane-capacity currently
-means total capacity in the native single-buffer path; the legacy Python
-orchestrator still uses its old synchronized layout. TCP ingestion is available in the daemon.
+means total capacity in the native single-buffer path. TCP ingestion is
+available in the daemon. The retained lane-based replay benchmark is separate.
 
 
 ## TCP experience ingestion (v1)
@@ -114,6 +114,13 @@ In another terminal:
 
 Then set a training target as usual. Inspect trainer_telemetry.replay_size
 to observe ingestion. Successful sending is not a commit acknowledgement.
+
+For human play, use the same experience address and discrete-action environment
+as the running trainer.
+
+    uv run --extra cuda --extra human python -m scripts.record --env MountainCar-v0 --address 127.0.0.1:8081 --fps 30
+
+Add `--output human.npz` to also save a local archive when the window closes.
 
 Each TCP connection is one logical stream. The trainer sends this schema
 once on connection, in order (all integers little-endian):
@@ -186,8 +193,9 @@ version reuses cached serialized bytes. Serialization occurs at the trainer
 boundary and can synchronize pending GPU work; network response writes do
 not block the trainer. The endpoint is a minimal local HTTP/1.x GET service,
 not a general-purpose or authenticated HTTP server. No database migration
-is required. The previous Python online orchestration remains until the new
-path has been verified and its remaining features migrated.
+is required. The native runtime is the sole training orchestrator; the former
+Python-only checkpoint/resume, evaluation and logging orchestration is no
+longer present.
 
 
 ## Live dashboard

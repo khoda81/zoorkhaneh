@@ -1,22 +1,15 @@
-from dataclasses import replace
-
 import pytest
 from scripts.view import ViewConfig
 from zoorkhaneh import rng
 from zoorkhaneh.config import parse_config
-from zoorkhaneh.runtime import resolve_run_config
-
-from tests.settings import make_config
 
 
-def test_unset_seed_resolved_once(monkeypatch):
+def test_unset_seed_resolution(monkeypatch):
     monkeypatch.setattr(rng, "randbits", lambda n: 12345)
-    assert make_config(gamma=0.99).seed is None
-    assert parse_config(ViewConfig, ["--actor-path", "actor.npz"]).seed is None
-    args = resolve_run_config(make_config(gamma=0.99))
-    assert args.seed == 12345
-    assert resolve_run_config(args) == args
-    assert resolve_run_config(replace(args, seed=0)).seed == 0
+    args = parse_config(ViewConfig, ["--actor-path", "actor.npz"])
+    assert args.seed is None
+    assert rng.resolve_seed(args.seed) == 12345
+    assert rng.resolve_seed(0) == 0
 
 
 def test_seed_streams():
@@ -29,13 +22,3 @@ def test_seed_streams():
     with pytest.raises(ValueError):
         rng.resolve_seed(2**32)
 
-
-def test_resume_seed(monkeypatch):
-    from zoorkhaneh import checkpoint
-
-    config = {"seed": 42, "load_replay": []}
-    monkeypatch.setattr(checkpoint, "metadata", lambda _: {"format": 2, "config": config})
-    args = make_config(gamma=0.99, resume="run.ckpt")
-    assert resolve_run_config(args).seed == 42
-    with pytest.raises(ValueError, match="original run seed"):
-        resolve_run_config(replace(args, seed=7))
