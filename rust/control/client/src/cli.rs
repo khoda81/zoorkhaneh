@@ -7,17 +7,20 @@ use std::{net::SocketAddr, num::NonZeroU64};
 For engine help, use URI DATABASE UPDATE_CHUNK -- --help.")]
 pub(crate) struct Args {
     /// SpaceTimeDB server URI.
+    #[arg(long, default_value = "127.0.0.1:3000")]
     pub uri: String,
     /// SpaceTimeDB database name or identity.
+    #[arg(long, env = "ZOORKHANEH_DATABASE", default_value = "zoorkhaneh")]
     pub database: String,
-    /// Maximum optimizer updates per scan.
-    pub update_chunk: NonZeroU64,
     /// TCP experience listener (set before engine arguments).
     #[arg(long, env = "ZOORKHANEH_EXPERIENCE_ADDR", default_value = "127.0.0.1:8081")]
     pub experience_addr: SocketAddr,
     /// HTTP policy listener (set before engine arguments).
     #[arg(long, env = "ZOORKHANEH_POLICY_ADDR", default_value = "127.0.0.1:8080")]
     pub policy_addr: SocketAddr,
+    /// Maximum optimizer updates per scan.
+    #[arg(long, default_value = "1")]
+    pub update_chunk: NonZeroU64,
     /// Trainer configuration, passed verbatim to Tyro.
     #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
     pub engine_args: Vec<String>,
