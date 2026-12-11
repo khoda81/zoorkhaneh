@@ -92,3 +92,16 @@ def test_new_entrypoint_configs():
     assert rec.address == "127.0.0.1:8081"
     with pytest.raises(ValidationError):
         replace(rec, keys="{}")
+
+def test_daemon_and_trainer_share_one_cli(monkeypatch):
+    from scripts.train import DaemonConfig
+    monkeypatch.setenv("ZOORKHANEH_DATABASE", "test-db")
+    args = parse_config(DaemonConfig, [
+        "--capacity", "8", "--uri", "http://localhost:3000",
+        "--batch-size", "4", "--gamma", ".99", "--lr", ".003",
+        "--optimizer", "adam", "--update-chunk", "32",
+        "initialization:create-actor", "--initialization.env", "CartPole-v1",
+        "--initialization.model", "zoorkhaneh.models.mlp",
+    ])
+    assert args.database == "test-db" and args.update_chunk == 32
+    assert args.capacity == 8 and args.seed is None

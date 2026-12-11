@@ -7,10 +7,12 @@ Historical algorithms and their experiments remain in Git history.
 
 ## Run
 
-The Rust daemon is the sole training scheduler. It embeds Python/JAX for
-the learning engine. Collection and viewing are independent processes.
+Python owns the learner and scheduling loop. A Rust PyO3 extension provides
+native TCP experience ingress, HTTP policy downloads and SpaceTimeDB control.
+Collection and viewing are independent processes.
 
     uv sync --extra cuda --extra lunar
+    uv run --no-sync python -m scripts.build_native
 
 See [the local control plane](rust/control/README.md) for online collection,
 training control and the live dashboard.
@@ -42,11 +44,13 @@ learning implementation, and `scripts/` contains executable entry points. Existi
 - experience.py: shared experience data contract.
 - actor_io.py: portable actor snapshots.
 - python/scripts/collect.py, view.py, record.py: independent clients.
-- python/scripts/train.py: native launcher and trainer construction.
-- rust/runtime/: native scheduler and experience/policy services.
+- python/scripts/train.py: unified CLI and trainer construction.
+- engine/scheduler.py: single-owner scheduling, policy and telemetry workers.
+- python/scripts/build_native.py: explicit native extension build.
+- rust/runtime/: native experience/policy transport primitives.
 - rust/control/: SpaceTimeDB control plane.
 
-Online collection and learning run independently. The native runtime bounds
+Online collection and learning run independently. The Python scheduler bounds
 outstanding learner scans. CUDA CLI enables WHILE command-buffer capture on detected
 Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in.
 
@@ -129,8 +133,8 @@ Policy-only snapshots reset optimizer moments on restoration. Optimizer-inclusiv
 snapshots also restore the learner PRNG and require the same optimizer definition.
 In-memory replay inspection snapshots own their buffers, including when appends use donation or Refs.
 HeadReplay maintains exact host-side valid-edge counts, avoiding a device
-synchronization in the update loop. The Rust runtime is the sole training
-orchestrator.
+synchronization in the update loop. Only the Python scheduler owns mutable
+trainer and replay state.
 
 The engine imports no bundled algorithms or model factories. A custom algorithm
 only needs `init(key)` and `loss(params, batch, key, gamma)`, with arbitrary

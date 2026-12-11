@@ -75,6 +75,10 @@ class HeadReplay:
         return position
 
     @property
+    def has_staged(self) -> bool:
+        return bool(self._staged)
+
+    @property
     def can_stage(self) -> bool:
         return len(self._staged) < 2
 

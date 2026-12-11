@@ -1,203 +1,110 @@
-mod experience;
-mod policy_http;
+//! Native transport primitives. No learner or Python interpreter ownership.
+pub mod experience;
+pub mod policy_http;
 
-use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyList};
-use std::net::SocketAddr;
-use std::sync::{Arc, mpsc::Receiver};
-use experience::{Event, Schema};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}, mpsc::Receiver};
+use std::time::Duration;
 
-/// Settings actually applied by the native trainer, independent of telemetry.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TrainerState {
-    pub target: u64,
-    pub lr: f64,
-    pub gamma: f64,
-    pub batch_size: u64,
-    pub temporal_size: u64,
-    pub optimizer: String,
-    pub update_chunk: u64,
-    pub replay_capacity: u64,
+/// A nonblocking wakeup socket. A full socket already means work is pending.
+pub struct Wake(UnixStream);
+
+impl Wake {
+    pub fn pair() -> io::Result<(UnixStream, Arc<Self>)> {
+        let (reader, writer) = UnixStream::pair()?;
+        reader.set_nonblocking(true)?;
+        writer.set_nonblocking(true)?;
+        Ok((reader, Arc::new(Self(writer))))
+    }
+
+    pub fn notify(&self) {
+        loop {
+            match (&self.0).write(&[1]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                _ => break,
+            }
+        }
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Telemetry {
-    pub submitted: u64,
-    pub completed: u64,
-    pub replay_size: u64,
-    pub loss: Option<f64>,
-    /// Monotonic wall time since the scheduling loop started, sampled with the counters.
-    pub trainer_elapsed_micros: u64,
+/// Owns the listener lifetime and the receiver. Dropping it interrupts
+/// blocked socket reads and disconnects producers waiting on backpressure.
+pub struct Server<T> {
+    pub receiver: Receiver<T>,
+    pub(crate) state: Arc<ListenerState>,
 }
 
-// PyO3 initializes CPython with Py_InitializeEx(0), so install the
-// normal Python SIGINT handler explicitly on the main interpreter thread.
-fn install_interrupt_handler(py: Python<'_>) -> PyResult<()> {
-    let signal = py.import("signal")?;
-    signal.call_method1("signal", (signal.getattr("SIGINT")?, signal.getattr("default_int_handler")?))?;
-    Ok(())
+impl<T> Server<T> {
+    pub(crate) fn new(listener: &TcpListener, receiver: Receiver<T>) -> io::Result<Self> {
+        Ok(Self {
+            receiver,
+            state: Arc::new(ListenerState {
+                address: listener.local_addr()?,
+                stopped: AtomicBool::new(false),
+                connections: Mutex::new(HashMap::new()),
+            }),
+        })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.state.address
+    }
 }
 
-// The target can change at chunk boundaries; submitted work is never canceled.
-pub fn run(
-    py: Python<'_>,
-    target: &AtomicU64,
-    chunk: u64,
-    listen: SocketAddr,
-    policy_listen: SocketAddr,
-    args: &[String],
-    mut report: impl FnMut(&TrainerState, Telemetry),
-) -> PyResult<()> {
-    assert!(chunk > 0);
-    install_interrupt_handler(py)?;
-    let bootstrap = py.import("scripts.train")?;
-    let loaded = bootstrap
-        .getattr("create_trainer")?
-        .call1((PyList::new(py, args)?,))?;
-    let trainer = loaded.get_item(0)?;
-    let env_id = loaded.get_item(1)?;
-    let config = loaded.get_item(2)?;
-    py.check_signals()?;
-    // Libraries imported by trainer initialization may install handlers.
-    install_interrupt_handler(py)?;
-    let block = py.import("jax")?.getattr("block_until_ready")?;
-    let replay = trainer.getattr("replay")?;
-    let spec = trainer.getattr("policy")?.getattr("spec")?;
-    let schema = Schema::new(
-        &env_id.extract::<String>()?,
-        &spec.getattr("obs_shape")?.extract::<Vec<usize>>()?,
-        spec.getattr("num_actions")?.extract()?,
-    )?;
-    let capacity = replay.getattr("capacity")?.extract::<usize>()?;
-    let receiver = experience::listen(listen, schema, capacity - 1)?;
-    let policy_requests = policy_http::listen(policy_listen)?;
-    let mut cached_policy: Option<(u64, policy_http::Snapshot)> = None;
-    let mut state = TrainerState {
-        target: 0,
-        lr: config.getattr("lr")?.extract()?,
-        gamma: trainer.getattr("gamma")?.extract()?,
-        batch_size: trainer.getattr("batch_size")?.extract()?,
-        temporal_size: trainer.getattr("temporal_size")?.extract()?,
-        optimizer: config.getattr("optimizer")?.extract()?,
-        update_chunk: chunk,
-        replay_capacity: replay.getattr("capacity")?.extract()?,
-    };
-    let mut status = Telemetry {
-        replay_size: replay.getattr("size")?.extract()?,
-        ..Telemetry::default()
-    };
-    let mut last_report = None;
-    let mut last_state = None;
-    let mut pending: Option<(u64, Bound<'_, PyAny>)> = None;
-    let started = Instant::now();
+impl<T> Drop for Server<T> {
+    fn drop(&mut self) {
+        self.state.close();
+    }
+}
 
-    loop {
-        // Rust owns the loop even when Python is idle. Sleeping with the
-        // GIL released does not itself run pending Python signal handlers.
-        py.check_signals()?;
+pub(crate) struct ListenerState {
+    address: SocketAddr,
+    stopped: AtomicBool,
+    connections: Mutex<HashMap<u64, TcpStream>>,
+}
+
+impl ListenerState {
+    pub(crate) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn register(&self, id: u64, stream: &TcpStream, limit: usize) -> bool {
+        let mut connections = self.connections.lock().expect("connections lock");
+        if self.stopped() || connections.len() >= limit {
+            return false;
+        }
+        match stream.try_clone() {
+            Ok(socket) => { connections.insert(id, socket); true }
+            Err(_) => false,
+        }
+    }
+
+    pub(crate) fn release(&self, id: u64) {
+        self.connections.lock().expect("connections lock").remove(&id);
+    }
+
+    fn close(&self) {
+        if self.stopped.swap(true, Ordering::AcqRel) {
+            return;
+        }
         {
-            let requests: Vec<_> = policy_requests.try_iter().take(8).collect();
-            if !requests.is_empty() {
-                if cached_policy.as_ref().is_none_or(|(version, _)| *version != status.submitted) {
-                    // The parameters correspond to the submitted boundary.
-                    // Converting to bytes waits for those immutable arrays.
-                    let result = bootstrap.getattr("policy_bytes")?
-                        .call1((&trainer, &env_id, status.submitted));
-                    match result {
-                        Ok(data) => {
-                            let bytes = data.cast::<PyBytes>()?;
-                            cached_policy = Some((status.submitted, Arc::from(bytes.as_bytes())));
-                        }
-                        Err(err) => {
-                            if err.is_instance_of::<pyo3::exceptions::PyKeyboardInterrupt>(py) {
-                                return Err(err);
-                            }
-                            err.print(py);
-                            cached_policy = None;
-                        }
-                    }
-                }
-                for request in requests {
-                    let _ = request.try_send(cached_policy.as_ref().map(|(_, bytes)| bytes.clone()));
-                }
+            let connections = self.connections.lock().expect("connections lock");
+            for socket in connections.values() {
+                let _ = socket.shutdown(Shutdown::Both);
             }
         }
-        // Upload into independent staging allocations. A new scan should
-        // depend only on patches whose uploads were already ready.
-        let mut committed: bool = replay.call_method0("commit_ready")?.extract()?;
-        if replay.getattr("can_stage")?.extract::<bool>()? {
-            if drain(py, &receiver, &replay, &bootstrap)? {
-                committed |= replay.call_method0("commit_ready")?.extract::<bool>()?;
-            }
+        // Wake a blocking accept, including when bound to all interfaces.
+        let mut address = self.address;
+        if address.ip().is_unspecified() {
+            address.set_ip(if address.is_ipv4() {
+                IpAddr::V4(Ipv4Addr::LOCALHOST)
+            } else {
+                IpAddr::V6(Ipv6Addr::LOCALHOST)
+            });
         }
-        if committed {
-            status.replay_size = replay.getattr("size")?.extract()?;
-        }
-        state.target = target.load(Ordering::Acquire);
-        let next = if status.submitted < state.target && status.replay_size > 0 {
-            let count = chunk.min(state.target - status.submitted);
-            let result = trainer.call_method1("update", (count,))?;
-            status.submitted += count;
-            Some((count, result))
-        } else {
-            None
-        };
-        if let Some((count, result)) = pending.take() {
-            block.call1((&result,))?;
-            status.completed += count;
-            let loss = result.get_item(1)?.get_item("loss")?.extract::<f64>()?;
-            status.loss = loss.is_finite().then_some(loss);
-        }
-        pending = next;
-        let idle = (status.submitted >= state.target || status.replay_size == 0) && pending.is_none();
-        if last_report != Some(status) || last_state.as_ref() != Some(&state) {
-            // Stamp only actual reports, not every iteration. The database and
-            // network can delay or coalesce them without distorting elapsed time.
-            status.trainer_elapsed_micros = started.elapsed().as_micros() as u64;
-            report(&state, status);
-            last_report = Some(status);
-            last_state = Some(state.clone());
-        }
-        if idle {
-            if committed {
-                replay.call_method0("synchronize")?;
-            }
-            // No Python objects or database operations cross this sleep.
-            py.detach(|| std::thread::sleep(Duration::from_millis(25)));
-        }
+        let _ = TcpStream::connect_timeout(&address, Duration::from_millis(100));
     }
-
-}
-
-
-fn drain(
-    py: Python<'_>,
-    rx: &Receiver<Event>,
-    replay: &Bound<'_, PyAny>,
-    bootstrap: &Bound<'_, PyModule>,
-) -> PyResult<bool> {
-    let batch = PyList::empty(py);
-    let mut bytes = 0usize;
-    // Bound the work at each training boundary even with fast producers.
-    for event in rx.try_iter().take(256) {
-        match event {
-            Event::Message(id, frame) => {
-                bytes += frame.observation.len();
-                batch.append((id, PyBytes::new(py, &frame.observation),
-                              frame.edge, frame.action, frame.reward))?;
-            }
-            Event::Closed(id) => {
-                // Preserve queue order, including closes before new heads.
-                batch.append((id, py.None(), 0u8, 0i32, 0f32))?;
-            }
-        }
-        if bytes >= 8 * 1024 * 1024 { break; }
-    }
-    let ingested = !batch.is_empty();
-    if ingested {
-        bootstrap.getattr("stage_experience")?.call1((replay, batch))?;
-    }
-    Ok(ingested)
 }

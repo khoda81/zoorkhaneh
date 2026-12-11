@@ -21,27 +21,29 @@ def test_bindings_built_from_same_module(tmp_path, monkeypatch):
     assert all(kw == {"check": True, "cwd": tmp_path, "env": env} for _, kw in commands)
 
 
-def test_control_launcher_generates_before_exec(monkeypatch):
-    events = []
-    monkeypatch.setattr(train, "configure_xla", lambda: None)
-    monkeypatch.setattr(train.sys, "argv", ["train", "localhost", "db", "128"])
-    monkeypatch.setattr(train, "generate_bindings", lambda root, env: events.append(("generate", env)))
-    monkeypatch.setattr(train.os, "execvpe", lambda exe, cmd, env: events.append(("exec", cmd, env)))
-    train.main()
-    assert [event[0] for event in events] == ["generate", "exec"]
-    assert "zoorkhaneh-daemon" in events[1][1]
-    assert events[1][1][-3:] == ["localhost", "db", "128"]
-    assert events[0][1] == events[1][2]
-
-
-def test_failed_generation_does_not_launch(monkeypatch):
-    monkeypatch.setattr(train, "configure_xla", lambda: None)
-    monkeypatch.setattr(train.sys, "argv", ["train", "localhost", "db", "128"])
-
-    def fail(*args):
-        raise subprocess.CalledProcessError(1, ["spacetime", "generate"])
-
-    monkeypatch.setattr(train, "generate_bindings", fail)
-    monkeypatch.setattr(train.os, "execvpe", lambda *args: pytest.fail("launched with stale bindings"))
-    with pytest.raises(subprocess.CalledProcessError):
+def test_help_never_builds_or_loads_native(monkeypatch, capsys):
+    monkeypatch.setattr(train.sys, "argv", ["zoorkhaneh", "--help"])
+    monkeypatch.setattr(train, "load_native", lambda: pytest.fail("help loaded native extension"))
+    with pytest.raises(SystemExit) as exc:
         train.main()
+    assert exc.value.code == 0
+    output = capsys.readouterr().out
+    assert "--uri" in output and "--capacity" in output and "--update-chunk" in output
+
+
+def test_invalid_config_never_loads_native(monkeypatch):
+    monkeypatch.setattr(train.sys, "argv", ["zoorkhaneh", "--capacity", "0"])
+    monkeypatch.setattr(train, "load_native", lambda: pytest.fail("invalid CLI loaded extension"))
+    with pytest.raises(SystemExit):
+        train.main()
+
+
+def test_explicit_native_build(tmp_path, monkeypatch):
+    from scripts import build_native
+    calls = []
+    monkeypatch.setattr(build_native, "generate_bindings", lambda root, env: calls.append(("bindings", root, env.copy())))
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kwargs: calls.append(("cargo", cmd, kwargs)))
+    build_native.build(tmp_path)
+    assert [call[0] for call in calls] == ["bindings", "cargo"]
+    assert "--lib" in calls[1][1]
+    assert calls[1][2]["env"]["PYO3_BUILD_EXTENSION_MODULE"] == "1"

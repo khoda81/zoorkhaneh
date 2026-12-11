@@ -8,9 +8,15 @@ import numpy as np
 import pytest
 from zoorkhaneh import actor_io
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
+from zoorkhaneh.config import parse_config
+from zoorkhaneh.engine.scheduler import PolicyWorker, stage_experience
 from zoorkhaneh.model import ModelSpec
 
 from scripts import train
+
+
+def create_trainer(argv):
+    return train.create_trainer(parse_config(train.TrainerConfig, argv))
 
 
 @pytest.fixture
@@ -32,7 +38,7 @@ def trainer_args(tmp_path):
 
 
 def test_native_trainer_reports_applied_config(trainer_args):
-    engine, env_id, config = train.create_trainer(trainer_args)
+    engine, env_id, config = create_trainer(trainer_args)
     assert env_id == "example-v0"
     assert config.lr == .003 and config.optimizer == "adam"
     assert config.gamma == engine.gamma == .99
@@ -53,13 +59,13 @@ def test_missing_seed_is_resolved_once(trainer_args, monkeypatch, capsys):
     monkeypatch.setattr(rng, "randbits", random_seed)
     i = trainer_args.index("--seed")
     args = trainer_args[:i] + trainer_args[i + 2:]
-    engine, _, config = train.create_trainer(args)
+    engine, _, config = create_trainer(args)
     assert config.seed == 12345
     assert calls == [32]
     assert "seed=12345" in capsys.readouterr().out
     np.testing.assert_array_equal(jax.random.key_data(engine.state.key),
                                   jax.random.key_data(jax.random.key(12345)))
-    _, _, config = train.create_trainer(trainer_args)
+    _, _, config = create_trainer(trainer_args)
     assert config.seed == 42
     assert calls == [32]
 
@@ -69,7 +75,7 @@ def test_loaded_actor_does_not_create_environment(trainer_args, monkeypatch):
         raise AssertionError("loading an actor must not create an environment")
 
     monkeypatch.setattr(gym, "make", forbidden)
-    engine, env_id, _ = train.create_trainer(trainer_args)
+    engine, env_id, _ = create_trainer(trainer_args)
     assert env_id == "example-v0"
     assert engine.replay.size == 0
     expected = actor_io.load(trainer_args[-1], jax.devices("cpu")[0])
@@ -77,29 +83,12 @@ def test_loaded_actor_does_not_create_environment(trainer_args, monkeypatch):
         np.testing.assert_array_equal(a, b)
 
 
-def test_launcher_uses_active_python_environment(monkeypatch):
-    from pathlib import Path
-
-    from scripts import train
-
-    captured = {}
-    monkeypatch.setattr(train, "configure_xla", lambda: None)
-    monkeypatch.setattr(train.sys, "argv", ["train", "http://localhost:3000", "test", "128"])
-    monkeypatch.setattr(train, "generate_bindings", lambda *args: None)
-    monkeypatch.setattr(train.os, "execvpe", lambda exe, cmd, env: captured.update(env))
-    train.main()
-    paths = captured["PYTHONPATH"].split(os.pathsep)
-    source = Path(train.__file__).resolve().parents[1]
-    assert str(source) in paths
-    assert captured["PYO3_PYTHON"] == sys.executable
-
-
 def test_empty_native_trainer_accepts_experience(trainer_args):
-    engine, _, _ = train.create_trainer(trainer_args)
+    engine, _, _ = create_trainer(trainer_args)
     assert engine.replay.size == 0
     stream = 1
     obs = np.zeros(4, dtype="<f4").tobytes()
-    train.stage_experience(engine.replay, [
+    stage_experience(engine.replay, [
         (stream, obs, 0, 0, 0.0),
         (stream, obs, 3, 1, 1.0),
         (stream, None, 0, 0, 0.0),
@@ -117,12 +106,12 @@ def test_fresh_actor_without_file(tmp_path, trainer_args):
         "--initialization.env", "CartPole-v1",
         "--initialization.model", "zoorkhaneh.models.mlp",
     ]
-    engine, env_id, _ = train.create_trainer(fresh)
+    engine, env_id, _ = create_trainer(fresh)
     assert env_id == "CartPole-v1"
     assert engine.replay.size == 0
     assert engine.policy.spec.num_actions == 2
     assert engine.policy.spec.obs_shape == (4,)
-    again, _, _ = train.create_trainer(fresh)
+    again, _, _ = create_trainer(fresh)
     for a, b in zip(jax.tree.leaves(engine.policy.params),
                     jax.tree.leaves(again.policy.params)):
         np.testing.assert_array_equal(a, b)
@@ -130,23 +119,24 @@ def test_fresh_actor_without_file(tmp_path, trainer_args):
     path = tmp_path / "missing.npz"
     load = [*shared, "initialization:load-actor", "--initialization.path", str(path)]
     with pytest.raises(FileNotFoundError):
-        train.create_trainer(load)
+        create_trainer(load)
     assert not path.exists()
     path.write_bytes(b"not an actor")
     with pytest.raises(ValueError):
-        train.create_trainer(load)
+        create_trainer(load)
     assert path.read_bytes() == b"not an actor"
 
 
 def test_policy_bytes_match_current_weights(trainer_args):
-    engine, env_id, _ = train.create_trainer(trainer_args)
+    engine, env_id, _ = create_trainer(trainer_args)
     obs = np.zeros(4, dtype="<f4").tobytes()
-    train.stage_experience(engine.replay, [(1, obs, 0, 0, 0.0),
+    stage_experience(engine.replay, [(1, obs, 0, 0, 0.0),
                                            (1, obs, 3, 1, 1.0),
                                            (1, None, 0, 0, 0.0)])
     engine.replay.commit_staged()
     engine.update(2)
-    snapshot = actor_io.loads(train.policy_bytes(engine, env_id, 2), jax.devices("cpu")[0])
+    encoded = actor_io.dumps(env_id, engine.policy.spec, ActorSnapshot(2, engine.policy.params))
+    snapshot = actor_io.loads(encoded, jax.devices("cpu")[0])
     assert snapshot.env == env_id and snapshot.snapshot.version == 2
     for a, b in zip(jax.tree.leaves(engine.policy.params),
                     jax.tree.leaves(snapshot.snapshot.actor)):
@@ -169,7 +159,7 @@ def test_idle_daemon_exits_on_sigint(trainer_args, tmp_path):
     with log.open("wb") as out:
         proc = subprocess.Popen(
             [sys.executable, "-m", "scripts.train",
-             "http://127.0.0.1:1", "test", "2", *trainer_args],
+             "--uri", "http://127.0.0.1:1", "--database", "test", "--update-chunk", "2", *trainer_args],
             stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True,
         )
         try:
@@ -191,3 +181,56 @@ def test_idle_daemon_exits_on_sigint(trainer_args, tmp_path):
             except ProcessLookupError:
                 pass
             proc.wait(timeout=10)
+
+@pytest.mark.skipif(
+    os.environ.get("ZOORKHANEH_TEST_CONTROL") != "1" or os.name != "posix",
+    reason="opt-in native I/O integration",
+)
+def test_native_io_policy_and_experience(trainer_args):
+    from select import select
+    from time import monotonic
+
+    from scripts.build_native import load_native
+    from zoorkhaneh.collectors.stream import ExperienceStream
+    from zoorkhaneh.experience import Message, Transition
+
+    native = load_native()
+    engine, env_id, _ = create_trainer(trainer_args)
+    spec = engine.policy.spec
+    io = native.Io("http://127.0.0.1:1", "test", "127.0.0.1:0", "127.0.0.1:0",
+                   env_id, spec.obs_shape, spec.num_actions, engine.replay.capacity)
+    policy_url = f"http://{io.policy_address()}/policy"
+    address = io.experience_address()
+    worker = PolicyWorker(
+        io, (0, engine.policy.params),
+        lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params)),
+        native.PolicyBytes,
+    )
+    worker.start()
+    try:
+        # HTTP policy service operates without the learner entering its loop.
+        snapshot = actor_io.download(policy_url, jax.devices("cpu")[0])
+        assert snapshot.snapshot.version == 0
+        with ExperienceStream(address, env_id, spec.obs_shape, spec.num_actions) as source:
+            obs = np.zeros(spec.obs_shape, np.float32)
+            source.send(Message(obs))
+            source.send(Message(obs, Transition(1, 2.5, False)))
+        frames = []
+        deadline = monotonic() + 5
+        while len(frames) < 3 and monotonic() < deadline:
+            assert select([io], [], [], max(0, deadline - monotonic()))[0]
+            io.clear_wake()
+            frames.extend(io.drain_experience())
+        assert len(frames) == 3 and frames[-1][1] is None
+        stage_experience(engine.replay, frames)
+        engine.replay.commit_staged()
+        assert engine.replay.size == 1
+        state, _ = jax.block_until_ready(engine.update(1))
+        worker.offer(1, state.params)
+        actual = actor_io.download(policy_url, jax.devices("cpu")[0])
+        assert actual.snapshot.version == 1
+        for a, b in zip(jax.tree.leaves(state.params), jax.tree.leaves(actual.snapshot.actor)):
+            np.testing.assert_array_equal(a, b)
+    finally:
+        worker.close()
+        io.close()

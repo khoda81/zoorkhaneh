@@ -3,10 +3,10 @@ use std::io::{self, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
-    mpsc::{self, Receiver, SyncSender},
+    mpsc::{self, SyncSender},
 };
 use std::thread;
+use crate::{Server, Wake};
 
 const MAGIC: &[u8] = b"ZKEX\x01";
 const MAX_CONNECTIONS: usize = 32;
@@ -93,7 +93,7 @@ pub enum Event {
     Closed(u64),
 }
 
-fn serve(mut stream: TcpStream, id: u64, schema: &Schema, tx: &SyncSender<Event>) -> io::Result<()> {
+fn serve(mut stream: TcpStream, id: u64, schema: &Schema, tx: &SyncSender<Event>, wake: &Wake) -> io::Result<()> {
     stream.write_all(&schema.header)?;
     let mut input = BufReader::new(stream);
     // The client must confirm that it accepts this exact version/schema.
@@ -105,12 +105,13 @@ fn serve(mut stream: TcpStream, id: u64, schema: &Schema, tx: &SyncSender<Event>
     let mut first = true;
     while let Some(frame) = schema.read_frame(&mut input, first)? {
         tx.send(Event::Message(id, frame)).map_err(|_| bad("trainer stopped"))?;
+        wake.notify();
         first = false;
     }
     Ok(())
 }
 
-pub fn listen(address: SocketAddr, schema: Schema, head_limit: usize) -> io::Result<Receiver<Event>> {
+pub fn listen(address: SocketAddr, schema: Schema, head_limit: usize, wake: Arc<Wake>) -> io::Result<Server<Event>> {
     let max_connections = MAX_CONNECTIONS.min(head_limit);
     assert!(max_connections > 0);
     let listener = TcpListener::bind(address)?;
@@ -121,29 +122,29 @@ pub fn listen(address: SocketAddr, schema: Schema, head_limit: usize) -> io::Res
     // Backpressure in messages, with a byte-derived bound. Per-connection
     // parsing buffers and active connections are bounded separately.
     let (tx, rx) = mpsc::sync_channel((QUEUE_BYTES / (schema.obs_bytes + 9)).clamp(1, 256));
-    let active = Arc::new(AtomicUsize::new(0));
+    let server = Server::new(&listener, rx)?;
+    let state = server.state.clone();
     thread::spawn(move || {
         let mut id = 0u64;
         for stream in listener.incoming() {
+            if state.stopped() { break; }
             let Ok(stream) = stream else { continue };
-            if active.load(Ordering::Acquire) >= max_connections {
-                continue;
-            }
             let Some(next) = id.checked_add(1) else { break };
             id = next;
-            active.fetch_add(1, Ordering::AcqRel);
-            let (tx, schema, active) = (tx.clone(), schema.clone(), active.clone());
+            if !state.register(id, &stream, max_connections) { continue; }
+            let (tx, schema, state, wake) = (tx.clone(), schema.clone(), state.clone(), wake.clone());
             thread::spawn(move || {
-                if let Err(e) = serve(stream, id, &schema, &tx) {
-                    eprintln!("experience stream {id}: {e}");
+                if let Err(e) = serve(stream, id, &schema, &tx, &wake) {
+                    if !state.stopped() { eprintln!("experience stream {id}: {e}"); }
                 }
                 // A close follows all accepted messages on this connection.
                 let _ = tx.send(Event::Closed(id));
-                active.fetch_sub(1, Ordering::AcqRel);
+                wake.notify();
+                state.release(id);
             });
         }
     });
-    Ok(rx)
+    Ok(server)
 }
 
 #[cfg(test)]
@@ -182,9 +183,10 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::sync_channel(2);
         let expected = schema.header.clone();
+        let (_reader, wake) = Wake::pair().unwrap();
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            serve(stream, 1, &schema, &tx).unwrap();
+            serve(stream, 1, &schema, &tx, &wake).unwrap();
             tx.send(Event::Closed(1)).unwrap();
         });
         let mut client = TcpStream::connect(address).unwrap();

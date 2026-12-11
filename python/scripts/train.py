@@ -1,11 +1,10 @@
-"""Launch the Rust runtime and construct its Python trainer on demand."""
+"""Parse configuration once, then run the Python-owned learner."""
 
 from __future__ import annotations
 
 import os
 import sys
-import sysconfig
-from dataclasses import replace
+from dataclasses import field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -25,7 +24,7 @@ if TYPE_CHECKING:
     from zoorkhaneh.engine.trainer import Trainer
 
 from scripts import configure_xla
-from scripts.control_bindings import generate_bindings
+from scripts.build_native import load_native
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
@@ -55,7 +54,16 @@ class TrainerConfig:
     mutable_replay: bool = False
 
 
-def create_trainer(argv: list[str]) -> tuple[Trainer, str, TrainerConfig]:
+@dataclass(frozen=True, kw_only=True, config=CONFIG)
+class DaemonConfig(TrainerConfig):
+    uri: str = "http://127.0.0.1:3000"
+    database: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_DATABASE", "zoorkhaneh"))
+    experience_addr: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_EXPERIENCE_ADDR", "127.0.0.1:8081"))
+    policy_addr: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_POLICY_ADDR", "127.0.0.1:8080"))
+    update_chunk: PositiveInt = 1
+
+
+def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     """Return validated startup settings alongside the live trainer."""
     import gymnasium as gym
     import jax
@@ -68,7 +76,6 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str, TrainerConfig]:
     from zoorkhaneh.model import ModelSpec
     from zoorkhaneh.rng import resolve_seed
 
-    args = parse_config(TrainerConfig, argv)
     args = replace(args, seed=resolve_seed(args.seed))
     print(f"seed={args.seed}", flush=True)
     cpu = jax.devices("cpu")[0]
@@ -107,51 +114,25 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str, TrainerConfig]:
     return trainer, env_id, args
 
 
-def stage_experience(replay, frames: list[tuple[int, bytes | None, int, int, float]]) -> None:
-    """Decode ordered TCP events and stage their upload without applying it."""
-    import numpy as np
-    from zoorkhaneh.experience import Message, Transition
-
-    shape = replay.storage.storage.obs.shape[1:]
-    replay.stage(
-        (stream, None if obs is None else
-         Message(np.frombuffer(obs, dtype="<f4").reshape(shape),
-                 None if edge == 0 else Transition(np.int32(action), np.float32(reward), edge == 2)))
-        for stream, obs, edge, action, reward in frames
-    )
-
-
-def policy_bytes(trainer: Trainer, env_id: str, version: int) -> bytes:
-    from zoorkhaneh import actor_io
-    from zoorkhaneh.collectors.gymnasium import ActorSnapshot
-
-    snapshot = trainer.policy_snapshot()
-    return actor_io.dumps(env_id, snapshot.spec, ActorSnapshot(version, snapshot.params))
-
-
 def main() -> None:
+    config = parse_config(DaemonConfig)
     configure_xla()
-    root = Path(__file__).resolve().parents[2]
-    env = os.environ.copy()
-    env["PYO3_PYTHON"] = sys.executable
-    # Embedded CPython must see the active uv environment and its .pth paths.
-    env["PYTHONPATH"] = os.pathsep.join(str(Path(p or ".").resolve()) for p in sys.path)
-    libdir = sysconfig.get_config_var("LIBDIR")
-    if libdir and sys.platform.startswith("linux"):
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(
-            p for p in (libdir, env.get("LD_LIBRARY_PATH")) if p
-        )
-    elif libdir and sys.platform == "darwin":
-        env["DYLD_FALLBACK_LIBRARY_PATH"] = os.pathsep.join(
-            p for p in (libdir, env.get("DYLD_FALLBACK_LIBRARY_PATH")) if p
-        )
-    generate_bindings(root, env)
-    command = [
-        "cargo", "run", "--locked", "--release", "--manifest-path",
-        str(root / "rust/control/Cargo.toml"), "-p", "zoorkhaneh-daemon",
-        "--", *sys.argv[1:],
-    ]
-    os.execvpe(command[0], command, env)
+    native = load_native()
+    trainer, env_id, config = create_trainer(config)
+    from zoorkhaneh.engine.scheduler import run
+
+    spec = trainer.policy.spec
+    io = None
+    try:
+        io = native.Io(config.uri, config.database, config.experience_addr, config.policy_addr,
+                       env_id, spec.obs_shape, spec.num_actions, trainer.replay.capacity)
+        run(trainer, io, config, env_id, native.PolicyBytes)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        raise SystemExit(130) from None
+    finally:
+        if io is not None:
+            io.close()
 
 
 if __name__ == "__main__":

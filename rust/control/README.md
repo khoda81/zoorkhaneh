@@ -23,25 +23,29 @@ From the repository root:
 Install the Rust wasm32 target first (`rustup target add wasm32-unknown-unknown`).
 The bindings helper builds the module directly to avoid incompatible compact
 imports emitted by newer wasm-opt versions, then generates Rust and TypeScript
-bindings from the same binary. The trainer runs the helper
-automatically before compiling the daemon. Publication remains an explicit
-operation: launching the trainer does not modify the remote schema.
+bindings from the same binary. Build the Python extension explicitly before
+launching (this also regenerates bindings):
 
-The generated bindings are deliberately not hand-written. The daemon is the
-sole training executable; the native runtime library also has its own test
-workspace. Both Cargo.lock files are committed. To start from an existing actor
-with empty replay:
+    uv run --no-sync python -m scripts.build_native
 
-    uv run --extra cuda zoorkhaneh http://127.0.0.1:3000 zoorkhaneh 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
+Rebuild after changing Rust or the schema. Training and --help never invoke
+Cargo. Publication remains explicit; launching the trainer does not modify
+the remote schema.
 
-The daemon uses Clap for its own arguments; trainer arguments are passed to Tyro.
-The positional syntax is unchanged. To inspect either layer:
+The generated bindings are deliberately not hand-written. The Python daemon
+imports the native extension from the Cargo target directory. Both Cargo.lock
+files are committed. To start from an existing actor with empty replay:
+
+    uv run --extra cuda zoorkhaneh --update-chunk 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
+
+Tyro parses one unified configuration, including daemon and trainer options:
 
     uv run --extra cuda zoorkhaneh --help
-    uv run --extra cuda zoorkhaneh http://127.0.0.1:3000 zoorkhaneh 128 -- --help
 
-The listener addresses can be supplied with `--experience-addr` and
-`--policy-addr` before trainer options, or via the existing environment variables.
+The database URI and name default to http://127.0.0.1:3000 and zoorkhaneh.
+Override them with --uri and --database. The listener addresses can be supplied
+with --experience-addr and --policy-addr, or via the existing environment
+variables. --update-chunk defaults to 1.
 
 From another terminal:
 
@@ -75,7 +79,27 @@ long target is active, stop the database and verify that completed updates have 
 
 This is not yet a persistent trainer identity: restarting the daemon resets
 local update counters, while the database target survives. Reset target to zero
-before starting a new process if needed. Policy downloads are available; policy upload and optimizer-inclusive snapshots are not yet implemented. Ctrl+C interrupts the native owner at a scheduling boundary and exits without saving a snapshot. A blocking JAX operation may delay signal processing.
+before starting a new process if needed. Policy downloads are available; policy upload and optimizer-inclusive snapshots are not yet implemented. Ctrl+C interrupts the Python owner and exits without saving a snapshot.
+A blocking JAX operation or an in-progress worker transfer may delay shutdown.
+
+## Scheduling and workers
+
+The learner is the only owner of the Trainer and HeadReplay. It submits a
+second scan before waiting for the oldest scan, so submitted updates are
+derived from completed updates and the outstanding scan. A target reduction
+never cancels submitted work. When idle, it blocks on a native wakeup socket
+notified by accepted experience and changed control targets. Staged uploads
+are flushed when there is no learning work to overlap.
+
+The policy worker receives HTTP requests directly from the native I/O queue.
+It takes the latest immutable completed parameter snapshot, initiates host
+copies, serializes it and caches the native response bytes by version. A
+separate latest-value telemetry worker extracts the completed scan's loss
+and sends the counter/timestamp snapshot to Rust. The learner never waits
+for either consumer. Transfers still compete for GPU/host resources; physical
+overlap and throughput must be measured. Native TCP/HTTP listeners close on
+shutdown, and the control thread observes a stop flag. The SDK's existing
+25 ms network frame loop is retained; the learner has no timed idle polling.
 
 
 ## Replay head lifecycle
@@ -169,7 +193,7 @@ Future transports can carry the same node/edge representation. No shared memory 
 Start the daemon with empty replay and a fresh policy (or load an existing
 snapshot). For example:
 
-    uv run --extra cuda zoorkhaneh http://127.0.0.1:3000 zoorkhaneh 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
+    uv run --extra cuda zoorkhaneh --update-chunk 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
 
 In separate terminals:
 
@@ -200,13 +224,11 @@ for a nondefault trainer. Omit --sample for greedy evaluation.
 The HTTP response is an existing inference NPZ snapshot, encoded in memory.
 Only download from a trusted trainer: snapshot metadata names executable
 model modules. GET requests are bounded and coalesced, and the same update
-version reuses cached serialized bytes. Serialization occurs at the trainer
-boundary and can synchronize pending GPU work; network response writes do
-not block the trainer. The endpoint is a minimal local HTTP/1.x GET service,
-not a general-purpose or authenticated HTTP server. No database migration
-is required. The native runtime is the sole training orchestrator; the former
-Python-only checkpoint/resume, evaluation and logging orchestration is no
-longer present.
+version reuses cached serialized bytes. The dedicated policy worker handles
+host transfer and serialization outside the learning loop. The endpoint is a
+minimal local HTTP/1.x GET service, not a general-purpose or authenticated
+HTTP server. No database migration is required. Full checkpoint/resume,
+evaluation and logging orchestration remain unimplemented.
 
 
 ## Live dashboard
@@ -235,8 +257,8 @@ The header shows database report interval, WebSocket arrival interval, chart
 redraw interval and render duration separately. Counters update immediately
 on received reports, independently of chart rendering. If report intervals
 are still around one second, restart the daemon with the current source
-(rebuilding the executable); an optimizer chunk may also take that long.
-After schema changes, run the bindings helper and republish the module (to a fresh database if needed). The trainer also regenerates bindings on startup.
+(rebuild the native extension after Rust changes); an optimizer chunk may also take that long.
+After schema changes, rebuild the native extension and republish the module (to a fresh database if needed).
 
 History lives in the browser (last 3600 reports); a decreasing completed
 counter clears it. Rates use the trainer's monotonic elapsed time sampled alongside completed

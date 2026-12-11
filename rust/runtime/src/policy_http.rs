@@ -3,11 +3,11 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
-    mpsc::{self, Receiver, SyncSender, TrySendError},
+    mpsc::{self, SyncSender, TrySendError},
 };
 use std::thread;
 use std::time::Duration;
+use crate::Server;
 
 pub type Snapshot = Arc<[u8]>;
 pub type Request = SyncSender<Option<Snapshot>>;
@@ -71,27 +71,31 @@ fn serve(mut stream: TcpStream, requests: &SyncSender<Request>) -> io::Result<()
     }
 }
 
-pub fn listen(address: SocketAddr) -> io::Result<Receiver<Request>> {
+pub fn listen(address: SocketAddr) -> io::Result<Server<Request>> {
     let listener = TcpListener::bind(address)?;
     eprintln!("policy endpoint: http://{}/policy", listener.local_addr()?);
     if !address.ip().is_loopback() {
         eprintln!("warning: policy endpoint is unauthenticated");
     }
     let (tx, rx) = mpsc::sync_channel(8);
-    let active = Arc::new(AtomicUsize::new(0));
+    let server = Server::new(&listener, rx)?;
+    let state = server.state.clone();
     thread::spawn(move || {
+        let mut id = 0u64;
         for stream in listener.incoming() {
+            if state.stopped() { break; }
             let Ok(stream) = stream else { continue };
-            if active.load(Ordering::Acquire) >= 8 { continue; }
-            active.fetch_add(1, Ordering::AcqRel);
-            let (requests, active) = (tx.clone(), active.clone());
+            let Some(next) = id.checked_add(1) else { break };
+            id = next;
+            if !state.register(id, &stream, 8) { continue; }
+            let (requests, state) = (tx.clone(), state.clone());
             thread::spawn(move || {
                 let _ = serve(stream, &requests);
-                active.fetch_sub(1, Ordering::AcqRel);
+                state.release(id);
             });
         }
     });
-    Ok(rx)
+    Ok(server)
 }
 
 #[cfg(test)]

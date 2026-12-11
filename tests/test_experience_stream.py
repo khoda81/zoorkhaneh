@@ -6,10 +6,10 @@ from types import ModuleType
 
 import numpy as np
 import pytest
-from scripts.train import stage_experience
 from zoorkhaneh.collectors.stream import ExperienceStream, _read_exact
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
+from zoorkhaneh.engine.scheduler import stage_experience
 from zoorkhaneh.experience import Message, Transition
 
 from scripts import record

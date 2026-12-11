@@ -50,12 +50,9 @@ jobs:
           bun test
           bun run check
           bun run build
-      - name: Test embedded control client
-        run: |
-          export PYO3_PYTHON="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
-          export LD_LIBRARY_PATH="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))')":${LD_LIBRARY_PATH:-}
-          cargo test --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-daemon
+      - name: Build native I/O extension
+        run: uv run --no-sync python -m scripts.build_native
       - name: Verify idle daemon responds to SIGINT
-        run: uv run --no-sync pytest -q tests/test_embedding.py -k idle_daemon_exits_on_sigint
+        run: uv run --no-sync pytest -q tests/test_embedding.py -k "idle_daemon_exits_on_sigint or native_io_policy_and_experience"
         env:
           ZOORKHANEH_TEST_CONTROL: "1"
