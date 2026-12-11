@@ -99,25 +99,15 @@ branch or explicit conversion. Only load trusted snapshots
 because model module names identify executable Python code.
 
 Each live experience stream owns a head and advances independently in one
-flat ring. A terminal edge can share its successor node with the reset
+flat ring. Rewards are stored directly on their outgoing edges, alongside
+actions and topology; no cumulative reward reconstruction is needed.
+A terminal edge can share its successor node with the reset
 observation; a truncated episode keeps the real bootstrappable successor
 followed by an unlink. --capacity means total ring capacity.
 
 ## Tests
 
     uv run pytest -q
-
-## Cumulative reward precision
-
-    uv run python -m scripts.benchmarks.reward_precision --steps 100000 --seed 0 --env CartPole-v1 --env Pendulum-v1
-    uv run --extra lunar python -m scripts.benchmarks.reward_precision --steps 100000 --seed 0 --env LunarLander-v3
-
-The probe compares recovered float32 immediate rewards with their original
-float32 values on random-policy trajectories. It reports both the previous
-per-episode rebasing and the new truncation-only rebasing. Errors depend on
-policy, reward distribution and the number of transitions between invalid
-edges. A ring wrap does not reset cumulative rewards.
-
 
 ## Standalone engine
 

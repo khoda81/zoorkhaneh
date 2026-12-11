@@ -14,7 +14,6 @@ from . import replay
 class _Head:
     observation: np.ndarray
     position: int
-    reward: np.float32
 
 
 class HeadReplay:
@@ -80,18 +79,18 @@ class HeadReplay:
         zero_action = np.zeros(act_shape, act_dtype)
         capacity = self.capacity
 
-        def edge_at(position, edge, action=zero_action):
+        def edge_at(position, edge, action=zero_action, reward=0.0):
             self._size += int(bool(edge & replay.LINK_BIT)) - int(
                 bool(self._edges[position] & replay.LINK_BIT))
             self._edges[position] = edge
-            edges[position] = (edge, action)
+            edges[position] = (edge, action, reward)
 
-        def overwrite(position, observation, reward):
+        def overwrite(position, observation):
             # Neither a source nor a live head may be silently overwritten.
             assert position not in self._owners
             edge_at((position - 1) % capacity, replay.EMPTY)
             edge_at(position, replay.EMPTY)
-            nodes[position] = (observation, reward)
+            nodes[position] = observation
 
         def place(stream, observation):
             # Choose before releasing the old position: on displacement the
@@ -100,8 +99,8 @@ class HeadReplay:
             old = self._heads.get(stream)
             if old is not None:
                 del self._owners[old.position]
-            head = _Head(observation, position, np.float32(0))
-            overwrite(position, observation, head.reward)
+            head = _Head(observation, position)
+            overwrite(position, observation)
             self._heads[stream] = head
             self._owners[position] = stream
             return head
@@ -120,28 +119,17 @@ class HeadReplay:
                 place(stream, observation)
                 continue
 
-            if transition is not None:
-                with np.errstate(over="ignore"):
-                    prefix = np.float32(head.reward + transition.reward)
-                if not np.isfinite(prefix):
-                    # Rebase a copy of the current source, preserving the
-                    # previous chain until ordinary eviction.
-                    head = place(stream, head.observation)
-                    prefix = np.float32(transition.reward)
-            else:
-                prefix = np.float32(0)
-
             src = head.position
             dst = (src + 1) % capacity
             displaced = self._owners.get(dst)
             if displaced is not None:
                 place(displaced, self._heads[displaced].observation)
             del self._owners[src]
-            overwrite(dst, observation, prefix)
+            overwrite(dst, observation)
             if transition is not None:
                 edge_at(src, replay.TERMINAL if transition.is_terminal else replay.LINKED,
-                        transition.action)
-            self._heads[stream] = _Head(observation, dst, prefix)
+                        transition.action, transition.reward)
+            self._heads[stream] = _Head(observation, dst)
             self._owners[dst] = stream
 
         if not nodes:
@@ -149,11 +137,11 @@ class HeadReplay:
 
         # Bucket shapes to avoid compiling a new scatter executable for
         # every number of collisions. Padding is dropped by the device.
-        def padded(mapping, shape, dtype, field):
+        def padded(mapping, shape, dtype, field=None):
             n = 1 << (len(mapping) - 1).bit_length()
             result = np.zeros((n, *shape), dtype)
             for i, value in enumerate(mapping.values()):
-                result[i] = value[field]
+                result[i] = value if field is None else value[field]
             return result
 
         def indices(mapping):
@@ -163,10 +151,10 @@ class HeadReplay:
             return result
 
         writes = replay.Patch(
-            indices(nodes), padded(nodes, obs_shape, obs_dtype, 0),
-            padded(nodes, (), np.float32, 1),
+            indices(nodes), padded(nodes, obs_shape, obs_dtype),
             indices(edges), padded(edges, (), np.uint8, 0),
             padded(edges, act_shape, act_dtype, 1),
+            padded(edges, (), np.float32, 2),
         )
         writes = jax.device_put(writes, self._device)
         if self._mutable:

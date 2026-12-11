@@ -15,7 +15,7 @@ class TemporalBatch[A = jax.Array](NamedTuple):
     """B windows of T edges and T+1 observations."""
     obs: A
     act: A
-    cumulative_reward: A
+    reward: A
     edge: A
 
     @property
@@ -25,10 +25,6 @@ class TemporalBatch[A = jax.Array](NamedTuple):
     @property
     def bootstrap(self):
         return (self.edge & BOOTSTRAP_BIT) != 0
-
-    @property
-    def reward(self):
-        return self.cumulative_reward[:, 1:] - self.cumulative_reward[:, :-1]
 
 
 class Transition[A = jax.Array](NamedTuple):

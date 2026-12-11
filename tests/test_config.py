@@ -61,7 +61,6 @@ def test_view_config_seed():
 
 
 def test_new_entrypoint_configs():
-    from scripts.benchmarks.reward_precision import RewardPrecisionConfig
     from scripts.record import RecordConfig
     from scripts.train import CreateActor, LoadActor, TrainerConfig
 
@@ -93,8 +92,3 @@ def test_new_entrypoint_configs():
     assert rec.address == "127.0.0.1:8081"
     with pytest.raises(ValidationError):
         replace(rec, keys="{}")
-    precision = parse_config(RewardPrecisionConfig, [
-        "--steps", "4", "--seed", "1", "--env", "CartPole-v1", "--env", "Acrobot-v1",
-    ])
-    assert precision.env == ("CartPole-v1", "Acrobot-v1")
-

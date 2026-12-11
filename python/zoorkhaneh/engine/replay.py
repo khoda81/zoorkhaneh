@@ -1,6 +1,7 @@
 """Device-native node ring: three payload arrays and one topology byte.
 
-A node owns its observation, cumulative reward and outgoing edge.
+Each node stores an observation and its outgoing edge (action, immediate
+reward and topology).
 FlatReplay has no device-side writer state.
 """
 
@@ -63,10 +64,10 @@ class Patch[A = jax.Array](NamedTuple):
     """Unique final writes; capacity is the out-of-bounds padding index."""
     nodes: A
     obs: A
-    reward: A
     sources: A
     edge: A
     act: A
+    reward: A
 
 
 def flat_init(
@@ -91,7 +92,7 @@ def patch(memory: FlatReplay, writes: Patch) -> FlatReplay:
         e.at[writes.sources].set(writes.edge, mode="drop"),
         Storage(s.obs.at[writes.nodes].set(writes.obs, mode="drop"),
                 s.act.at[writes.sources].set(writes.act, mode="drop"),
-                s.reward.at[writes.nodes].set(writes.reward, mode="drop")),
+                s.reward.at[writes.sources].set(writes.reward, mode="drop")),
     )
 
 
@@ -103,7 +104,7 @@ def patch_ref(memory: FlatReplay[jax.Ref], writes: Patch) -> None:
     e[...] = e[...].at[writes.sources].set(writes.edge, mode="drop")
     s.obs[...] = s.obs[...].at[writes.nodes].set(writes.obs, mode="drop")
     s.act[...] = s.act[...].at[writes.sources].set(writes.act, mode="drop")
-    s.reward[...] = s.reward[...].at[writes.nodes].set(writes.reward, mode="drop")
+    s.reward[...] = s.reward[...].at[writes.sources].set(writes.reward, mode="drop")
 
 
 def as_refs(memory: Memory):
@@ -125,7 +126,7 @@ def snapshot_refs(memory: Memory):
 def gather(memory: Memory, indices: jax.Array) -> TemporalBatch:
     edge, s = memory
     sources = indices[:, :-1]
-    return TemporalBatch(s.obs[indices], s.act[sources], s.reward[indices], edge[sources])
+    return TemporalBatch(s.obs[indices], s.act[sources], s.reward[sources], edge[sources])
 
 
 @partial(jax.jit, static_argnames=("batch_size", "temporal_size"))

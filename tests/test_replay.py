@@ -18,6 +18,8 @@ def test_flat_uniform_window_marginals(mutable, temporal_size):
     _, batch = r.sample(m, jax.random.key(42), 12000, temporal_size)
     indices = np.asarray(batch.obs[..., 0], np.int32)
     assert indices.shape == (12000, temporal_size + 1)
+    assert batch.reward.shape == (12000, temporal_size)
+    np.testing.assert_array_equal(batch.reward, indices[:, :-1])
     np.testing.assert_array_equal(indices[:, 1:], (indices[:, :-1] + 1) % capacity)
     for column in indices.T:
         counts = np.bincount(column, minlength=capacity)
@@ -29,6 +31,7 @@ def test_capacity_controls_allocation():
     m = r.flat_init(7, (2, 3), (), jnp.int32)
     assert m.edge.shape == (7,)
     assert m.storage.obs.shape == (7, 2, 3)
+    assert m.storage.act.shape == m.storage.reward.shape == m.edge.shape
     assert not np.any(m.edge)
 
 

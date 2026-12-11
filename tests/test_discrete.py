@@ -18,7 +18,7 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
     obs = jax.random.normal(jax.random.key(1), (2, obs_dim))
     batch = replay.TemporalBatch(
         jnp.stack((obs, -obs), axis=1), jnp.array([[0], [2]]),
-        jnp.array([[0., 1.], [0., -1.]]),
+        jnp.array([[1.], [-1.]]),
         jnp.array([[replay.LINKED], [replay.TERMINAL]], jnp.uint8),
     )
     key = jax.random.key(2)
@@ -59,7 +59,7 @@ def test_temporal_gradient_matches_individual_masked_residuals():
     obs = jax.random.normal(jax.random.key(2), (2, 5, 4))
     batch = replay.TemporalBatch(
         obs, jnp.array([[0, 1, -999, 2], [2, 0, 1, -999]]),
-        jnp.array([[0., 2., 4., 0., 3.], [0., -1., 3., 5., 0.]]),
+        jnp.array([[2., 2., -4., 3.], [-1., 4., 2., -5.]]),
         jnp.array([[3, 2, 0, 3], [3, 3, 2, 0]], jnp.uint8),
     )
     latents = policy.sample_latents(key, (2,), obs.dtype)

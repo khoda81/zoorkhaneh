@@ -28,7 +28,7 @@ def rows(runtime):
     obs, act, reward = map(np.asarray, snapshot.storage)
     boot = (edge[src] & replay.BOOTSTRAP_BIT) != 0
     assert runtime.size == len(src)
-    return sorted(zip(obs[src, 0], act[src], reward[dst] - reward[src],
+    return sorted(zip(obs[src, 0], act[src], reward[src],
                       boot, np.where(boot, obs[dst, 0], 0)))
 
 
@@ -52,7 +52,6 @@ def test_random_allocation_collision_and_relocation(mutable):
               (a, step(11, reward=2)), (a, step(12, reward=3))])
     assert r._heads[b].position == 5
     assert r._heads[b].observation.item() == 20
-    assert r._heads[b].reward == 0
     assert r._owners == {2: a, 5: b}
     r.append([(b, step(21, reward=7))])
     # A overwrote B's head. B was relocated immediately.
@@ -87,7 +86,7 @@ def test_wraparound_terminal_truncation_and_unlink():
                        (10, 1, 4, True, 11), (20, 1, -1, True, 21)]
     s = r.snapshot()
     np.testing.assert_array_equal(np.asarray(s.storage.reward)[[6, 7, 0, 1, 2, 3]],
-                                  [0, 2, 5, 9, 0, -1])
+                                  [2, 3, 4, 0, -1, 0])
     _, batch = r.sample(jax.random.key(42), 256, 12)
     known = set(rows(r))
     valid = np.asarray(batch.valid)
@@ -136,7 +135,7 @@ def test_coalesced_matches_sequential_and_never_invents_edges(capacity, mutable)
             assert head.position == pos
             assert topology[pos] == replay.EMPTY
             np.testing.assert_array_equal(np.asarray(snapshot.storage.obs)[pos], head.observation)
-            assert np.asarray(snapshot.storage.reward)[pos] == head.reward
+            assert np.asarray(snapshot.storage.reward)[pos] == 0
 
 
 @pytest.mark.parametrize("mutable", [False, True])
@@ -172,10 +171,31 @@ def test_spare_cell_and_ordered_close(mutable):
 
 
 @pytest.mark.parametrize("mutable", [False, True])
-def test_rebase_on_prefix_overflow(mutable):
+def test_immediate_rewards_preserve_precision_without_relocation(mutable):
     r = make(8, mutable=mutable)
-    r._rng = Positions(0, 3)
+    # Only one placement: even an overflowing sum must not relocate the head.
+    r._rng = Positions(0)
     big = np.finfo(np.float32).max
-    r.append([(1, start(10)), (1, step(11, reward=big)), (1, step(12, reward=big))])
-    assert rows(r) == [(10, 1, big, True, 11), (11, 1, big, True, 12)]
-    assert r._heads[1].reward == big
+    small = np.float32(0.125)
+    r.append([(1, start(10)), (1, step(11, reward=big)),
+              (1, step(12, reward=big)), (1, step(13, reward=small)),
+              (1, step(14, reward=-small))])
+    assert rows(r) == [(10, 1, big, True, 11), (11, 1, big, True, 12),
+                       (12, 1, small, True, 13), (13, 1, -small, True, 14)]
+    assert r._heads[1].position == 4
+    snapshot = r.snapshot()
+    np.testing.assert_array_equal(np.asarray(snapshot.storage.reward)[:5],
+                                  [big, big, small, -small, 0])
+
+
+@pytest.mark.parametrize("mutable", [False, True])
+def test_overwrite_clears_old_outgoing_rewards(mutable):
+    r = make(4, mutable=mutable)
+    r._rng = Positions(0, 1)
+    r.append([(1, start(0)), (1, step(1, reward=2.5)),
+              (1, step(2, reward=-3.25)), (1, None)])
+    # Overwriting node 1 removes both incident edges and their payloads.
+    r.append([(2, start(99))])
+    assert rows(r) == []
+    np.testing.assert_array_equal(np.asarray(r.snapshot().storage.reward),
+                                  np.zeros(4, np.float32))

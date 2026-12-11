@@ -81,16 +81,16 @@ before starting a new process if needed. Policy downloads are available; policy 
 ## Replay head lifecycle
 
 The native runtime now uses a flat four-array replay (observations, actions,
-float32 cumulative rewards, outgoing edge bytes). Host-side HeadReplay uses connection-local IDs directly from the transport. A message carries an observation and an
+float32 immediate outgoing rewards, outgoing edge bytes). Host-side HeadReplay uses connection-local IDs directly from the transport. A message carries an observation and an
 optional incoming Transition(action, reward, is_terminal); None means unlink.
 A terminal message can carry the reset observation, while a truncated episode
 sends the final observation with a nonterminal transition, then an unlink.
 
 A head is created only on the first observation. All live heads have an
-observation, a position and a cumulative reward. Allocate uniformly among
+observation and a position. Allocate uniformly among
 non-head cells; if a writer advances onto another head, immediately relocate
-that head to a free cell and rebase its reward. Overwriting clears both
-adjacent edges. Closing a stream drops its head mapping without removing
+that head to a free cell. Overwriting clears both adjacent edges and
+their action and reward payloads. Closing a stream drops its head mapping without removing
 past experience. Close events and messages are applied in queue order, then
 scattered as unique final writes. Replay trusts the transport's validated
 input contract; malformed direct calls are not transactional.

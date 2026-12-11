@@ -31,7 +31,7 @@ def test_wire_decode_and_ordered_close():
     dst = (src + 1) % len(edge)
     obs, act, reward = map(np.asarray, snapshot.storage)
     bootstrap = (edge[src] & replay.BOOTSTRAP_BIT) != 0
-    assert sorted(zip(obs[src, 0], act[src], reward[dst] - reward[src], bootstrap,
+    assert sorted(zip(obs[src, 0], act[src], reward[src], bootstrap,
                       np.where(bootstrap, obs[dst, 0], 0))) == [
         (0, 0, 2, True, 1), (1, 1, 3, False, 0),
         (10, 0, 4, True, 11), (20, 1, 5, True, 21),
