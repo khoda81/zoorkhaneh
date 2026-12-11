@@ -6,7 +6,7 @@ from types import ModuleType
 
 import numpy as np
 import pytest
-from scripts.train import append_experience
+from scripts.train import stage_experience
 from zoorkhaneh.collectors.stream import ExperienceStream, _read_exact
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
@@ -22,7 +22,9 @@ def test_wire_decode_and_ordered_close():
               for v, edge, action, reward in [(0, 0, 0, 0), (1, 3, 0, 2),
                                               (10, 2, 1, 3), (11, 3, 0, 4),
                                               (20, 0, 0, 0), (21, 3, 1, 5)]]
-    append_experience(r, [*frames, (stream, None, 0, 0, 0.0)])
+    stage_experience(r, [*frames, (stream, None, 0, 0, 0.0)])
+    assert r.size == 0
+    r.commit_staged()
     assert r.size == 4
     assert not r._heads
     snapshot = r.snapshot()

@@ -99,11 +99,13 @@ def test_empty_native_trainer_accepts_experience(trainer_args):
     assert engine.replay.size == 0
     stream = 1
     obs = np.zeros(4, dtype="<f4").tobytes()
-    train.append_experience(engine.replay, [
+    train.stage_experience(engine.replay, [
         (stream, obs, 0, 0, 0.0),
         (stream, obs, 3, 1, 1.0),
         (stream, None, 0, 0, 0.0),
     ])
+    assert engine.replay.size == 0
+    engine.replay.commit_staged()
     assert engine.replay.size == 1
     jax.block_until_ready(engine.update(1))
 
@@ -139,9 +141,10 @@ def test_fresh_actor_without_file(tmp_path, trainer_args):
 def test_policy_bytes_match_current_weights(trainer_args):
     engine, env_id, _ = train.create_trainer(trainer_args)
     obs = np.zeros(4, dtype="<f4").tobytes()
-    train.append_experience(engine.replay, [(1, obs, 0, 0, 0.0),
+    train.stage_experience(engine.replay, [(1, obs, 0, 0, 0.0),
                                            (1, obs, 3, 1, 1.0),
                                            (1, None, 0, 0, 0.0)])
+    engine.replay.commit_staged()
     engine.update(2)
     snapshot = actor_io.loads(train.policy_bytes(engine, env_id, 2), jax.devices("cpu")[0])
     assert snapshot.env == env_id and snapshot.snapshot.version == 2

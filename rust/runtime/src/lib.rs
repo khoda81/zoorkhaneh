@@ -121,8 +121,15 @@ pub fn run(
                 }
             }
         }
-        let ingested = drain(py, &receiver, &replay, &bootstrap)?;
-        if ingested {
+        // Upload into independent staging allocations. A new scan should
+        // depend only on patches whose uploads were already ready.
+        let mut committed: bool = replay.call_method0("commit_ready")?.extract()?;
+        if replay.getattr("can_stage")?.extract::<bool>()? {
+            if drain(py, &receiver, &replay, &bootstrap)? {
+                committed |= replay.call_method0("commit_ready")?.extract::<bool>()?;
+            }
+        }
+        if committed {
             status.replay_size = replay.getattr("size")?.extract()?;
         }
         state.target = target.load(Ordering::Acquire);
@@ -148,7 +155,7 @@ pub fn run(
             last_state = Some(state.clone());
         }
         if idle {
-            if ingested {
+            if committed {
                 replay.call_method0("synchronize")?;
             }
             // No Python objects or database operations cross this sleep.
@@ -184,7 +191,7 @@ fn drain(
     }
     let ingested = !batch.is_empty();
     if ingested {
-        bootstrap.getattr("append_experience")?.call1((replay, batch))?;
+        bootstrap.getattr("stage_experience")?.call1((replay, batch))?;
     }
     Ok(ingested)
 }

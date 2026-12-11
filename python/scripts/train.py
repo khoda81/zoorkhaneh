@@ -107,13 +107,13 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str, TrainerConfig]:
     return trainer, env_id, args
 
 
-def append_experience(replay, frames: list[tuple[int, bytes | None, int, int, float]]) -> None:
-    """Decode validated TCP events in order; None payload denotes a close."""
+def stage_experience(replay, frames: list[tuple[int, bytes | None, int, int, float]]) -> None:
+    """Decode ordered TCP events and stage their upload without applying it."""
     import numpy as np
     from zoorkhaneh.experience import Message, Transition
 
     shape = replay.storage.storage.obs.shape[1:]
-    replay.append(
+    replay.stage(
         (stream, None if obs is None else
          Message(np.frombuffer(obs, dtype="<f4").reshape(shape),
                  None if edge == 0 else Transition(np.int32(action), np.float32(reward), edge == 2)))

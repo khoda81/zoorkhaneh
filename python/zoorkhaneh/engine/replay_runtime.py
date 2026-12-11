@@ -1,5 +1,6 @@
 """Single-owner replay runtime; device operations remain in replay.py."""
 
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -14,6 +15,15 @@ from . import replay
 class _Head:
     observation: np.ndarray
     position: int
+
+
+@dataclass(frozen=True, slots=True)
+class _StagedPatch:
+    writes: replay.Patch
+    size_delta: int
+
+    def is_ready(self) -> bool:
+        return all(leaf.is_ready() for leaf in jax.tree.leaves(self.writes))
 
 
 class HeadReplay:
@@ -35,12 +45,15 @@ class HeadReplay:
         self._heads: dict[int, _Head] = {}
         self._owners: dict[int, int] = {}
         self._edges = np.array(storage.edge, dtype=np.uint8, copy=True)
-        self._size = int(np.count_nonzero(self._edges & replay.LINK_BIT))
+        # Head metadata describes the newest planned patch. Only committed
+        # patches count as available experience for the learner.
+        self._planned_size = int(np.count_nonzero(self._edges & replay.LINK_BIT))
+        self._staged: deque[_StagedPatch] = deque()
         self.storage = replay.as_refs(storage) if self._mutable else storage
 
     @property
     def size(self) -> int:
-        return self._size
+        return self._planned_size - sum(p.size_delta for p in self._staged)
 
     @property
     def capacity(self) -> int:
@@ -61,8 +74,18 @@ class HeadReplay:
             position += 1
         return position
 
+    @property
+    def can_stage(self) -> bool:
+        return len(self._staged) < 2
+
     def append(self, messages: Iterable[tuple[int, Message | None]]) -> None:
-        """Consume validated, ordered events and dispatch one coalesced patch.
+        """Eager ingestion for direct engine callers; device dispatch stays asynchronous."""
+        self.commit_staged()
+        self.stage(messages)
+        self.commit_staged()
+
+    def stage(self, messages: Iterable[tuple[int, Message | None]]) -> None:
+        """Consume validated events and upload a coalesced patch without applying it.
 
         The caller owns validation and supplies immutable observations and
         correctly typed actions/rewards. A new stream starts with Unlink;
@@ -70,6 +93,9 @@ class HeadReplay:
         Violating the input contract is a caller error, not a transactional
         batch rejection. Repeated cell writes collapse to their final value.
         """
+        if not self.can_stage:
+            raise RuntimeError("replay staging queue is full")
+        before = self._planned_size
         obs_shape = self.storage.storage.obs.shape[1:]
         obs_dtype = self.storage.storage.obs.dtype
         act_shape = self.storage.storage.act.shape[1:]
@@ -80,7 +106,7 @@ class HeadReplay:
         capacity = self.capacity
 
         def edge_at(position, edge, action=zero_action, reward=0.0):
-            self._size += int(bool(edge & replay.LINK_BIT)) - int(
+            self._planned_size += int(bool(edge & replay.LINK_BIT)) - int(
                 bool(self._edges[position] & replay.LINK_BIT))
             self._edges[position] = edge
             edges[position] = (edge, action, reward)
@@ -157,10 +183,28 @@ class HeadReplay:
             padded(edges, (), np.float32, 2),
         )
         writes = jax.device_put(writes, self._device)
+        self._staged.append(_StagedPatch(writes, self._planned_size - before))
+
+    def _commit_next(self) -> None:
+        writes = self._staged[0].writes
         if self._mutable:
             replay.patch_ref(self.storage, writes)
         else:
             self.storage = replay.patch(self.storage, writes)
+        self._staged.popleft()
+
+    def commit_ready(self) -> bool:
+        """Apply ready uploads in FIFO order, never waiting on an unfinished upload."""
+        committed = False
+        while self._staged and self._staged[0].is_ready():
+            self._commit_next()
+            committed = True
+        return committed
+
+    def commit_staged(self) -> None:
+        """Dispatch all staged patches, even if uploads are still in flight."""
+        while self._staged:
+            self._commit_next()
 
     sample_from = staticmethod(replay.sample)
 

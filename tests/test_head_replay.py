@@ -199,3 +199,53 @@ def test_overwrite_clears_old_outgoing_rewards(mutable):
     assert rows(r) == []
     np.testing.assert_array_equal(np.asarray(r.snapshot().storage.reward),
                                   np.zeros(4, np.float32))
+
+
+@pytest.mark.parametrize("mutable", [False, True])
+def test_staged_uploads_commit_in_order_without_exposing_unready_data(mutable, monkeypatch):
+    from zoorkhaneh.engine.replay_runtime import _StagedPatch
+
+    r = make(8, mutable=mutable)
+    r._rng = Positions(0)
+    r.append([(1, start(0)), (1, step(1, reward=2))])
+    r.stage([(1, step(2, reward=3))])
+    r.stage([(1, step(3, reward=4, terminal=True)), (1, None)])
+    assert not r.can_stage
+    with pytest.raises(RuntimeError, match="queue is full"):
+        r.stage([(2, start(10))])
+    first, second = r._staged
+    ready = {id(second)}
+    monkeypatch.setattr(_StagedPatch, "is_ready", lambda patch: id(patch) in ready)
+    # The second upload may finish first. Neither patch is visible yet.
+    assert not r.commit_ready()
+    assert rows(r) == [(0, 1, 2, True, 1)]
+    _, batch = r.sample(jax.random.key(42), 256)
+    assert set(np.asarray(batch.reward)[np.asarray(batch.valid)]) == {2}
+    ready.clear()
+    ready.add(id(first))
+    assert r.commit_ready() and r.can_stage
+    assert rows(r) == [(0, 1, 2, True, 1), (1, 1, 3, True, 2)]
+    ready.add(id(second))
+    assert r.commit_ready()
+    assert rows(r) == [(0, 1, 2, True, 1), (1, 1, 3, True, 2),
+                       (2, 1, 4, False, 0)]
+    assert not r.commit_ready()
+    assert not r._heads
+
+
+@pytest.mark.parametrize("mutable", [False, True])
+def test_staged_eviction_and_close_only(mutable):
+    r = make(2, mutable=mutable)
+    r._rng = Positions(0, 1)
+    r.append([(1, start(0)), (1, step(1))])
+    r.stage([(1, None)])
+    assert r.can_stage and not r._staged
+    r.stage([(2, start(2))])
+    # The next head's placement evicts an old edge, but only on commit.
+    assert rows(r) == [(0, 1, 1, True, 1)]
+    r.stage([(2, step(3))])
+    assert rows(r) == [(0, 1, 1, True, 1)]
+    jax.block_until_ready(tuple(p.writes for p in r._staged))
+    assert r.commit_ready()
+    assert rows(r) == [(2, 1, 1, True, 3)]
+    assert r.can_stage

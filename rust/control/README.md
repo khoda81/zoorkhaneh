@@ -95,6 +95,14 @@ past experience. Close events and messages are applied in queue order, then
 scattered as unique final writes. Replay trusts the transport's validated
 input contract; malformed direct calls are not transactional.
 
+The replay owner prepares patches in arrival order and uploads them into a
+bounded two-slot staging queue. A scan only uses patches whose uploads were
+ready when the owner committed them. Subsequent scans can continue on the
+previous replay while uploads are outstanding. Staging preserves FIFO order
+and applies backpressure to the ingress channel when both slots are occupied.
+The reported replay size counts committed edges, not staged changes. JAX
+still manages dependencies between device-local scatter writes and scans.
+
 Sampling is uniform over the whole capacity, including empty cells. Sparse
 replay can therefore have many masked candidates; benchmark before adding an
 occupancy-aware sampler. --capacity means total capacity. Replay is populated
