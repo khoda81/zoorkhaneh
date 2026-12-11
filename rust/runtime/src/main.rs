@@ -24,10 +24,10 @@ fn main() -> ExitCode {
     }
     let target = AtomicU64::new(target);
     let start = Instant::now();
-    Python::attach(|py| match run(py, &target, chunk, false, Some(&args[2]), None, None, &args[3..], |s| {
+    Python::attach(|py| match run(py, &target, chunk, false, Some(&args[2]), None, None, &args[3..], |state, s| {
         println!(
             "updates={} target={} loss={:.6} updates_per_s={:.2}",
-            s.completed, s.target, s.loss.unwrap_or(f64::NAN),
+            s.completed, state.target, s.loss.unwrap_or(f64::NAN),
             s.completed as f64 / start.elapsed().as_secs_f64()
         );
     }) {

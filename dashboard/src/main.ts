@@ -11,6 +11,17 @@ const fmt = (n: number | bigint | null) => n == null ? "—" : n.toLocaleString(
 const history = new History();
 let connected = false;
 let configuredTarget: bigint | undefined;
+interface AppliedState {
+  targetUpdates: bigint;
+  lr: number;
+  gamma: number;
+  batchSize: bigint;
+  temporalSize: bigint;
+  optimizer: string;
+  updateChunk: bigint;
+  replayCapacity: bigint;
+}
+let appliedState: AppliedState | undefined;
 let submitting = false;
 const remainingInput = $("remaining-input") as HTMLInputElement;
 const applyButton = $("apply") as HTMLButtonElement;
@@ -30,6 +41,13 @@ function controls() {
 function config(value: bigint | undefined) {
   configuredTarget = value;
   controls();
+}
+function state(value: AppliedState | undefined) {
+  appliedState = value;
+  $("active-settings").textContent = value
+    ? `${value.optimizer} · lr ${value.lr} · γ ${value.gamma} · batch ${value.batchSize} · TD ${value.temporalSize} · scan ${value.updateChunk} · capacity ${fmt(value.replayCapacity)}`
+    : "Applied settings —";
+  renderCounters();
 }
 let hasRow = false;
 let scheduled = false;
@@ -51,8 +69,8 @@ function timing() {
 
 function health() {
   const row = history.points.at(-1);
-  $("health").textContent = !connected ? "Disconnected" : !hasRow || !row ? "Waiting for trainer" :
-    row.completedUpdates >= row.targetUpdates ? "Last report: idle · connected" : "Last report: active · connected";
+  $("health").textContent = !connected ? "Disconnected" : !hasRow || !row || !appliedState ? "Waiting for trainer" :
+    row.completedUpdates >= appliedState.targetUpdates ? "Last report: idle · connected" : "Last report: active · connected";
   controls();
 }
 function fail(error: unknown) {
@@ -78,11 +96,11 @@ function renderCounters() {
   health();
   const s = hasRow ? history.points.at(-1) : undefined;
   $("updates").textContent = fmt(s?.completedUpdates ?? null);
-  $("target").textContent = s ? "Target " + fmt(s.targetUpdates) + " · " + fmt(s.submittedUpdates - s.completedUpdates) + " pending" : "Target —";
+  $("target").textContent = s ? "Target " + fmt(appliedState?.targetUpdates ?? null) + " · " + fmt(s.submittedUpdates - s.completedUpdates) + " pending" : "Target —";
   $("speed").textContent = fmt(s?.rate ?? null);
   $("replay").textContent = fmt(s?.replaySize ?? null);
   $("loss").textContent = s?.loss == null ? "—" : s.loss.toPrecision(4);
-  $("progress").style.width = (s?.targetUpdates ? Math.min(100, Number(s.completedUpdates) / Number(s.targetUpdates) * 100) : 0) + "%";
+  $("progress").style.width = (s && appliedState?.targetUpdates ? Math.min(100, Number(s.completedUpdates) / Number(appliedState.targetUpdates) * 100) : 0) + "%";
 }
 
 async function render() {
@@ -137,7 +155,8 @@ function applied(conn: DbConnection) {
   connected = true;
   $("errors").textContent = "";
   config(conn.db.trainerConfig.iter().next().value?.targetUpdates);
-  const row = conn.db.trainerStatus.iter().next().value;
+  state(conn.db.trainerState.iter().next().value);
+  const row = conn.db.trainerTelemetry.iter().next().value;
   hasRow = row !== undefined;
   if (row) receive(row);
   else { renderCounters(); invalidate(); }
@@ -150,16 +169,19 @@ const conn = DbConnection.builder()
   .withConfirmedReads(false)
   .withAutomaticReconnect()
   .onConnect(connection => {
-    connection.db.trainerStatus.onInsert((_ctx, row) => receive(row));
-    connection.db.trainerStatus.onUpdate((_ctx, _old, row) => receive(row));
-    connection.db.trainerStatus.onDelete(() => { hasRow = false; renderCounters(); invalidate(); });
+    connection.db.trainerTelemetry.onInsert((_ctx, row) => receive(row));
+    connection.db.trainerTelemetry.onUpdate((_ctx, _old, row) => receive(row));
+    connection.db.trainerTelemetry.onDelete(() => { hasRow = false; renderCounters(); invalidate(); });
+    connection.db.trainerState.onInsert((_ctx, row) => state(row));
+    connection.db.trainerState.onUpdate((_ctx, _old, row) => state(row));
+    connection.db.trainerState.onDelete(() => state(undefined));
     connection.db.trainerConfig.onInsert((_ctx, row) => config(row.targetUpdates));
     connection.db.trainerConfig.onUpdate((_ctx, _old, row) => config(row.targetUpdates));
     connection.db.trainerConfig.onDelete(() => config(undefined));
     connection.subscriptionBuilder()
       .onApplied(() => applied(connection))
       .onError(ctx => fail(ctx.event))
-      .subscribe(["SELECT * FROM trainer_status", "SELECT * FROM trainer_config"]);
+      .subscribe(["SELECT * FROM trainer_telemetry", "SELECT * FROM trainer_state", "SELECT * FROM trainer_config"]);
   })
   .onConnectError((_ctx, error) => fail(error))
   .onDisconnect((_ctx, error) => fail(error))
