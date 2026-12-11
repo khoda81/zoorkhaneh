@@ -124,12 +124,12 @@ pub fn run(
                 }
             }
         }
-        // Upload into independent staging allocations. A new scan should
-        // depend only on patches whose uploads were already ready.
-        let mut committed: bool = replay.call_method0("commit_ready")?.extract()?;
+        // A/B baseline: commit each upload immediately, so the next scan
+        // depends on the upload even if it is still in flight.
+        let mut committed: bool = replay.call_method0("commit_staged")?.extract()?;
         if replay.getattr("can_stage")?.extract::<bool>()? {
             if drain(py, &receiver, &replay, &bootstrap)? {
-                committed |= replay.call_method0("commit_ready")?.extract::<bool>()?;
+                committed |= replay.call_method0("commit_staged")?.extract::<bool>()?;
             }
         }
         if committed {

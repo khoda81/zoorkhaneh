@@ -201,10 +201,12 @@ class HeadReplay:
             committed = True
         return committed
 
-    def commit_staged(self) -> None:
+    def commit_staged(self) -> bool:
         """Dispatch all staged patches, even if uploads are still in flight."""
+        committed = bool(self._staged)
         while self._staged:
             self._commit_next()
+        return committed
 
     sample_from = staticmethod(replay.sample)
 
