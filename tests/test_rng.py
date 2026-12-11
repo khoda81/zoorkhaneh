@@ -1,12 +1,12 @@
 import pytest
-from scripts.view import ViewConfig
+from scripts.play import PlayConfig
 from zoorkhaneh import rng
 from zoorkhaneh.config import parse_config
 
 
 def test_unset_seed_resolution(monkeypatch):
     monkeypatch.setattr(rng, "randbits", lambda n: 12345)
-    args = parse_config(ViewConfig, ["--actor-path", "actor.npz"])
+    args = parse_config(PlayConfig, ["--actor-path", "actor.npz"])
     assert args.seed is None
     assert rng.resolve_seed(args.seed) == 12345
     assert rng.resolve_seed(0) == 0

@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
+from scripts.play import PlayConfig
 from scripts.train import CreateActor, TrainerConfig
-from scripts.view import ViewConfig
 from zoorkhaneh.config import parse_config
 
 SETTINGS = {
@@ -50,18 +50,17 @@ def test_native_seed_defaults_to_none():
     assert TrainerConfig(**{k: v for k, v in SETTINGS.items() if k != "seed"}).seed is None
 
 
-def test_view_config_seed():
-    assert parse_config(ViewConfig, []).actor_path is None
-    assert parse_config(ViewConfig, ["--policy-url", "http://localhost:9000/policy"]).policy_url == "http://localhost:9000/policy"
+def test_play_config_seed():
+    assert parse_config(PlayConfig, []).actor_path is None
+    assert parse_config(PlayConfig, ["--policy-url", "http://localhost:9000/policy"]).policy_url == "http://localhost:9000/policy"
     with pytest.raises(ValidationError, match="choose either"):
-        ViewConfig(actor_path="actor.npz", policy_url="http://localhost:9000/policy")
-    assert parse_config(ViewConfig, ["--actor-path", "actor.npz", "--seed", "0"]).seed == 0
+        PlayConfig(actor_path="actor.npz", policy_url="http://localhost:9000/policy")
+    assert parse_config(PlayConfig, ["--actor-path", "actor.npz", "--seed", "0"]).seed == 0
     with pytest.raises(ValidationError):
-        ViewConfig(actor_path="actor.npz", seed=-1)
+        PlayConfig(actor_path="actor.npz", seed=-1)
 
 
 def test_new_entrypoint_configs():
-    from scripts.record import RecordConfig
     from scripts.train import CreateActor, LoadActor, TrainerConfig
 
     shared = [
@@ -88,10 +87,10 @@ def test_new_entrypoint_configs():
     assert args.temporal_size == 1 and args.device is None
     with pytest.raises(ValidationError):
         replace(args, lr=float("inf"))
-    rec = parse_config(RecordConfig, ["--env", "CartPole-v1"])
-    assert rec.address == "127.0.0.1:8081"
+    play = parse_config(PlayConfig, ["--env", "CartPole-v1"])
+    assert play.address == "127.0.0.1:8081" and play.recording == "off"
     with pytest.raises(ValidationError):
-        replace(rec, keys="{}")
+        replace(play, keys='{"a": 0.5}')
 
 def test_daemon_and_trainer_share_one_cli(monkeypatch):
     from scripts.train import DaemonConfig

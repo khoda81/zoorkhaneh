@@ -43,7 +43,7 @@ learning implementation, and `scripts/` contains executable entry points. Existi
 - engine/replay_runtime.py: synchronous replay ownership, ingestion, sampling and snapshots.
 - experience.py: shared experience data contract.
 - actor_io.py: portable actor snapshots.
-- python/scripts/collect.py, view.py, record.py: independent clients.
+- python/scripts/collect.py, play.py: independent collector and interactive player.
 - python/scripts/train.py: unified CLI and trainer construction.
 - engine/scheduler.py: single-owner scheduling, policy and telemetry workers.
 - python/scripts/build_native.py: explicit native extension build.
@@ -82,14 +82,21 @@ Single-example inputs use their natural shapes; batching is composed with
 jax.vmap. Do not mutate the policy definition while compiled operations
 use it. Keep model modules stable for snapshot compatibility.
 
-## Live viewer and persistence
+## Interactive player and persistence
 
-    uv run python -m scripts.view --actor-path actor.npz
+    uv run --extra human python -m scripts.play --actor-path actor.npz
 
 Add --sample to sample a latent each step, or --latent-per-episode to
 hold one latent for an entire episode. Greedy evaluation averages action
-values across deterministic latent samples. The viewer stays CPU-only
-and hot-reloads complete snapshots.
+values across deterministic latent samples. The player starts on CPU by default
+and hot-reloads complete snapshots on a background thread.
+
+Mapped keys override the policy without inference. Space toggles simulation
+pause; while paused, an action key advances one human-controlled step and
+Enter advances a step (hold to run, with human overrides still active). F1
+toggles recording all experience, F2 toggles recording only human overrides,
+F3 cycles CPU/GPU devices, F4 toggles uncapped speed, and Esc exits. Recording defaults to off. The player owns its Pygame window and HUD
+using the environment’s rgb_array rendering. See the control README for details.
 
 The native runtime currently supports actor-only snapshots (weights-only warm
 starts). Replay persistence is not implemented. Full learner checkpoints, optimizer-state

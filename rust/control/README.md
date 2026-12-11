@@ -156,7 +156,7 @@ to observe ingestion. Successful sending is not a commit acknowledgement.
 For human play, use the same experience address and discrete-action environment
 as the running trainer.
 
-    uv run --extra cuda --extra human python -m scripts.record --env MountainCar-v0 --address 127.0.0.1:8081 --fps 30
+    uv run --extra cuda --extra human python -m scripts.play --recording overrides --fps 30
 
 Each TCP connection is one logical stream. The trainer sends this schema
 once on connection, in order (all integers little-endian):
@@ -216,10 +216,37 @@ The trainer does not depend on the collector remaining connected.
 
 Watch the current live policy directly (refreshes once per second):
 
-    uv run --extra cuda --extra human python -m scripts.view --sample
+    uv run --extra cuda --extra human python -m scripts.play --sample
 
 Use --actor-path actor.npz to watch a local snapshot instead, or --policy-url
 for a nondefault trainer. Omit --sample for greedy evaluation.
+
+The player replaces view.py and record.py. It requires a policy (live or local),
+a zero-based discrete action space, Box observations, and rgb_array rendering.
+Default action bindings are available for the bundled classic-control,
+LunarLander and CarRacing environments. Override them with, for example,
+`--keys '{"a": 1, "d": 2, "w": 3, "s": 4}'` (native integer actions).
+Chord names can be separated by `+`. Reserved keys are Space (pause), Enter
+(step/hold while paused), F1 (record all), F2 (record overrides), F3
+(cycle inference device), F4 (turbo), and Esc (quit). Manual keys step once per
+press while paused, and override continuously while Enter is held. Turbo
+removes the frame cap during simulation steps; the software display requests
+no vsync in either mode. The HUD displays measured FPS. Paused idle frames
+remain capped. Recording mode starts off unless explicitly selected with
+--recording. --paused starts the simulation paused. --device gpu selects a
+GPU at startup; GPU use requires the CUDA extra and an available device.
+Device switching preserves the current episode, parameters and PRNG state.
+The first inference on a new device can compile and briefly stall the window.
+
+Policy downloads and experience streaming are independent background workers.
+The HUD shows the active policy version, device, last action source, reward,
+return, recording state and dropped step count. The bounded recording queue
+never blocks the simulation; overflow or network failure can discard steps.
+After any skipped/dropped step, reset or reconnect, the worker sends a fresh
+Unlink observation before the next recorded transition. Pausing simulation or
+toggling recording without stepping does not break linkage. Pending accepted
+steps may still drain after recording is switched off. No schema changes.
+
 
 The HTTP response is an existing inference NPZ snapshot, encoded in memory.
 Only download from a trusted trainer: snapshot metadata names executable
