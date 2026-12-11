@@ -56,6 +56,12 @@ class OfflineConfig:
 
 
 def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
+    trainer, env_id, _ = create_trainer_with_config(argv)
+    return trainer, env_id
+
+
+def create_trainer_with_config(argv: list[str]) -> tuple[Trainer, str, OfflineConfig]:
+    """Return validated startup settings alongside the live trainer."""
     import gymnasium as gym
     import jax
     import numpy as np
@@ -111,7 +117,7 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
                        seed=args.seed, mutable=args.mutable_replay), jax.random.key(args.seed),
             gamma=args.gamma, batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
-    return trainer, env_id
+    return trainer, env_id, args
 
 
 def append_experience(replay, frames: list[tuple[int, bytes | None, int, int, float]]) -> None:

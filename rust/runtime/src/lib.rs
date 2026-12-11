@@ -9,9 +9,21 @@ use experience::{Event, Schema};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Status {
+/// Settings actually applied by the native trainer, independent of telemetry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrainerState {
     pub target: u64,
+    pub lr: f64,
+    pub gamma: f64,
+    pub batch_size: u64,
+    pub temporal_size: u64,
+    pub optimizer: String,
+    pub update_chunk: u64,
+    pub replay_capacity: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Telemetry {
     pub submitted: u64,
     pub completed: u64,
     pub replay_size: u64,
@@ -37,16 +49,17 @@ pub fn run(
     listen: Option<SocketAddr>,
     policy_listen: Option<SocketAddr>,
     args: &[String],
-    mut report: impl FnMut(Status),
+    mut report: impl FnMut(&TrainerState, Telemetry),
 ) -> PyResult<()> {
     assert!(chunk > 0);
     install_interrupt_handler(py)?;
     let bootstrap = py.import("scripts.run_rust")?;
     let loaded = bootstrap
-        .getattr("create_trainer")?
+        .getattr("create_trainer_with_config")?
         .call1((PyList::new(py, args)?,))?;
     let trainer = loaded.get_item(0)?;
     let env_id = loaded.get_item(1)?;
+    let config = loaded.get_item(2)?;
     py.check_signals()?;
     // Libraries imported by trainer initialization may install handlers.
     install_interrupt_handler(py)?;
@@ -66,14 +79,25 @@ pub fn run(
     };
     let policy_requests = policy_listen.map(policy_http::listen).transpose()?;
     let mut cached_policy: Option<(u64, policy_http::Snapshot)> = None;
-    let mut status = Status {
+    let mut state = TrainerState {
+        target: 0,
+        lr: config.getattr("lr")?.extract()?,
+        gamma: trainer.getattr("gamma")?.extract()?,
+        batch_size: trainer.getattr("batch_size")?.extract()?,
+        temporal_size: trainer.getattr("temporal_size")?.extract()?,
+        optimizer: config.getattr("optimizer")?.extract()?,
+        update_chunk: chunk,
+        replay_capacity: replay.getattr("capacity")?.extract()?,
+    };
+    let mut status = Telemetry {
         replay_size: replay.getattr("size")?.extract()?,
-        ..Status::default()
+        ..Telemetry::default()
     };
     if !persistent && status.replay_size == 0 {
         return Err(pyo3::exceptions::PyValueError::new_err("standalone training requires replay experience"));
     }
     let mut last_report = None;
+    let mut last_state = None;
     let mut pending: Option<(u64, Bound<'_, PyAny>)> = None;
 
     loop {
@@ -113,9 +137,9 @@ pub fn run(
         if ingested {
             status.replay_size = replay.getattr("size")?.extract()?;
         }
-        status.target = target.load(Ordering::Acquire);
-        let next = if status.submitted < status.target && status.replay_size > 0 {
-            let count = chunk.min(status.target - status.submitted);
+        state.target = target.load(Ordering::Acquire);
+        let next = if status.submitted < state.target && status.replay_size > 0 {
+            let count = chunk.min(state.target - status.submitted);
             let result = trainer.call_method1("update", (count,))?;
             status.submitted += count;
             Some((count, result))
@@ -129,10 +153,11 @@ pub fn run(
             status.loss = loss.is_finite().then_some(loss);
         }
         pending = next;
-        let idle = (status.submitted >= status.target || status.replay_size == 0) && pending.is_none();
-        if last_report != Some(status) {
-            report(status);
+        let idle = (status.submitted >= state.target || status.replay_size == 0) && pending.is_none();
+        if last_report != Some(status) || last_state.as_ref() != Some(&state) {
+            report(&state, status);
             last_report = Some(status);
+            last_state = Some(state.clone());
         }
         if idle {
             if !persistent {

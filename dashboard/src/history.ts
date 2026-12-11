@@ -1,5 +1,4 @@
 export interface Status {
-  targetUpdates: bigint;
   submittedUpdates: bigint;
   completedUpdates: bigint;
   replaySize: bigint;

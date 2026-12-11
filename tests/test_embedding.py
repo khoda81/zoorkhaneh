@@ -40,6 +40,16 @@ def offline_args(tmp_path):
     ]
 
 
+def test_native_trainer_reports_applied_config(offline_args):
+    engine, env_id, config = run_rust.create_trainer_with_config(offline_args)
+    assert env_id == "example-v0"
+    assert config.lr == .003 and config.optimizer == "adam"
+    assert config.gamma == engine.gamma == .99
+    assert config.batch_size == engine.batch_size == 8
+    assert config.temporal_size == engine.temporal_size == 2
+    assert config.lane_capacity == engine.replay.capacity == 8
+
+
 def test_embedding_factory_and_actor_save(offline_args, tmp_path, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("offline embedding must not create an environment")
