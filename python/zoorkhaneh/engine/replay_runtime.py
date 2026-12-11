@@ -3,6 +3,7 @@
 from collections import deque
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 import jax
 import numpy as np
@@ -13,7 +14,7 @@ from . import replay
 
 @dataclass(frozen=True, slots=True)
 class _Head:
-    observation: np.ndarray
+    observation: Any
     position: int
 
 
@@ -39,7 +40,9 @@ class HeadReplay:
         self, storage: replay.FlatReplay, *, seed: int,
         mutable: bool = False,
     ):
-        self._device = storage.storage.obs.device
+        self._device = storage.edge.device
+        self.observation_spec = jax.tree.map(
+            lambda x: jax.ShapeDtypeStruct(x.shape[1:], x.dtype), storage.storage.obs)
         self._mutable = mutable
         self._rng = np.random.default_rng(seed)
         self._heads: dict[int, _Head] = {}
@@ -100,8 +103,6 @@ class HeadReplay:
         if not self.can_stage:
             raise RuntimeError("replay staging queue is full")
         before = self._planned_size
-        obs_shape = self.storage.storage.obs.shape[1:]
-        obs_dtype = self.storage.storage.obs.dtype
         act_shape = self.storage.storage.act.shape[1:]
         act_dtype = self.storage.storage.act.dtype
         nodes = {}
@@ -180,8 +181,17 @@ class HeadReplay:
             result[:len(mapping)] = list(mapping)
             return result
 
+        # One common index array for all leaves, with independently typed payloads.
+        def pad_leaf(spec, *values):
+            n = 1 << (len(values) - 1).bit_length()
+            result = np.zeros((n, *spec.shape), spec.dtype)
+            for i, value in enumerate(values):
+                result[i] = value
+            return result
+
+        observations = jax.tree.map(pad_leaf, self.observation_spec, *nodes.values())
         writes = replay.Patch(
-            indices(nodes), padded(nodes, obs_shape, obs_dtype),
+            indices(nodes), observations,
             indices(edges), padded(edges, (), np.uint8, 0),
             padded(edges, act_shape, act_dtype, 1),
             padded(edges, (), np.float32, 2),

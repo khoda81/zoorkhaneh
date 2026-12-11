@@ -76,7 +76,18 @@ def make_policy(observation_space: gym.spaces.Box, num_actions: int) -> Discrete
 
 The model factory receives the Gymnasium observation space, not just its shape.
 Use @typechecked to enforce the factory's annotated space type at runtime.
-The existing CLI still supports flat Box observations and discrete actions only.
+The CLI supports Box observations and nested Dict (string keys) / Tuple spaces
+with Box leaves, plus zero-based discrete actions. Replay stores a native-dtype
+PyTree with shared node indices, and the MLP embeds each leaf independently
+with a 64-wide SiLU projection and sums the embeddings. Ordinary Box models
+keep their existing architecture. Non-Box leaves need an environment adapter.
+64-bit leaves require JAX x64 support.
+
+The environment ID belongs to actor metadata and the launcher, not to the
+experience protocol or scheduler. The player and collector use the actor
+environment by default; `--env` overrides it with a warning and a space check.
+Loading an actor in the trainer likewise accepts `--initialization.env` as
+an optional override.
 Encoder and decoder each implement init(rng_key) and apply(params, ...).
 Single-example inputs use their natural shapes; batching is composed with
 jax.vmap. Do not mutate the policy definition while compiled operations
@@ -103,7 +114,8 @@ starts). Replay persistence is not implemented. Full learner checkpoints, optimi
 resume, built-in evaluation and W&B reporting are not implemented in the native
 runtime; the former Python-only implementation is available in Git history.
 
-Version 3 snapshots identify an importable model module and preserve the Box observation space (shape, dtype and bounds). Version 2 shape-only snapshots are still readable. Known native
+Version 4 snapshots preserve nested observation spaces. Version 3 Box snapshots
+retain their existing format (shape, dtype and bounds). Version 2 shape-only snapshots are still readable. Known native
 latent-q MLP (64,64) and CNN (256,256), both with latent_dim=1, have
 a version-1 compatibility path. Other legacy layouts require the old
 branch or explicit conversion. Only load trusted snapshots

@@ -1,4 +1,4 @@
-//! TCP experience transport v1. Only the trainer thread mutates replay.
+//! TCP experience transport v2. Only the trainer thread mutates replay.
 use std::io::{self, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{
@@ -8,38 +8,118 @@ use std::sync::{
 use std::thread;
 use crate::{Server, Wake};
 
-const MAGIC: &[u8] = b"ZKEX\x01";
+const MAGIC: &[u8] = b"ZKEX\x02";
 const MAX_CONNECTIONS: usize = 32;
 const MAX_OBSERVATION_BYTES: usize = 1024 * 1024;
 const QUEUE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
+struct Leaf {
+    offset: usize,
+    bytes: usize,
+    dtype: u8,
+}
+
+#[derive(Clone)]
 pub struct Schema {
     header: Vec<u8>,
     obs_bytes: usize,
+    leaves: Vec<Leaf>,
     num_actions: u32,
 }
 
+// Schema grammar: Box = 0,dtype:u8,rank:u8,dimensions:u32[];
+// Dict = 1,count:u16,(key_len:u16,key_utf8,child)*;
+// Tuple = 2,count:u16,child*. All integers little-endian.
+// Dtype codes match Python observation.DTYPES. No environment identifier.
+fn parse_node(input: &mut &[u8], leaves: &mut Vec<Leaf>, total: &mut usize,
+              depth: usize) -> io::Result<()> {
+    fn take<'a>(input: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
+        if input.len() < n { return Err(bad("truncated observation schema")); }
+        let (head, tail) = input.split_at(n);
+        *input = tail;
+        Ok(head)
+    }
+    fn u16(input: &mut &[u8]) -> io::Result<usize> {
+        Ok(u16::from_le_bytes(take(input, 2)?.try_into().unwrap()) as usize)
+    }
+    if depth > 64 { return Err(bad("observation tree too deep")); }
+    match take(input, 1)?[0] {
+        0 => {
+            let dtype = take(input, 1)?[0];
+            let width = match dtype {
+                0..=2 => 1usize,
+                3 | 4 | 7 => 2,
+                5 | 6 | 8 => 4,
+                9..=11 => 8,
+                _ => return Err(bad("unsupported observation dtype")),
+            };
+            let rank = take(input, 1)?[0];
+            let mut size = width;
+            for _ in 0..rank {
+                let d = u32::from_le_bytes(take(input, 4)?.try_into().unwrap()) as usize;
+                size = size.checked_mul(d).ok_or_else(|| bad("observation size overflow"))?;
+            }
+            let end = total.checked_add(size).ok_or_else(|| bad("observation size overflow"))?;
+            if size == 0 || end > MAX_OBSERVATION_BYTES {
+                return Err(bad("invalid observation size"));
+            }
+            leaves.push(Leaf { offset: *total, bytes: size, dtype });
+            *total = end;
+        }
+        kind @ (1 | 2) => {
+            let count = u16(input)?;
+            if count == 0 { return Err(bad("empty observation container")); }
+            let mut previous: Option<&[u8]> = None;
+            for _ in 0..count {
+                if kind == 1 {
+                    let len = u16(input)?;
+                    let key = take(input, len)?;
+                    if std::str::from_utf8(key).is_err() || previous.is_some_and(|p| p >= key) {
+                        return Err(bad("invalid or unsorted observation keys"));
+                    }
+                    previous = Some(key);
+                }
+                parse_node(input, leaves, total, depth + 1)?;
+            }
+        }
+        _ => return Err(bad("invalid observation schema tag")),
+    }
+    Ok(())
+}
+
 impl Schema {
-    pub fn new(env: &str, shape: &[usize], num_actions: u32) -> io::Result<Self> {
-        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "unsupported experience schema");
-        let elements = shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d)).ok_or_else(invalid)?;
-        let obs_bytes = elements.checked_mul(4).ok_or_else(invalid)?;
-        if obs_bytes == 0 || obs_bytes > MAX_OBSERVATION_BYTES
-            || shape.len() > u8::MAX as usize || env.len() > u16::MAX as usize
-            || num_actions == 0 || num_actions > i32::MAX as u32
-        {
-            return Err(invalid());
+    pub fn new(layout: &[u8], num_actions: u32) -> io::Result<Self> {
+        if layout.is_empty() || layout.len() > MAX_OBSERVATION_BYTES
+            || num_actions == 0 || num_actions > i32::MAX as u32 {
+            return Err(bad("unsupported experience schema"));
+        }
+        let mut input = layout;
+        let mut leaves = Vec::new();
+        let mut obs_bytes = 0;
+        parse_node(&mut input, &mut leaves, &mut obs_bytes, 0)?;
+        if !input.is_empty() || obs_bytes == 0 {
+            return Err(bad("invalid observation schema"));
         }
         let mut header = MAGIC.to_vec();
-        header.extend_from_slice(&(env.len() as u16).to_le_bytes());
-        header.extend_from_slice(env.as_bytes());
-        header.push(shape.len() as u8);
-        for &d in shape {
-            header.extend_from_slice(&(d as u32).to_le_bytes());
-        }
+        header.extend_from_slice(&(layout.len() as u32).to_le_bytes());
+        header.extend_from_slice(layout);
         header.extend_from_slice(&num_actions.to_le_bytes());
-        Ok(Self { header, obs_bytes, num_actions })
+        Ok(Self { header, obs_bytes, leaves, num_actions })
+    }
+
+    fn valid_observation(&self, observation: &[u8]) -> bool {
+        self.leaves.iter().all(|leaf| {
+            let bytes = &observation[leaf.offset..leaf.offset + leaf.bytes];
+            match leaf.dtype {
+                0 => bytes.iter().all(|&b| b <= 1),
+                7 => bytes.chunks_exact(2).all(|x|
+                    u16::from_le_bytes(x.try_into().unwrap()) & 0x7c00 != 0x7c00),
+                8 => bytes.chunks_exact(4).all(|x| f32::from_le_bytes(x.try_into().unwrap()).is_finite()),
+                9 => bytes.chunks_exact(8).all(|x| f64::from_le_bytes(x.try_into().unwrap()).is_finite()),
+                _ => true,
+            }
+        })
     }
 
     fn read_frame(&self, input: &mut impl Read, first: bool) -> io::Result<Option<Frame>> {
@@ -54,8 +134,8 @@ impl Schema {
             }
         }
         input.read_exact(&mut observation[1..])?;
-        if observation.chunks_exact(4).any(|x| !f32::from_le_bytes(x.try_into().unwrap()).is_finite()) {
-            return Err(bad("nonfinite observation"));
+        if !self.valid_observation(&observation) {
+            return Err(bad("invalid observation payload"));
         }
         let mut edge = [0];
         input.read_exact(&mut edge)?;
@@ -154,7 +234,7 @@ mod tests {
 
     #[test]
     fn framing_and_validation() {
-        let schema = Schema::new("env", &[2], 3).unwrap();
+        let schema = Schema::new(&[0, 8, 1, 2, 0, 0, 0], 3).unwrap();
         let mut bytes = vec![];
         bytes.extend_from_slice(&1f32.to_le_bytes());
         bytes.extend_from_slice(&2f32.to_le_bytes());
@@ -177,8 +257,21 @@ mod tests {
     }
 
     #[test]
+    fn mixed_dtype_schema_and_validation() {
+        // Tuple(uint8[3], float32 scalar), no padding or alignment bytes.
+        let schema = Schema::new(&[2, 2, 0, 0, 1, 1, 3, 0, 0, 0, 0, 8, 0], 2).unwrap();
+        assert_eq!(schema.obs_bytes, 7);
+        let mut payload = vec![255, 0, 127];
+        payload.extend_from_slice(&1f32.to_le_bytes());
+        assert!(schema.valid_observation(&payload));
+        payload[3..].copy_from_slice(&f32::NAN.to_le_bytes());
+        assert!(!schema.valid_observation(&payload));
+        assert!(Schema::new(&[0, 99, 0], 2).is_err());
+    }
+
+    #[test]
     fn real_tcp_connection_and_close() {
-        let schema = Schema::new("env", &[1], 2).unwrap();
+        let schema = Schema::new(&[0, 8, 1, 1, 0, 0, 0], 2).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::sync_channel(2);

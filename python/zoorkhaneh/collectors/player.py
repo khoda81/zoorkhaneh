@@ -6,8 +6,7 @@ from enum import StrEnum
 from queue import Empty, Full, Queue
 from threading import Event, Thread
 from time import monotonic
-
-import numpy as np
+from typing import Any
 
 from ..experience import Message, Transition
 
@@ -75,8 +74,8 @@ class Input:
 @dataclass(frozen=True, slots=True)
 class RecordedStep:
     index: int
-    observation: np.ndarray
-    next_observation: np.ndarray
+    observation: Any
+    next_observation: Any
     action: int
     reward: float
     terminated: bool

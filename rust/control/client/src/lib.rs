@@ -177,12 +177,12 @@ struct Io {
 impl Io {
     #[new]
     fn new(uri: String, database: String, experience_addr: &str, policy_addr: &str,
-           env_id: &str, shape: Vec<usize>, num_actions: u32, capacity: usize) -> PyResult<Self> {
+           layout: Vec<u8>, num_actions: u32, capacity: usize) -> PyResult<Self> {
         if capacity < 2 {
             return Err(pyo3::exceptions::PyValueError::new_err("replay capacity must be at least two"));
         }
         let (wake_read, wake) = Wake::pair()?;
-        let schema = Schema::new(env_id, &shape, num_actions)?;
+        let schema = Schema::new(&layout, num_actions)?;
         let experience = experience::listen(address(experience_addr)?, schema, capacity - 1, wake.clone())?;
         let policy = policy_http::listen(address(policy_addr)?)?;
         let target = Arc::new(AtomicU64::new(0));

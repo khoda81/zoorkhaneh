@@ -15,7 +15,7 @@ class Encoder(Protocol):
     embed_dim: int
 
     def init(self, rng_key: jax.Array) -> Any: ...
-    def apply(self, params: Any, obs: jax.Array) -> jax.Array: ...
+    def apply(self, params: Any, obs: Any) -> jax.Array: ...
 
 
 class Decoder(Protocol):
@@ -63,21 +63,21 @@ class DiscretePolicy:
         encoder_key, decoder_key = random.split(rng_key)
         return Parameters(self.encoder.init(encoder_key), self.decoder.init(decoder_key))
 
-    def action_values(self, params: Parameters, obs: jax.Array, latent: jax.Array) -> jax.Array:
+    def action_values(self, params: Parameters, obs: Any, latent: jax.Array) -> jax.Array:
         embedding = self.encoder.apply(params.encoder, obs)
         return self.decoder.apply(params.decoder, embedding, latent)
 
-    def act(self, params: Parameters, obs: jax.Array, latent: jax.Array) -> jax.Array:
+    def act(self, params: Parameters, obs: Any, latent: jax.Array) -> jax.Array:
         return self.action_values(params, obs, latent).argmax(-1).astype(jnp.int32)
 
     def sample_latents(self, rng_key: jax.Array, batch_shape: tuple[int, ...], dtype) -> jax.Array:
         return random.normal(rng_key, (*batch_shape, self.latent_dim), dtype=dtype)
 
-    def sample(self, params: Parameters, obs: jax.Array, rng_key: jax.Array) -> jax.Array:
-        return self.act(params, obs, self.sample_latents(rng_key, (), obs.dtype))
+    def sample(self, params: Parameters, obs: Any, rng_key: jax.Array) -> jax.Array:
+        return self.act(params, obs, self.sample_latents(rng_key, (), jnp.float32))
 
-    def sample_batch(self, params: Parameters, obs: jax.Array, rng_key: jax.Array) -> jax.Array:
-        latents = self.sample_latents(rng_key, (obs.shape[0],), obs.dtype)
+    def sample_batch(self, params: Parameters, obs: Any, rng_key: jax.Array) -> jax.Array:
+        latents = self.sample_latents(rng_key, (jax.tree.leaves(obs)[0].shape[0],), jnp.float32)
         return jax.vmap(self.act, in_axes=(None, 0, 0))(params, obs, latents)
 
     def evaluation_latents(self, dtype) -> jax.Array:
@@ -91,31 +91,31 @@ class DiscretePolicy:
         latents = random.normal(random.key(0), (8, self.latent_dim), dtype=dtype)
         return jnp.concatenate((latents, -latents), axis=0)
 
-    def evaluation_action_values(self, params: Parameters, obs: jax.Array) -> jax.Array:
+    def evaluation_action_values(self, params: Parameters, obs: Any) -> jax.Array:
         # Encode once, reuse the embedding across every latent.
         embedding = self.encoder.apply(params.encoder, obs)
         return jax.vmap(self.decoder.apply, in_axes=(None, None, 0))(
-            params.decoder, embedding, self.evaluation_latents(obs.dtype)
+            params.decoder, embedding, self.evaluation_latents(jnp.float32)
         )
 
-    def greedy(self, params: Parameters, obs: jax.Array) -> jax.Array:
+    def greedy(self, params: Parameters, obs: Any) -> jax.Array:
         return self.evaluation_action_values(params, obs).mean(0).argmax(-1).astype(jnp.int32)
 
     def residual(
-        self, params: Parameters, obs: jax.Array, action: jax.Array,
-        reward: jax.Array, bootstrap: jax.Array, next_obs: jax.Array,
+        self, params: Parameters, obs: Any, action: jax.Array,
+        reward: jax.Array, bootstrap: jax.Array, next_obs: Any,
         latent: jax.Array, gamma: float,
     ) -> jax.Array:
         action_values, next_action_values = jax.vmap(
             self.action_values, in_axes=(None, 0, None)
-        )(params, jnp.stack((obs, next_obs)), latent)
+        )(params, jax.tree.map(lambda a, b: jnp.stack((a, b)), obs, next_obs), latent)
         return reward + gamma * jnp.where(bootstrap, next_action_values.max(), 0.0) - action_values[action]
 
     def loss(
         self, params: Parameters, batch: TemporalBatch, rng_key: jax.Array, gamma: float,
     ) -> jax.Array:
         # One latent per window; adjacent residuals reuse the same node values.
-        latents = self.sample_latents(rng_key, (batch.obs.shape[0],), batch.obs.dtype)
+        latents = self.sample_latents(rng_key, (batch.edge.shape[0],), jnp.float32)
 
         def window(obs, latent):
             return jax.vmap(self.action_values, in_axes=(None, 0, None))(params, obs, latent)

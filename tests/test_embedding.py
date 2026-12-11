@@ -192,13 +192,15 @@ def test_native_io_policy_and_experience(trainer_args):
 
     from scripts.build_native import load_native
     from zoorkhaneh.collectors.stream import ExperienceStream
+    from zoorkhaneh.observation import ObservationCodec
     from zoorkhaneh.experience import Message, Transition
 
     native = load_native()
     engine, env_id, _ = create_trainer(trainer_args)
     spec = engine.policy.spec
+    codec = ObservationCodec(spec.storage_spec())
     io = native.Io("http://127.0.0.1:1", "test", "127.0.0.1:0", "127.0.0.1:0",
-                   env_id, spec.obs_shape, spec.num_actions, engine.replay.capacity)
+                   codec.schema, spec.num_actions, engine.replay.capacity)
     policy_url = f"http://{io.policy_address()}/policy"
     address = io.experience_address()
     worker = PolicyWorker(
@@ -211,7 +213,7 @@ def test_native_io_policy_and_experience(trainer_args):
         # HTTP policy service operates without the learner entering its loop.
         snapshot = actor_io.download(policy_url, jax.devices("cpu")[0])
         assert snapshot.snapshot.version == 0
-        with ExperienceStream(address, env_id, spec.obs_shape, spec.num_actions) as source:
+        with ExperienceStream(address, codec, spec.num_actions) as source:
             obs = np.zeros(spec.obs_shape, np.float32)
             source.send(Message(obs))
             source.send(Message(obs, Transition(1, 2.5, False)))

@@ -134,3 +134,31 @@ def test_download_uses_existing_snapshot_format(monkeypatch):
     assert loaded.env == "CartPole-v1" and loaded.snapshot.version == 17
     for actual, expected in zip(jax.tree.leaves(loaded.snapshot.actor), jax.tree.leaves(params)):
         np.testing.assert_array_equal(actual, expected)
+
+
+def test_structured_actor_metadata_and_environment_override():
+    from types import SimpleNamespace
+    from zoorkhaneh.model import actor_environment
+    from zoorkhaneh.observation import ObservationCodec
+
+    space = gym.spaces.Dict({
+        "image": gym.spaces.Box(0, 255, (2, 2), np.uint8),
+        "state": gym.spaces.Tuple((gym.spaces.Box(-1, 1, (3,), np.float32),)),
+    })
+    spec = ModelSpec.from_space("zoorkhaneh.models.mlp", space, 2)
+    cpu = jax.devices("cpu")[0]
+    with jax.default_device(cpu):
+        policy = spec.build()
+        params = policy.init(jax.random.key(42))
+        loaded = actor_io.loads(actor_io.dumps("original-v0", spec,
+                               collector.ActorSnapshot(17, params)), cpu)
+        assert loaded.model == spec and hash(loaded.model) == hash(spec)
+        assert loaded.model.observation_space() == space
+        codec = ObservationCodec(spec.storage_spec())
+        obs = codec.normalize(space.sample())
+        assert int(policy.greedy(params, obs)) == int(loaded.model.build().greedy(loaded.snapshot.actor, obs))
+        with pytest.warns(UserWarning, match="overriding actor environment"):
+            assert actor_environment(loaded.env, "new-v0") == "new-v0"
+        spec.validate_environment(SimpleNamespace(observation_space=space, action_space=gym.spaces.Discrete(2)))
+        with pytest.raises(ValueError, match="spaces do not match"):
+            spec.validate_environment(SimpleNamespace(observation_space=space, action_space=gym.spaces.Discrete(3)))

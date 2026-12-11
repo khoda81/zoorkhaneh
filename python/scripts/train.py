@@ -31,6 +31,7 @@ from scripts.build_native import load_native
 class LoadActor:
     """Load an existing trusted actor snapshot."""
     path: Path
+    env: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
@@ -73,7 +74,8 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     from zoorkhaneh.engine import replay
     from zoorkhaneh.engine.replay_runtime import HeadReplay
     from zoorkhaneh.engine.trainer import Policy, Trainer
-    from zoorkhaneh.model import ModelSpec
+    from zoorkhaneh.model import ModelSpec, actor_environment
+    from zoorkhaneh.observation import ObservationCodec
     from zoorkhaneh.rng import resolve_seed
 
     args = replace(args, seed=resolve_seed(args.seed))
@@ -83,17 +85,22 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     initialization = args.initialization
     if isinstance(initialization, LoadActor):
         source = actor_io.load(initialization.path, cpu)
-        env_id, spec = source.env, source.model
+        env_id, spec = actor_environment(source.env, initialization.env), source.model
+        if initialization.env is not None:
+            env = gym.make(env_id)
+            try:
+                spec.validate_environment(env)
+            finally:
+                env.close()
         definition = spec.build()
         params = jax.device_put(source.snapshot.actor, device)
     else:
         env_id = initialization.env
         env = gym.make(env_id)
         try:
-            if (not isinstance(env.observation_space, gym.spaces.Box)
-                    or not isinstance(env.action_space, gym.spaces.Discrete)
+            if (not isinstance(env.action_space, gym.spaces.Discrete)
                     or env.action_space.start != 0):
-                raise ValueError("native trainer requires Box observations and zero-based discrete actions")
+                raise ValueError("native trainer requires zero-based discrete actions")
             spec = ModelSpec.from_space(initialization.model, env.observation_space, int(env.action_space.n))
         finally:
             env.close()
@@ -102,9 +109,12 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
             init_key = jax.random.fold_in(jax.random.key(args.seed), 1)
             params = definition.init(init_key)
 
+    observation_spec = spec.storage_spec()
+    # Reject unsupported wire dtypes/shapes before opening the server.
+    ObservationCodec(observation_spec).header(spec.num_actions)
     optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
     with jax.default_device(device):
-        storage = replay.flat_init(args.capacity, spec.obs_shape, (), np.int32)
+        storage = replay.flat_init(args.capacity, observation_spec, (), np.int32)
         trainer = Trainer(
             Policy(spec, definition, params), optimizer, optimizer.init(params),
             HeadReplay(storage,
@@ -120,13 +130,18 @@ def main() -> None:
     native = load_native()
     trainer, env_id, config = create_trainer(config)
     from zoorkhaneh.engine.scheduler import run
+    from zoorkhaneh import actor_io
+    from zoorkhaneh.collectors.gymnasium import ActorSnapshot
+    from zoorkhaneh.observation import ObservationCodec
 
     spec = trainer.policy.spec
     io = None
     try:
         io = native.Io(config.uri, config.database, config.experience_addr, config.policy_addr,
-                       env_id, spec.obs_shape, spec.num_actions, trainer.replay.capacity)
-        run(trainer, io, config, env_id, native.PolicyBytes)
+                       ObservationCodec(spec.storage_spec()).schema, spec.num_actions, trainer.replay.capacity)
+        run(trainer, io, config,
+            lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params)),
+            native.PolicyBytes)
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)
         raise SystemExit(130) from None

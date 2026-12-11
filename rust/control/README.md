@@ -133,7 +133,7 @@ occupancy-aware sampler. --capacity means total capacity. Replay is populated
 only through live ingestion; saving and loading are deferred.
 
 
-## TCP experience ingestion (v1)
+## TCP experience ingestion (v2)
 
 The daemon listens on 127.0.0.1:8081 by default. Override with
 ZOORKHANEH_EXPERIENCE_ADDR if needed. This is a trusted local prototype:
@@ -161,17 +161,26 @@ as the running trainer.
 Each TCP connection is one logical stream. The trainer sends this schema
 once on connection, in order (all integers little-endian):
 
-    magic: b"ZKEX\\x01" (5 bytes)
-    environment: u16 byte length followed by UTF-8 bytes
-    observation shape: u8 rank followed by rank u32 dimensions
+    magic: b"ZKEX\x02" (5 bytes)
+    layout byte length: u32
+    observation layout: recursive binary tree (see below)
     discrete action count: u32
 
-The client compares against its own schema, then sends one byte 1 to
-accept (otherwise close). v1 fixes the observation dtype to float32
-little-endian, C-contiguous, and action dtype to scalar int32. Each
-subsequent message contains:
+Layout node tags:
 
-    observation: product(shape) * 4 bytes
+    Box:   u8 0, dtype u8, rank u8, rank * u32 dimensions
+    Dict:  u8 1, child count u16, (key byte length u16, UTF-8 key, child)*
+    Tuple: u8 2, child count u16, child*
+
+Dict keys are sorted lexicographically; Tuple children retain position.
+Dtype codes 0 through 11 are bool, uint8, int8, uint16, int16, uint32,
+int32, float16, float32, float64, uint64, int64. The JAX runtime must support
+all requested dtypes. The client compares the complete layout and action count,
+then sends one byte 1 to accept (otherwise closes). No environment identifier
+is sent. Every message contains the following fixed-width payload, with no
+per-leaf headers or padding:
+
+    observation: concatenated C-order little-endian leaves
     edge: u8 (0 = unlink, 2 = terminal, 3 = bootstrappable)
     if edge != 0: action i32, immediate reward f32
 
@@ -222,7 +231,8 @@ Use --actor-path actor.npz to watch a local snapshot instead, or --policy-url
 for a nondefault trainer. Omit --sample for greedy evaluation.
 
 The player replaces view.py and record.py. It requires a policy (live or local),
-a zero-based discrete action space, Box observations, and rgb_array rendering.
+a zero-based discrete action space, Box or nested Dict/Tuple observations with
+Box leaves, and rgb_array rendering.
 Default action bindings are available for the bundled classic-control,
 LunarLander and CarRacing environments. Override them with, for example,
 `--keys '{"a": 1, "d": 2, "w": 3, "s": 4}'` (native integer actions).
@@ -245,7 +255,12 @@ never blocks the simulation; overflow or network failure can discard steps.
 After any skipped/dropped step, reset or reconnect, the worker sends a fresh
 Unlink observation before the next recorded transition. Pausing simulation or
 toggling recording without stepping does not break linkage. Pending accepted
-steps may still drain after recording is switched off. No schema changes.
+steps may still drain after recording is switched off.
+
+Both collectors and player accept `--env` to override the actor environment.
+Different IDs warn; incompatible observation/action spaces are rejected.
+Experience protocol v2 requires rebuilding the native extension and restarting
+producers. It does not change the SpacetimeDB module schema.
 
 
 The HTTP response is an existing inference NPZ snapshot, encoded in memory.

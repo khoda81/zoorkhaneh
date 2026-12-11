@@ -20,7 +20,28 @@ class IdentityEncoder:
         return ()
 
     def apply(self, params, obs):
-        return obs.reshape(-1)
+        return jnp.asarray(obs, jnp.float32).reshape(-1)
+
+
+@dataclass(frozen=True)
+class SumEncoder:
+    """Independent nonlinear leaf embeddings summed in a common space."""
+
+    shapes: tuple[tuple[int, ...], ...]
+    embed_dim: int
+
+    def init(self, rng_key):
+        params = []
+        for key, shape in zip(random.split(rng_key, len(self.shapes)), self.shapes, strict=True):
+            size = prod(shape)
+            limit = (6 / size) ** .5
+            weights = random.uniform(key, (size, self.embed_dim), minval=-limit, maxval=limit)
+            params.append((weights, jnp.zeros(self.embed_dim, jnp.float32)))
+        return tuple(params)
+
+    def apply(self, params, obs):
+        return sum(jax.nn.silu(jnp.asarray(x, jnp.float32).reshape(-1) @ w + b)
+                   for x, (w, b) in zip(jax.tree.leaves(obs), params, strict=True))
 
 
 @dataclass(frozen=True)
@@ -53,7 +74,7 @@ class CNNEncoder:
         return tuple(layers)
 
     def apply(self, params, obs):
-        image = obs.reshape(1, self.side, self.side, 1)
+        image = jnp.asarray(obs, jnp.float32).reshape(1, self.side, self.side, 1)
         for weights, bias in params:
             image = jax.nn.silu(jax.lax.conv_general_dilated(
                 image, weights, (2, 2), "SAME",

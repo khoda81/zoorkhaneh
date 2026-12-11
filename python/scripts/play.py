@@ -17,7 +17,7 @@ class PlayConfig:
     actor_path: str | None = None
     policy_url: str | None = None
     address: str = "127.0.0.1:8081"
-    # Optional expected environment, checked against the actor's metadata.
+    # Optional override; checked against the actor's spaces.
     env: str | None = None
     keys: str | None = None
     fps: PositiveInt | None = None
@@ -73,10 +73,11 @@ def key_mapping(env_id, args, pygame, space):
 
 class PolicySource:
     """One latest compatible CPU snapshot; refresh never blocks the window."""
-    def __init__(self, load, initial, interval):
+    def __init__(self, load, initial, interval, env_override=None):
         self._load = load
         self._latest = initial
         self._interval = interval
+        self._env_override = env_override
         self._lock = Lock()
         self._stop = Event()
         self._error = None
@@ -98,9 +99,12 @@ class PolicySource:
                 new = self._load()
                 with self._lock:
                     if new is not None:
-                        if (new.env != self._latest.env or
+                        if ((self._env_override is None and new.env != self._latest.env) or
                                 not new.model.compatible(self._latest.model)):
                             raise ValueError("policy environment or architecture changed; restart player")
+                        if self._env_override is not None and new.env != self._latest.env:
+                            from zoorkhaneh.model import actor_environment
+                            actor_environment(new.env, self._env_override)
                         self._latest = new
                     self._error = None
             except Exception as exc:
@@ -137,8 +141,7 @@ class Actor:
         self.device = device
 
     def act(self, obs):
-        import numpy as np
-        x = self.jax.device_put(np.asarray(obs, np.float32), self.device)
+        x = self.jax.device_put(obs, self.device)
         if self.args.latent_per_episode:
             return int(self._sample(self.params, x, self.episode_key))
         if self.args.sample:
@@ -172,11 +175,12 @@ def main():
     args = parse_config(PlayConfig)
     import gymnasium as gym
     import jax
-    import numpy as np
     import pygame
     from zoorkhaneh import actor_io
     from zoorkhaneh.collectors.player import Input, RecordedStep, Recorder, Recording
     from zoorkhaneh.collectors.stream import ExperienceStream
+    from zoorkhaneh.model import actor_environment
+    from zoorkhaneh.observation import ObservationCodec
     from zoorkhaneh.rng import resolve_seed, spawn_seeds
 
     seed = resolve_seed(args.seed)
@@ -211,38 +215,30 @@ def main():
         while not path.exists():
             sleep(.25)
     initial = load()
-    if args.env is not None and args.env != initial.env:
-        raise ValueError("--env does not match policy environment")
-    env = gym.make(initial.env, render_mode="rgb_array")
+    env_id = actor_environment(initial.env, args.env)
+    env = gym.make(env_id, render_mode="rgb_array")
     source = recorder = None
     try:
-        if not isinstance(env.observation_space, gym.spaces.Box):
-            raise ValueError("player requires Box observations")
-        if not isinstance(env.action_space, gym.spaces.Discrete) or env.action_space.start != 0:
-            raise ValueError("player requires zero-based discrete actions")
-        if (env.observation_space.shape != initial.model.obs_shape or
-                env.action_space.n != initial.model.num_actions):
-            raise ValueError("environment and policy spaces do not match")
+        initial.model.validate_environment(env)
+        codec = ObservationCodec(initial.model.storage_spec())
         pygame.init()
         pygame.display.set_mode((800, 700), pygame.RESIZABLE, vsync=0)
-        pygame.display.set_caption(f"Zoorkhaneh — {initial.env}")
+        pygame.display.set_caption(f"Zoorkhaneh — {env_id}")
         pygame.key.set_repeat()
         font = pygame.font.Font(None, 24)
         clock = pygame.time.Clock()
         fps = args.fps or env.metadata.get("render_fps") or 30
         turbo = False
-        controls = Input(key_mapping(initial.env, args, pygame, env.action_space), args.paused)
+        controls = Input(key_mapping(env_id, args, pygame, env.action_space), args.paused)
         actor = Actor(jax, initial, device, actor_seed, args)
         obs, _ = env.reset(seed=env_seed)
         frame = env.render()
         if frame is None:
             raise ValueError("environment did not return an rgb_array frame")
-        source = PolicySource(load, initial, 1.0 if path is None else .25)
-        shape = env.observation_space.shape
+        source = PolicySource(load, initial, 1.0 if path is None else .25, args.env)
         num_actions = int(env.action_space.n)
         recorder = Recorder(lambda: ExperienceStream(
-            args.address, initial.env, shape, num_actions, timeout=2),
-            int(np.prod(shape)) * 4)
+            args.address, codec, num_actions, timeout=2), codec.nbytes)
         recording = Recording(args.recording)
         score = reward = 0.0
         last_return = None
@@ -285,10 +281,10 @@ def main():
             if advance:
                 capture = recording.includes(override is not None)
                 # Own the pre-step observation even if the environment reuses its arrays.
-                previous = np.array(obs, dtype=np.float32, copy=True) if capture else None
+                previous = codec.copy(obs) if capture else None
                 if override is None:
                     start = perf_counter()
-                    action = actor.act(obs)
+                    action = actor.act(codec.normalize(obs))
                     latency = (perf_counter() - start) * 1000
                     last_action = f"actor · {action}"
                 else:
@@ -298,7 +294,7 @@ def main():
                 obs, reward, terminated, truncated, _ = env.step(action)
                 score += float(reward)
                 if capture:
-                    recorder.offer(RecordedStep(index, previous, np.array(obs, dtype=np.float32, copy=True),
+                    recorder.offer(RecordedStep(index, previous, codec.copy(obs),
                                                 action, float(reward), bool(terminated), bool(truncated)))
                 index += 1
                 if terminated or truncated:

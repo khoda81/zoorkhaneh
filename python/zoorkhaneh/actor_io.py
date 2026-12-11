@@ -24,7 +24,11 @@ class ActorFile(NamedTuple):
 
 
 def _write(file: BinaryIO, env: str, model: ModelSpec, snapshot: collector.ActorSnapshot) -> None:
-    metadata = {"format": 3, "env": env, "model": asdict(model), "version": snapshot.version}
+    spec = asdict(model)
+    if model.obs_tree is None:
+        spec.pop("obs_tree")
+    metadata = {"format": 4 if model.obs_tree is not None else 3,
+                "env": env, "model": spec, "version": snapshot.version}
     arrays = [np.asarray(x) for x in jax.tree.leaves(snapshot.actor)]
     np.savez(file, *arrays, metadata=np.asarray(json.dumps(metadata)))
 
@@ -59,7 +63,7 @@ def _layout(model: ModelSpec, cpu: jax.Device):
 
 def load(
     path: str | Path | BinaryIO, cpu: jax.Device, *,
-    observation_space: gym.spaces.Box | None = None,
+    observation_space: gym.Space | None = None,
 ) -> ActorFile:
     """Only load trusted files: model module names refer to executable Python."""
     with np.load(path, allow_pickle=False) as archive:
@@ -67,12 +71,12 @@ def load(
         spec = metadata["model"]
         if metadata["format"] == 1:
             model = ModelSpec(legacy_module(spec), (spec["obs_dim"],), spec["action_dim"])
-        elif metadata["format"] in (2, 3):
+        elif metadata["format"] in (2, 3, 4):
             model = ModelSpec.from_dict(spec)
         else:
             raise ValueError("unsupported actor snapshot format")
-        if observation_space is not None and model.obs_low is None:
-            if model.obs_shape != observation_space.shape:
+        if observation_space is not None and model.obs_tree is None and model.obs_low is None:
+            if not isinstance(observation_space, gym.spaces.Box) or model.obs_shape != observation_space.shape:
                 raise ValueError("legacy actor observation shape mismatch")
             model = ModelSpec.from_space(model.module, observation_space, model.num_actions)
         leaves, tree = _layout(model, cpu)

@@ -8,7 +8,7 @@ FlatReplay has no device-side writer state.
 from __future__ import annotations
 
 from functools import partial
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -47,7 +47,7 @@ __all__ = [
 
 
 class Storage[A = jax.Array](NamedTuple):
-    obs: A
+    obs: Any
     act: A
     reward: A
 
@@ -63,7 +63,7 @@ type Memory = FlatReplay[jax.Array] | FlatReplay[jax.Ref]
 class Patch[A = jax.Array](NamedTuple):
     """Unique final writes; capacity is the out-of-bounds padding index."""
     nodes: A
-    obs: A
+    obs: Any
     sources: A
     edge: A
     act: A
@@ -71,15 +71,19 @@ class Patch[A = jax.Array](NamedTuple):
 
 
 def flat_init(
-    capacity: int, observation_shape: tuple[int, ...],
+    capacity: int, observation_shape: Any,
     action_shape: tuple[int, ...] = (), action_dtype: DTypeLike = jnp.float32,
     observation_dtype: DTypeLike = jnp.float32,
 ) -> FlatReplay:
     if not 2 <= capacity < 2**31:
         raise ValueError("capacity must be in [2, 2**31)")
+    # Retain the shape-only convenience API for a single Box.
+    if isinstance(observation_shape, tuple) and all(isinstance(d, int) for d in observation_shape):
+        observation_shape = jax.ShapeDtypeStruct(observation_shape, observation_dtype)
+    obs = jax.tree.map(lambda x: jnp.zeros((capacity, *x.shape), x.dtype), observation_shape)
     return FlatReplay(
         jnp.zeros(capacity, jnp.uint8),
-        Storage(jnp.zeros((capacity, *observation_shape), observation_dtype),
+        Storage(obs,
                 jnp.zeros((capacity, *action_shape), action_dtype),
                 jnp.zeros(capacity, jnp.float32)),
     )
@@ -90,7 +94,7 @@ def patch(memory: FlatReplay, writes: Patch) -> FlatReplay:
     e, s = memory
     return FlatReplay(
         e.at[writes.sources].set(writes.edge, mode="drop"),
-        Storage(s.obs.at[writes.nodes].set(writes.obs, mode="drop"),
+        Storage(jax.tree.map(lambda x, y: x.at[writes.nodes].set(y, mode="drop"), s.obs, writes.obs),
                 s.act.at[writes.sources].set(writes.act, mode="drop"),
                 s.reward.at[writes.sources].set(writes.reward, mode="drop")),
     )
@@ -102,14 +106,15 @@ def patch_ref(memory: FlatReplay[jax.Ref], writes: Patch) -> None:
     # underlying values to support the same padded patch representation.
     e, s = memory
     e[...] = e[...].at[writes.sources].set(writes.edge, mode="drop")
-    s.obs[...] = s.obs[...].at[writes.nodes].set(writes.obs, mode="drop")
+    for ref, values in zip(jax.tree.leaves(s.obs), jax.tree.leaves(writes.obs), strict=True):
+        ref[...] = ref[...].at[writes.nodes].set(values, mode="drop")
     s.act[...] = s.act[...].at[writes.sources].set(writes.act, mode="drop")
     s.reward[...] = s.reward[...].at[writes.sources].set(writes.reward, mode="drop")
 
 
 def as_refs(memory: Memory):
     """Convert the ring to mutable buffers on the observation storage device."""
-    device = memory.storage.obs.device
+    device = memory.edge.device
     # Uncommitted arrays can migrate to the ambient default device when
     # converted to refs. Pin every leaf, including edge metadata.
     with jax.default_device(device):
@@ -126,7 +131,7 @@ def snapshot_refs(memory: Memory):
 def gather(memory: Memory, indices: jax.Array) -> TemporalBatch:
     edge, s = memory
     sources = indices[:, :-1]
-    return TemporalBatch(s.obs[indices], s.act[sources], s.reward[sources], edge[sources])
+    return TemporalBatch(jax.tree.map(lambda x: x[indices], s.obs), s.act[sources], s.reward[sources], edge[sources])
 
 
 @partial(jax.jit, static_argnames=("batch_size", "temporal_size"))

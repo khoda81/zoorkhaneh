@@ -10,17 +10,20 @@ from typing import Any
 
 import jax
 
+from ..observation import ObservationCodec
 
-def stage_experience(replay, frames: list[tuple[int, bytes | None, int, int, float]]) -> None:
+
+def stage_experience(replay, frames: list[tuple[int, bytes | None, int, int, float]], codec=None) -> None:
     """Decode ordered TCP events and stage their upload without applying it."""
     import numpy as np
 
     from zoorkhaneh.experience import Message, Transition
 
-    shape = replay.storage.storage.obs.shape[1:]
+    if codec is None:
+        codec = ObservationCodec(replay.observation_spec)
     replay.stage(
         (stream, None if obs is None else
-         Message(np.frombuffer(obs, dtype="<f4").reshape(shape),
+         Message(codec.decode(obs),
                  None if edge == 0 else Transition(np.int32(action), np.float32(reward), edge == 2)))
         for stream, obs, edge, action, reward in frames
     )
@@ -135,6 +138,7 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
     last_target = None
     last_counters = None
     started = monotonic_ns()
+    codec = None
 
     while True:
         # Clear the wakeup socket before examining ingress. Any later
@@ -144,7 +148,9 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
         committed = replay.commit_ready()
         frames = io.drain_experience() if replay.can_stage else []
         if frames:
-            stage_experience(replay, frames)
+            if codec is None:
+                codec = ObservationCodec(replay.observation_spec)
+            stage_experience(replay, frames, codec)
             committed |= replay.commit_ready()
 
         submitted = completed + (in_flight.count if in_flight is not None else 0)
@@ -184,14 +190,10 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
             wait()
 
 
-def run(trainer, io, config, env_id, wrap_bytes):
-    from zoorkhaneh import actor_io
-    from zoorkhaneh.collectors.gymnasium import ActorSnapshot
-
-    spec = trainer.policy.spec
+def run(trainer, io, config, serialize, wrap_bytes):
     policy = PolicyWorker(
         io, (0, trainer.policy.params),
-        lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params)),
+        serialize,
         wrap_bytes,
     )
     mailbox = Latest()

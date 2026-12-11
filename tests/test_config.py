@@ -79,10 +79,10 @@ def test_new_entrypoint_configs():
     assert isinstance(fresh.initialization, CreateActor)
     with pytest.raises(SystemExit):
         parse_config(TrainerConfig, shared)
-    with pytest.raises(SystemExit):
-        parse_config(TrainerConfig, [*shared, "initialization:load-actor",
-                                    "--initialization.path", "actor.npz",
-                                    "--initialization.env", "CartPole-v1"])
+    override = parse_config(TrainerConfig, [*shared, "initialization:load-actor",
+                                           "--initialization.path", "actor.npz",
+                                           "--initialization.env", "CartPole-v1"])
+    assert override.initialization.env == "CartPole-v1"
     assert args.mutable_replay
     assert args.temporal_size == 1 and args.device is None
     with pytest.raises(ValidationError):

@@ -1,9 +1,8 @@
 import socket
 import struct
-import sys
 import threading
-from types import ModuleType
 
+import jax
 import numpy as np
 import pytest
 from zoorkhaneh.collectors.stream import ExperienceStream, _read_exact
@@ -12,7 +11,8 @@ from zoorkhaneh.engine.replay_runtime import HeadReplay
 from zoorkhaneh.engine.scheduler import stage_experience
 from zoorkhaneh.experience import Message, Transition
 
-from scripts import record
+from zoorkhaneh.observation import ObservationCodec
+from zoorkhaneh.collectors.player import Recorder, RecordedStep
 
 
 def test_wire_decode_and_ordered_close():
@@ -45,83 +45,84 @@ def test_tcp_sender_framing():
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     received = []
+    codec = ObservationCodec(jax.ShapeDtypeStruct((2,), np.float32))
 
     def server():
         with listener:
             conn, _ = listener.accept()
             with conn:
-                conn.sendall(b"ZKEX\x01" + struct.pack("<H", 3) + b"env"
-                             + struct.pack("<BII", 1, 2, 3))
+                conn.sendall(codec.header(3))
                 received.append(_read_exact(conn, 1 + 9 + 17))
                 received.append(conn.recv(1))
 
     thread = threading.Thread(target=server, daemon=True)
     thread.start()
-    with ExperienceStream(listener.getsockname(), "env", (2,), 3) as client:
+    with ExperienceStream(listener.getsockname(), codec, 3) as client:
         with pytest.raises(ValueError, match="first message"):
-            client.send(Message([1, 2], Transition(1, 3, False)))
-        client.send(Message([1, 2]))
+            client.send(Message(np.array([1, 2], np.float32), Transition(1, 3, False)))
+        client.send(Message(np.array([1, 2], np.float32)))
         with pytest.raises(ValueError, match="invalid action"):
-            client.send(Message([3, 4], Transition(3, 3, False)))
-        client.send(Message([3, 4], Transition(2, -5, True)))
+            client.send(Message(np.array([3, 4], np.float32), Transition(3, 3, False)))
+        client.send(Message(np.array([3, 4], np.float32), Transition(2, -5, True)))
     thread.join(timeout=5)
     assert not thread.is_alive()
     assert received == [b"\x01" + struct.pack("<ffBffBif", 1, 2, 0, 3, 4, 2, 2, -5), b""]
 
 
-def test_recorder_streams_before_the_window_closes(monkeypatch):
-    env = "MountainCar-v0"
-    obs = np.array([[-1, 0], [-0.75, 0], [-0.5, 0], [-0.25, 0], [0, 0]], np.float32)
-    expected = b"".join(
-        [
-            b"\x01",
-            struct.pack("<ffB", *obs[0], 0),
-            struct.pack("<ffBif", *obs[1], 3, 0, 1),
-            struct.pack("<ffBif", *obs[2], 3, 1, 2),
-            struct.pack("<ffB", *obs[2], 0),
-            struct.pack("<ffBif", *obs[3], 2, 2, 3),
-            struct.pack("<ffB", *obs[4], 0),
-            struct.pack("<ffBif", *obs[0], 3, 0, 4),
-        ]
-    )
+def test_recorder_streams_before_close():
+    codec = ObservationCodec(jax.ShapeDtypeStruct((2,), np.float32))
+    obs = np.array([[-1, 0], [-.75, 0], [-.5, 0]], np.float32)
+    expected = b"\x01" + struct.pack("<ffBffBifffBif", *obs[0], 0,
+                                     *obs[1], 3, 0, 1., *obs[2], 2, 1, 2.)
     received = []
-    sent_while_playing = threading.Event()
-
-    def play(_env, *, callback, **_options):
-        callback((obs[0], {}), obs[1], 0, 1, False, False, {})
-        callback(obs[1], obs[2], 1, 2, False, True, {})
-        callback((obs[2], {}), obs[3], 2, 3, True, False, {})
-        callback(obs[4], obs[0], 0, 4, False, False, {})
-        assert sent_while_playing.wait(timeout=5)
-
-    play_module = ModuleType("gymnasium.utils.play")
-    play_module.play = play
-    monkeypatch.setitem(sys.modules, play_module.__name__, play_module)
+    delivered = threading.Event()
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(5)
-        host, port = listener.getsockname()
 
         def server():
             conn, _ = listener.accept()
             with conn:
                 conn.settimeout(5)
-                conn.sendall(
-                    b"ZKEX\x01" + struct.pack("<H", len(env)) + env.encode()
-                    + struct.pack("<BII", 1, 2, 3)
-                )
+                conn.sendall(codec.header(3))
                 received.append(_read_exact(conn, len(expected)))
-                sent_while_playing.set()
+                delivered.set()
                 received.append(conn.recv(1))
 
-        argv = ["record", "--env", env, "--address", f"{host}:{port}"]
-        monkeypatch.setattr(sys, "argv", argv)
         thread = threading.Thread(target=server, daemon=True)
         thread.start()
-        record.main()
+        recorder = Recorder(lambda: ExperienceStream(listener.getsockname(), codec, 3, timeout=2), codec.nbytes)
+        try:
+            assert recorder.offer(RecordedStep(0, obs[0], obs[1], 0, 1., False, False))
+            assert recorder.offer(RecordedStep(1, obs[1], obs[2], 1, 2., True, False))
+            assert delivered.wait(5)
+        finally:
+            recorder.close()
         thread.join(timeout=5)
-
     assert not thread.is_alive()
     assert received == [expected, b""]
 
+
+def test_equal_size_incompatible_schema_rejected():
+    codec = ObservationCodec({"a": jax.ShapeDtypeStruct((4,), np.uint8)})
+    other = ObservationCodec({"b": jax.ShapeDtypeStruct((), np.float32)})
+    assert codec.nbytes == other.nbytes
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        received = []
+
+        def server():
+            conn, _ = listener.accept()
+            with conn:
+                conn.settimeout(5)
+                conn.sendall(other.header(2))
+                received.append(conn.recv(1))
+
+        thread = threading.Thread(target=server, daemon=True)
+        thread.start()
+        with pytest.raises(ValueError, match="incompatible experience schema"):
+            ExperienceStream(listener.getsockname(), codec, 2, timeout=2)
+        thread.join(5)
+    assert received == [b""]

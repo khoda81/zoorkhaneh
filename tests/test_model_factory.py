@@ -9,7 +9,6 @@ from zoorkhaneh.models import carracing, mlp
 @pytest.mark.parametrize("space", [
     gym.spaces.Discrete(4),
     gym.spaces.MultiDiscrete([2, 3]),
-    gym.spaces.Dict({"obs": gym.spaces.Box(-1, 1, (4,))}),
     (1024,),
 ])
 def test_model_factory_rejects_incompatible_space(factory, space):
@@ -26,3 +25,10 @@ def test_model_factory_checks_num_actions(factory):
 @pytest.mark.parametrize("factory", [mlp.make_policy, carracing.make_policy])
 def test_model_factory_accepts_box(factory):
     assert factory(gym.spaces.Box(0, 1, (1024,)), 5).num_actions == 5
+
+
+def test_structured_space_supported_by_mlp_only():
+    space = gym.spaces.Dict({"obs": gym.spaces.Box(-1, 1, (4,))})
+    assert mlp.make_policy(space, 5).encoder.embed_dim == 64
+    with pytest.raises(TypeCheckError, match="observation_space"):
+        carracing.make_policy(space, 5)

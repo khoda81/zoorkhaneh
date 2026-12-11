@@ -11,6 +11,7 @@ from zoorkhaneh.config import CONFIG, PositiveFinite, Seed, parse_config
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
 class CollectConfig:
+    env: str | None = None
     policy_url: str = "http://127.0.0.1:8080/policy"
     address: str = "127.0.0.1:8081"
     envs: PositiveInt = 1
@@ -19,17 +20,18 @@ class CollectConfig:
     seed: Seed | None = None
 
 
-def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=None):
+def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=None, codec=None):
     """Batch inference across environments; each owns its independent stream."""
     import jax
     import numpy as np
     from zoorkhaneh.experience import Message, Transition
 
     infer = jax.jit(policy.sample_batch)
+    copy = codec.copy if codec is not None else lambda obs: jax.tree.map(lambda x: np.array(x, copy=True), obs)
     observations = []
     for env, stream, seed in zip(envs, streams, seeds, strict=True):
         obs, _ = env.reset(seed=seed)
-        obs = np.array(obs, dtype=np.float32, copy=True)
+        obs = copy(obs)
         stream.send(Message(obs))
         observations.append(obs)
 
@@ -37,7 +39,7 @@ def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=Non
     while steps is None or collected < steps:
         snapshot = get_actor()
         key, sub = jax.random.split(key)
-        actions = np.asarray(infer(snapshot.actor, np.stack(observations), sub))
+        actions = np.asarray(infer(snapshot.actor, jax.tree.map(lambda *xs: np.stack(xs), *observations), sub))
         for i, (env, stream) in enumerate(zip(envs, streams, strict=True)):
             if steps is not None and collected >= steps:
                 break
@@ -55,7 +57,7 @@ def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=Non
                 stream.send(Message(obs))
             else:
                 stream.send(Message(obs, edge))
-            observations[i] = np.array(obs, dtype=np.float32, copy=True)
+            observations[i] = copy(obs)
             collected += 1
             episodes += int(terminated or truncated)
         if progress is not None:
@@ -70,7 +72,8 @@ def main():
     from tqdm.auto import tqdm
     from zoorkhaneh.actor_io import download
     from zoorkhaneh.collectors.stream import ExperienceStream
-    from zoorkhaneh.model import ModelSpec
+    from zoorkhaneh.model import actor_environment
+    from zoorkhaneh.observation import ObservationCodec
     from zoorkhaneh.rng import resolve_seed, spawn_seeds
 
     args = parse_config(CollectConfig)
@@ -79,14 +82,18 @@ def main():
     key_seed, *seeds = spawn_seeds(seed, args.envs + 1)
     current = download(args.policy_url, cpu)
     spec = current.model
+    env_id = actor_environment(current.env, args.env)
+    codec = ObservationCodec(spec.storage_spec())
     deadline = monotonic() + args.refresh_seconds
 
     def get_actor():
         nonlocal current, deadline
         if monotonic() >= deadline:
             new = download(args.policy_url, cpu)
-            if new.env != current.env or not spec.compatible(new.model):
+            if (args.env is None and new.env != current.env) or not spec.compatible(new.model):
                 raise ValueError("trainer changed environment or model; restart collector")
+            if args.env is not None and new.env != current.env:
+                actor_environment(new.env, args.env)
             current = new
             deadline = monotonic() + args.refresh_seconds
         return current.snapshot
@@ -95,18 +102,13 @@ def main():
         policy = spec.build()
         envs, streams = [], []
         for _ in range(args.envs):
-            env = gym.make(current.env)
+            env = gym.make(env_id)
             stack.callback(env.close)
-            if (not isinstance(env.observation_space, gym.spaces.Box)
-                    or not isinstance(env.action_space, gym.spaces.Discrete)
-                    or env.action_space.start != 0
-                    or not spec.compatible(ModelSpec.from_space(
-                        spec.module, env.observation_space, int(env.action_space.n)))):
-                raise ValueError("collector environment does not match policy spaces")
+            spec.validate_environment(env)
             envs.append(env)
             streams.append(stack.enter_context(
-                ExperienceStream(args.address, current.env, spec.obs_shape, spec.num_actions)))
-        print(f"collecting {current.env} with {args.envs} streams; seed={seed}", flush=True)
+                ExperienceStream(args.address, codec, spec.num_actions)))
+        print(f"collecting {env_id} with {args.envs} streams; seed={seed}", flush=True)
         with tqdm(total=args.steps, desc="Collection", unit="step",
                   dynamic_ncols=True, mininterval=0.25) as bar:
             def progress(count, episodes, version):
@@ -119,7 +121,7 @@ def main():
 
             count, episodes = collect(envs, streams, policy, get_actor, steps=args.steps,
                                       seeds=seeds, key=jax.random.key(key_seed),
-                                      progress=progress)
+                                      progress=progress, codec=codec)
     print(f"sent {count} transitions, {episodes} completed episodes")
 
 
