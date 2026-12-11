@@ -8,13 +8,12 @@ import sysconfig
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-import tyro
 from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
 from zoorkhaneh.config import (
     CONFIG,
+    Capacity,
     Device,
-    LaneCapacity,
     PositiveFinite,
     Probability,
     Seed,
@@ -42,10 +41,9 @@ class CreateActor:
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
-class OfflineConfig:
+class TrainerConfig:
     initialization: LoadActor | CreateActor
-    load_replay: tyro.conf.UseAppendAction[tuple[str, ...]] = ()
-    lane_capacity: LaneCapacity
+    capacity: Capacity
     batch_size: PositiveInt
     temporal_size: PositiveInt = 1
     gamma: Probability
@@ -56,24 +54,19 @@ class OfflineConfig:
     mutable_replay: bool = False
 
 
-def create_trainer(argv: list[str]) -> tuple[Trainer, str]:
-    trainer, env_id, _ = create_trainer_with_config(argv)
-    return trainer, env_id
-
-
-def create_trainer_with_config(argv: list[str]) -> tuple[Trainer, str, OfflineConfig]:
+def create_trainer(argv: list[str]) -> tuple[Trainer, str, TrainerConfig]:
     """Return validated startup settings alongside the live trainer."""
     import gymnasium as gym
     import jax
     import numpy as np
     import optax
-    from zoorkhaneh import actor_io, replay_io
+    from zoorkhaneh import actor_io
     from zoorkhaneh.engine import replay
     from zoorkhaneh.engine.replay_runtime import HeadReplay
     from zoorkhaneh.engine.trainer import Policy, Trainer
     from zoorkhaneh.model import ModelSpec
 
-    args = parse_config(OfflineConfig, argv)
+    args = parse_config(TrainerConfig, argv)
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     initialization = args.initialization
@@ -99,19 +92,8 @@ def create_trainer_with_config(argv: list[str]) -> tuple[Trainer, str, OfflineCo
             params = definition.init(init_key)
 
     optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
-    batches = [replay_io.load(path, env_id) for path in args.load_replay]
     with jax.default_device(device):
-        # Import the existing portable archive, then discard legacy writer metadata.
-        if batches:
-            batch = replay.Batch(*(np.concatenate(xs) for xs in zip(*batches)))
-            initial = np.zeros((1, *spec.obs_shape), np.float32)
-            seeded = replay_io.seed(
-                initial, args.lane_capacity, batch, action_dim=spec.num_actions,
-                discrete=True, device=device,
-            )
-            storage = replay.FlatReplay(seeded.index.edge, seeded.storage)
-        else:
-            storage = replay.flat_init(args.lane_capacity, spec.obs_shape, (), np.int32)
+        storage = replay.flat_init(args.capacity, spec.obs_shape, (), np.int32)
         trainer = Trainer(
             Policy(spec, definition, params), optimizer, optimizer.init(params),
             HeadReplay(storage,
@@ -143,14 +125,6 @@ def policy_bytes(trainer: Trainer, env_id: str, version: int) -> bytes:
     return actor_io.dumps(env_id, snapshot.spec, ActorSnapshot(version, snapshot.params))
 
 
-def save_actor(trainer: Trainer, env_id: str, path: str, version: int) -> None:
-    from zoorkhaneh import actor_io
-    from zoorkhaneh.collectors.gymnasium import ActorSnapshot
-
-    snapshot = trainer.policy_snapshot()
-    actor_io.save(path, env_id, snapshot.spec, ActorSnapshot(version, snapshot.params))
-
-
 def main() -> None:
     configure_xla()
     root = Path(__file__).resolve().parents[2]
@@ -167,18 +141,11 @@ def main() -> None:
         env["DYLD_FALLBACK_LIBRARY_PATH"] = os.pathsep.join(
             p for p in (libdir, env.get("DYLD_FALLBACK_LIBRARY_PATH")) if p
         )
-    args = sys.argv[1:]
-    if args and args[0] == "--control":
-        generate_bindings(root, env)
-        manifest = root / "rust/control/Cargo.toml"
-        package = "zoorkhaneh-daemon"
-        args = args[1:]
-    else:
-        manifest = root / "Cargo.toml"
-        package = "zoorkhaneh-runtime"
+    generate_bindings(root, env)
     command = [
-        "cargo", "run", "--locked", "--release", "--manifest-path", str(manifest),
-        "-p", package, "--", *args,
+        "cargo", "run", "--locked", "--release", "--manifest-path",
+        str(root / "rust/control/Cargo.toml"), "-p", "zoorkhaneh-daemon",
+        "--", *sys.argv[1:],
     ]
     os.execvpe(command[0], command, env)
 

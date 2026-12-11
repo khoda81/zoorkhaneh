@@ -4,7 +4,7 @@ on:
     paths:
       - "rust/**"
       - "dashboard/**"
-      - "python/scripts/train.py"
+      - "python/**"
       - "python/scripts/control_bindings.py"
       - "tests/test_embedding.py"
       - "tests/test_control_bindings.py"
@@ -15,7 +15,7 @@ on:
     paths:
       - "rust/**"
       - "dashboard/**"
-      - "python/scripts/train.py"
+      - "python/**"
       - "python/scripts/control_bindings.py"
       - "tests/test_embedding.py"
       - "tests/test_control_bindings.py"

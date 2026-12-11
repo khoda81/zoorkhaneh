@@ -5,12 +5,11 @@ A TCP connection owns one logical stream. No peer identities or head indices.
 
 import socket
 import struct
-from collections.abc import Iterable
 from typing import Self
 
 import numpy as np
 
-from ..experience import Batch, Message, Transition
+from ..experience import Message
 
 
 def _read_exact(sock: socket.socket, size: int) -> bytes:
@@ -82,20 +81,3 @@ class ExperienceStream:
     def __exit__(self, *_):
         self.close()
 
-
-def archive_messages(batch: Batch[np.ndarray]) -> Iterable[Message]:
-    """Recover node/edge chains from the portable transition archive.
-
-    Terminal successors are not used; the next source can serve as reset.
-    Nonterminal discontinuities preserve the real successor and unlink.
-    """
-    yield Message(batch.obs[0])
-    for i, (action, reward, bootstrap) in enumerate(zip(batch.act, batch.reward, batch.bootstrap)):
-        last = i + 1 == len(batch.reward)
-        if bootstrap:
-            yield Message(batch.next_obs[i], Transition(action, reward, False))
-            if not last and not np.array_equal(batch.next_obs[i], batch.obs[i + 1]):
-                yield Message(batch.obs[i + 1])
-        else:
-            obs = np.zeros_like(batch.obs[i]) if last else batch.obs[i + 1]
-            yield Message(obs, Transition(action, reward, True))

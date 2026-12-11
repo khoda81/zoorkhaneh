@@ -7,7 +7,7 @@ import jax
 import optax
 
 from . import learner
-from .replay_runtime import HeadReplay, ReplayRuntime
+from .replay_runtime import HeadReplay
 
 
 @dataclass
@@ -39,7 +39,7 @@ class Trainer:
 
     def __init__(
         self, policy: Policy, optimizer: optax.GradientTransformation,
-        optimizer_state: optax.OptState, replay: ReplayRuntime | HeadReplay,
+        optimizer_state: optax.OptState, replay: HeadReplay,
         key: jax.Array, *, gamma: float, batch_size: int, temporal_size: int = 1,
     ):
         self.policy = policy
@@ -54,7 +54,7 @@ class Trainer:
 
     @property
     def state(self) -> learner.State:
-        """Functional device state for compiled updates and existing checkpoints."""
+        """Functional device state for compiled updates."""
         return learner.State(self.policy.params, self.optimizer_state, self._key)
 
     def update(self, count: int):

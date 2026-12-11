@@ -1,7 +1,6 @@
 import jax
 import numpy as np
 import pytest
-from zoorkhaneh import replay_io
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
 from zoorkhaneh.experience import Message, Transition
@@ -23,10 +22,14 @@ def make(capacity, seed=42, mutable=False):
 
 def rows(runtime):
     snapshot = runtime.snapshot()
-    b = replay_io.export(snapshot)
-    assert runtime.size == len(b.reward)
-    assert runtime.size == np.count_nonzero(np.asarray(snapshot.edge) & replay.LINK_BIT)
-    return sorted(zip(b.obs[:, 0], b.act, b.reward, b.bootstrap, b.next_obs[:, 0]))
+    edge = np.asarray(snapshot.edge)
+    src = np.flatnonzero(edge & replay.LINK_BIT)
+    dst = (src + 1) % len(edge)
+    obs, act, reward = map(np.asarray, snapshot.storage)
+    boot = (edge[src] & replay.BOOTSTRAP_BIT) != 0
+    assert runtime.size == len(src)
+    return sorted(zip(obs[src, 0], act[src], reward[dst] - reward[src],
+                      boot, np.where(boot, obs[dst, 0], 0)))
 
 
 class Positions:
@@ -137,9 +140,9 @@ def test_coalesced_matches_sequential_and_never_invents_edges(capacity, mutable)
 
 
 @pytest.mark.parametrize("mutable", [False, True])
-def test_first_message_close_and_restore(mutable):
+def test_first_message_close_and_snapshot_ownership(mutable):
     r = make(16, mutable=mutable)
-    r._rng = Positions(0, 5, 10)
+    r._rng = Positions(0, 5)
     a, b = 1, 2
     # Connecting/closing without sending a node never creates a head.
     r.append([(99, None)])
@@ -149,13 +152,11 @@ def test_first_message_close_and_restore(mutable):
     assert not r._heads and r.size == 0
     r.append([(a, start(0)), (a, step(1)), (a, None)])
     snapshot = r.snapshot()
-    r.append([(b, start(100)), (b, step(101))])
-    r.restore(snapshot)
-    assert rows(r) == [(0, 1, 1, True, 1)]
-    assert r._heads[b].position == 10
-    assert r._heads[b].reward == 0
-    r.append([(b, step(102))])
+    expected = jax.tree.map(lambda x: np.array(x, copy=True), snapshot)
+    r.append([(b, start(100)), (b, step(101)), (b, step(102))])
     assert (101, 1, 1, True, 102) in rows(r)
+    for a, b in zip(jax.tree.leaves(snapshot), jax.tree.leaves(expected)):
+        np.testing.assert_array_equal(a, b)
 
 
 @pytest.mark.parametrize("mutable", [False, True])

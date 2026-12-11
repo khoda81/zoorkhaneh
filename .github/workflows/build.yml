@@ -9,7 +9,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync
-      - run: uv run --no-sync python -c 'from zoorkhaneh.algorithms.discrete import DiscretePolicy; from scripts.train import OfflineConfig'
+      - run: uv run --no-sync python -c 'from zoorkhaneh.algorithms.discrete import DiscretePolicy; from scripts.train import TrainerConfig'
       - run: uv run --no-sync pytest -q
   embedded-runtime:
     runs-on: ubuntu-latest
@@ -25,6 +25,4 @@ jobs:
           export PYO3_PYTHON="$(uv run --no-sync python -c 'import sys; print(sys.executable)')"
           export LD_LIBRARY_PATH="$(uv run --no-sync python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))'):${LD_LIBRARY_PATH:-}"
           cargo test --locked -p zoorkhaneh-runtime --lib
-      - run: uv run --no-sync pytest -q tests/test_embedding.py
-        env:
-          ZOORKHANEH_TEST_RUST: "1"
+

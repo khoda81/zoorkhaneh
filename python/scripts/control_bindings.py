@@ -1,7 +1,7 @@
 """Build the current control module and regenerate both client interfaces."""
 
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 
 def generate_bindings(root: Path, env: dict[str, str] | None = None) -> None:

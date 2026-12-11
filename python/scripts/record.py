@@ -1,4 +1,4 @@
-"""Play a Gymnasium environment and record learner-compatible transitions."""
+"""Play a Gymnasium environment and stream experience to the trainer."""
 
 import json
 from contextlib import ExitStack
@@ -9,11 +9,9 @@ import numpy as np
 from numpy.typing import ArrayLike
 from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
-from zoorkhaneh import replay_io
 from zoorkhaneh.collectors.gymnasium import ActionSpace
 from zoorkhaneh.collectors.stream import ExperienceStream
 from zoorkhaneh.config import CONFIG, parse_config
-from zoorkhaneh.engine import replay
 from zoorkhaneh.experience import Message, Transition
 
 
@@ -51,10 +49,8 @@ def controls(
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
 class RecordConfig:
     env: str
-    # Save the recording as an NPZ archive when the window closes.
-    output: str | None = None
     # Stream to the trainer's TCP experience address.
-    address: str | None = None
+    address: str = "127.0.0.1:8081"
     # Maximum environment steps per second.
     fps: PositiveInt | None = None
     # JSON map from key combinations to native actions.
@@ -63,8 +59,6 @@ class RecordConfig:
     noop: str | None = None
 
     def __post_init__(self) -> None:
-        if self.output is None and self.address is None:
-            raise ValueError("specify --output, --address, or both")
         if (self.keys is None) != (self.noop is None):
             raise ValueError("--keys and --noop must be specified together")
 
@@ -73,9 +67,6 @@ def main() -> None:
     args = parse_config(RecordConfig)
     from gymnasium.utils.play import play
 
-    rows: list[
-        tuple[np.ndarray, np.int32 | np.ndarray, np.float32, np.bool_, np.ndarray]
-    ] = []
     with ExitStack() as stack:
         env = gym.make(args.env, render_mode="rgb_array")
         stack.callback(env.close)
@@ -104,16 +95,12 @@ def main() -> None:
         if not env.action_space.contains(noop):
             raise ValueError("invalid noop action")
 
-        stream = None
-        if args.address is not None:
-            if not actions.discrete:
-                raise ValueError("live recording requires discrete actions")
-            stream = stack.enter_context(
-                ExperienceStream(
-                    args.address, args.env, env.observation_space.shape, actions.dim
-                )
-            )
-            print(f"Streaming experience to {args.address}", flush=True)
+        if not actions.discrete:
+            raise ValueError("live recording requires discrete actions")
+        stream = stack.enter_context(
+            ExperienceStream(args.address, args.env, env.observation_space.shape, actions.dim)
+        )
+        print(f"Streaming experience to {args.address}", flush=True)
 
         episode_start = True
         total = 0.0
@@ -134,22 +121,10 @@ def main() -> None:
             action = actions.normalize(a)
             reward = float(r)
             done = term or trunc
-            if args.output is not None:
-                rows.append(
-                    (
-                        np.array(s, np.float32, copy=True),
-                        action,
-                        np.float32(reward),
-                        np.bool_(not term),
-                        np.array(sn, np.float32, copy=True),
-                    )
-                )
-            if stream is not None:
-                # The next callback supplies the reset observation after an episode ends.
-                if episode_start:
-                    stream.send(Message(s))
-                stream.send(Message(sn, Transition(action, reward, bool(term))))
-                episode_start = done
+            if episode_start:
+                stream.send(Message(s))
+            stream.send(Message(sn, Transition(action, reward, bool(term))))
+            episode_start = done
             total += reward
             if done:
                 print(f"return={total:.2f} terminated={term} truncated={trunc}")
@@ -169,15 +144,6 @@ def main() -> None:
             )
         except KeyboardInterrupt:
             pass
-    if args.output is None:
-        return
-    if rows:
-        replay_io.save(
-            args.output, replay.Batch(*(np.stack(xs) for xs in zip(*rows))), args.env
-        )
-        print(f"Saved {len(rows)} transitions to {args.output}")
-    else:
-        print("No transitions recorded; no file written.")
 
 
 if __name__ == "__main__":

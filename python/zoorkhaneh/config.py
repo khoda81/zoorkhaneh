@@ -10,7 +10,7 @@ type Device = Literal["cpu", "gpu"]
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 PositiveFinite = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 Seed = Annotated[int, Field(ge=0, lt=2**32)]
-LaneCapacity = Annotated[int, Field(ge=2, lt=2**31)]
+Capacity = Annotated[int, Field(ge=2, lt=2**31)]
 CONFIG = ConfigDict(strict=True, extra="forbid", validate_default=True)
 CLI_MARKERS = (tyro.conf.FlagCreatePairsOff, tyro.conf.DisallowNone)
 

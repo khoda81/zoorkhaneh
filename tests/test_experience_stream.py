@@ -6,40 +6,36 @@ from types import ModuleType
 
 import numpy as np
 import pytest
-from scripts.run_rust import append_experience
-from zoorkhaneh import replay_io
-from zoorkhaneh.collectors.stream import ExperienceStream, _read_exact, archive_messages
+from scripts.train import append_experience
+from zoorkhaneh.collectors.stream import ExperienceStream, _read_exact
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
-from zoorkhaneh.experience import Batch, Message, Transition
+from zoorkhaneh.experience import Message, Transition
 
 from scripts import record
 
 
-def test_archive_messages_and_wire_decode():
-    batch = Batch(
-        np.array([[0], [1], [10], [20]], np.float32),
-        np.array([0, 1, 0, 1], np.int32),
-        np.array([2, 3, 4, 5], np.float32),
-        np.array([True, False, True, True]),
-        np.array([[1], [2], [11], [21]], np.float32),
-    )
+def test_wire_decode_and_ordered_close():
     r = HeadReplay(replay.flat_init(32, (1,), (), np.int32), seed=42)
     stream = 1
-    frames = []
-    for msg in archive_messages(batch):
-        edge = msg.edge
-        frames.append((stream, msg.observation.astype("<f4").tobytes(),
-                       0 if edge is None else 2 if edge.is_terminal else 3,
-                       0 if edge is None else int(edge.action),
-                       0.0 if edge is None else float(edge.reward)))
+    frames = [(stream, np.array([v], dtype="<f4").tobytes(), edge, action, reward)
+              for v, edge, action, reward in [(0, 0, 0, 0), (1, 3, 0, 2),
+                                              (10, 2, 1, 3), (11, 3, 0, 4),
+                                              (20, 0, 0, 0), (21, 3, 1, 5)]]
     append_experience(r, [*frames, (stream, None, 0, 0, 0.0)])
     assert r.size == 4
-    b = replay_io.export(r.snapshot())
-    def rows(x):
-        return sorted(zip(x.obs[:, 0], x.act, x.reward, x.bootstrap,
-                          np.where(x.bootstrap, x.next_obs[:, 0], 0)))
-    assert rows(b) == rows(batch)
+    assert not r._heads
+    snapshot = r.snapshot()
+    edge = np.asarray(snapshot.edge)
+    src = np.flatnonzero(edge & replay.LINK_BIT)
+    dst = (src + 1) % len(edge)
+    obs, act, reward = map(np.asarray, snapshot.storage)
+    bootstrap = (edge[src] & replay.BOOTSTRAP_BIT) != 0
+    assert sorted(zip(obs[src, 0], act[src], reward[dst] - reward[src], bootstrap,
+                      np.where(bootstrap, obs[dst, 0], 0))) == [
+        (0, 0, 2, True, 1), (1, 1, 3, False, 0),
+        (10, 0, 4, True, 11), (20, 1, 5, True, 21),
+    ]
 
 
 def test_tcp_sender_framing():
@@ -71,8 +67,7 @@ def test_tcp_sender_framing():
     assert received == [b"\x01" + struct.pack("<ffBffBif", 1, 2, 0, 3, 4, 2, 2, -5), b""]
 
 
-@pytest.mark.parametrize("save_archive", [False, True])
-def test_recorder_streams_before_the_window_closes(monkeypatch, tmp_path, save_archive):
+def test_recorder_streams_before_the_window_closes(monkeypatch):
     env = "MountainCar-v0"
     obs = np.array([[-1, 0], [-0.75, 0], [-0.5, 0], [-0.25, 0], [0, 0]], np.float32)
     expected = b"".join(
@@ -100,7 +95,6 @@ def test_recorder_streams_before_the_window_closes(monkeypatch, tmp_path, save_a
     play_module = ModuleType("gymnasium.utils.play")
     play_module.play = play
     monkeypatch.setitem(sys.modules, play_module.__name__, play_module)
-    archive = tmp_path / "human.npz"
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -120,8 +114,6 @@ def test_recorder_streams_before_the_window_closes(monkeypatch, tmp_path, save_a
                 received.append(conn.recv(1))
 
         argv = ["record", "--env", env, "--address", f"{host}:{port}"]
-        if save_archive:
-            argv += ["--output", str(archive)]
         monkeypatch.setattr(sys, "argv", argv)
         thread = threading.Thread(target=server, daemon=True)
         thread.start()
@@ -130,9 +122,4 @@ def test_recorder_streams_before_the_window_closes(monkeypatch, tmp_path, save_a
 
     assert not thread.is_alive()
     assert received == [expected, b""]
-    assert archive.exists() == save_archive
-    if save_archive:
-        batch = replay_io.load(archive, env)
-        np.testing.assert_array_equal(batch.obs, obs[[0, 1, 2, 4]])
-        np.testing.assert_array_equal(batch.next_obs, obs[[1, 2, 3, 0]])
-        np.testing.assert_array_equal(batch.bootstrap, [True, True, False, True])
+

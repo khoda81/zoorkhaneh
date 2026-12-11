@@ -7,14 +7,12 @@ Historical algorithms and their experiments remain in Git history.
 
 ## Run
 
-The Rust runtime is the sole training scheduler. It embeds Python/JAX for
-the learning engine and can run a finite offline budget or a persistent
-database-controlled trainer. Collection and viewing are independent processes.
+The Rust daemon is the sole training scheduler. It embeds Python/JAX for
+the learning engine. Collection and viewing are independent processes.
 
     uv sync --extra cuda --extra lunar
 
-See [the native runtime example](#embedded-rust-runtime) and
-[the local control plane](rust/control/README.md) for online collection,
+See [the local control plane](rust/control/README.md) for online collection,
 training control and the live dashboard.
 
 The CNN uses 32x32 grayscale observations, three strided convolutions
@@ -42,15 +40,14 @@ learning implementation, and `scripts/` contains executable entry points. Existi
 - engine/trainer.py: single-owner Trainer and policy state, with no environment or scheduler dependency.
 - engine/replay_runtime.py: synchronous replay ownership, ingestion, sampling and snapshots.
 - experience.py: shared experience data contract.
-- actor_io.py, replay_io.py: portable actor and replay persistence.
-- python/scripts/collect.py, view.py, record.py, send_replay.py: independent clients.
+- actor_io.py: portable actor snapshots.
+- python/scripts/collect.py, view.py, record.py: independent clients.
 - python/scripts/train.py: native launcher and trainer construction.
 - rust/runtime/: native scheduler and experience/policy services.
 - rust/control/: SpaceTimeDB control plane.
 
 Online collection and learning run independently. The native runtime bounds
-outstanding learner scans. Offline training consumes a frozen replay archive
-with the same learner. CUDA CLI enables WHILE command-buffer capture on detected
+outstanding learner scans. CUDA CLI enables WHILE command-buffer capture on detected
 Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in.
 
 ## Model modules
@@ -91,7 +88,7 @@ values across deterministic latent samples. The viewer stays CPU-only
 and hot-reloads complete snapshots.
 
 The native runtime currently supports actor-only snapshots (weights-only warm
-starts) and portable replay archives. Full learner checkpoints, optimizer-state
+starts). Replay persistence is not implemented. Full learner checkpoints, optimizer-state
 resume, built-in evaluation and W&B reporting are not implemented in the native
 runtime; the former Python-only implementation is available in Git history.
 
@@ -101,21 +98,14 @@ a version-1 compatibility path. Other legacy layouts require the old
 branch or explicit conversion. Only load trusted snapshots
 because model module names identify executable Python code.
 
-Replay archives keep their portable format. Terminal next_obs is a zero
-placeholder; bootstrapping successors are preserved. In the native flat ring,
-each live stream owns a head and advances independently. A terminal edge can
-share its successor node with the reset observation; a truncated episode keeps
-the real bootstrappable successor followed by an unlink. Native --lane-capacity
-means total ring capacity, not capacity per collector.
+Each live experience stream owns a head and advances independently in one
+flat ring. A terminal edge can share its successor node with the reset
+observation; a truncated episode keeps the real bootstrappable successor
+followed by an unlink. --capacity means total ring capacity.
 
 ## Tests
 
     uv run pytest -q
-    uv run --extra cuda python -m scripts.benchmarks.replay --device gpu --gamma 0.99 --lr 0.003 --lane-capacity 31250 --lanes 32 --batch-size 256 --chunk 32 --iterations 100 --update-chunk 16
-
-The replay benchmark above exercises the retained lane-based replay backend,
-not the native stream ingestion path.
-
 
 ## Cumulative reward precision
 
@@ -142,15 +132,12 @@ engine.replay.append(events)  # ordered (stream, Message | None) events
 state, metrics = engine.update(128)
 
 policy = engine.policy_snapshot(include_optimizer=True)
-buffer = engine.replay.snapshot()
-
 engine.restore_policy(policy)
-engine.replay.restore(buffer)
 ```
 
 Policy-only snapshots reset optimizer moments on restoration. Optimizer-inclusive
 snapshots also restore the learner PRNG and require the same optimizer definition.
-Replay snapshots own their buffers, including when appends use donation or Refs.
+In-memory replay inspection snapshots own their buffers, including when appends use donation or Refs.
 HeadReplay maintains exact host-side valid-edge counts, avoiding a device
 synchronization in the update loop. The Rust runtime is the sole training
 orchestrator.
@@ -162,38 +149,6 @@ The native CLI's model factory validates the concrete DiscretePolicy.
 The current learner remains scalar-loss/Optax based; algorithms requiring other
 update semantics are not yet supported.
 
-
-## Embedded Rust runtime
-
-The Cargo workspace contains one executable. It embeds the installed Python
-package through PyO3; Python still owns JAX buffers, replay and optimization.
-Rust owns the update target, chunk scheduling and completion reporting.
-The standalone executable remains a useful finite-budget regression and benchmark.
-There is no network connection, database, collector or Python training loop.
-
-Install a Rust toolchain and use the uv environment to build and launch:
-
-    uv sync --extra cuda
-    uv run python -m scripts.train 10000 128 trained.npz --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path actor.npz
-
-The three positional arguments are target updates, update chunk, and output
-actor path. The actor and replay must describe the same environment. Capacity
-must fit the full archive in one frozen stream. This is a weights-only
-warm start, with a fresh optimizer and PRNG; actor output has the new run's
-completed update count. The launcher passes the active Python environment
-and library path to Cargo/CPython, rather than relying on a global Python.
-It constructs the existing Python Trainer using the same Tyro/Pydantic
-configuration conventions as the other Python commands.
-Choose CPU with --device cpu. The CUDA extra is unnecessary for CPU-only runs.
-
-The loop dispatches at most two scans and retires them in order, preserving
-the last partial chunk. Progress measures completed optimizer updates;
-throughput includes first-time JAX compilation but excludes saving the actor.
-The `zoorkhaneh` console entry point invokes the native launcher as well.
-
-To run the cross-language integration test (requires Cargo):
-
-    ZOORKHANEH_TEST_RUST=1 uv run pytest -q tests/test_embedding.py
 
 ## Local SpacetimeDB control plane
 

@@ -15,9 +15,9 @@ def test_engine_without_bundled_algorithms():
         import numpy as np
         import optax
 
-        from zoorkhaneh.experience import Step
+        from zoorkhaneh.experience import Message, Transition
         from zoorkhaneh.engine import learner, replay
-        from zoorkhaneh.engine.replay_runtime import ReplayRuntime
+        from zoorkhaneh.engine.replay_runtime import HeadReplay
         from zoorkhaneh.engine.trainer import Policy, Trainer
 
         @dataclass(frozen=True)
@@ -36,15 +36,14 @@ def test_engine_without_bundled_algorithms():
         algorithm = CustomAlgorithm()
         optimizer = optax.sgd(.1)
         state = learner.init(algorithm, optimizer, jax.random.key(42))
-        memory = ReplayRuntime(replay.init(jnp.zeros((1, 1)), 4, (), jnp.int32))
+        memory = HeadReplay(replay.flat_init(4, (1,), (), jnp.int32), seed=42)
         trainer = Trainer(Policy(Spec(), algorithm, state.params), optimizer,
                           state.optimizer, memory, state.key, gamma=.99,
                           batch_size=16, temporal_size=3)
-        memory.append(Step(
-            np.zeros((2, 1), np.int32), np.ones((2, 1), np.float32),
-            np.ones((2, 1, 1), np.float32), np.zeros((2, 1), bool),
-            np.zeros((2, 1), bool), np.ones((2, 1), bool),
-        ))
+        memory.append([
+            (1, Message(np.zeros(1, np.float32))),
+            (1, Message(np.ones(1, np.float32), Transition(np.int32(0), 1., False))),
+        ])
         snapshot = trainer.policy_snapshot(include_optimizer=True)
         trained, metrics = trainer.update(3)
         assert float(trained.params["weight"]) > 0

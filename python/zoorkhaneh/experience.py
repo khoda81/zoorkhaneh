@@ -11,23 +11,6 @@ LINK_BIT = 2
 BOOTSTRAP_BIT = 1
 
 
-class Batch[A = jax.Array](NamedTuple):
-    obs: A
-    act: A
-    reward: A
-    bootstrap: A
-    next_obs: A
-
-
-class Step[A = jax.Array](NamedTuple):
-    act: A
-    reward: A
-    next_obs: A
-    terminated: A
-    truncated: A
-    valid: A
-
-
 class TemporalBatch[A = jax.Array](NamedTuple):
     """B windows of T edges and T+1 observations."""
     obs: A

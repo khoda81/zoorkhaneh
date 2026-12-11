@@ -23,16 +23,16 @@ From the repository root:
 Install the Rust wasm32 target first (`rustup target add wasm32-unknown-unknown`).
 The bindings helper builds the module directly to avoid incompatible compact
 imports emitted by newer wasm-opt versions, then generates Rust and TypeScript
-bindings from the same binary. The control-mode trainer runs the helper
+bindings from the same binary. The trainer runs the helper
 automatically before compiling the daemon. Publication remains an explicit
 operation: launching the trainer does not modify the remote schema.
 
-The generated bindings are deliberately not hand-written. The control workspace
-is separate temporarily so the existing locked standalone runtime is unaffected.
-Both Cargo.lock files are committed. Use a matching initial actor and replay as in the standalone
-example:
+The generated bindings are deliberately not hand-written. The daemon is the
+sole training executable; the native runtime library also has its own test
+workspace. Both Cargo.lock files are committed. To start from an existing actor
+with empty replay:
 
-    uv run --extra cuda python -m scripts.train --control http://127.0.0.1:3000 zoorkhaneh 128 --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
+    uv run --extra cuda zoorkhaneh http://127.0.0.1:3000 zoorkhaneh 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
 
 From another terminal:
 
@@ -84,15 +84,12 @@ that head to a free cell and rebase its reward. Overwriting clears both
 adjacent edges. Closing a stream drops its head mapping without removing
 past experience. Close events and messages are applied in queue order, then
 scattered as unique final writes. Replay trusts the transport's validated
-input contract; malformed direct calls are not transactional. Restoring a
-snapshot with active heads reinserts their cached observations as disconnected
-nodes and can evict adjacent snapshot edges.
+input contract; malformed direct calls are not transactional.
 
 Sampling is uniform over the whole capacity, including empty cells. Sparse
-archive preloads can therefore have many masked candidates; benchmark before
-adding an occupancy-aware sampler. The original CLI --lane-capacity currently
-means total capacity in the native single-buffer path. TCP ingestion is
-available in the daemon. The retained lane-based replay benchmark is separate.
+replay can therefore have many masked candidates; benchmark before adding an
+occupancy-aware sampler. --capacity means total capacity. Replay is populated
+only through live ingestion; saving and loading are deferred.
 
 
 ## TCP experience ingestion (v1)
@@ -101,7 +98,7 @@ The daemon listens on 127.0.0.1:8081 by default. Override with
 ZOORKHANEH_EXPERIENCE_ADDR if needed. This is a trusted local prototype:
 no authentication or TLS. No SpacetimeDB schema changes are required.
 
-Start the daemon without --load-replay to create empty replay. Supply exactly
+The daemon starts with empty replay. Supply exactly
 one initialization subcommand after the shared options:
 
     initialization:load-actor --initialization.path actor.npz
@@ -112,19 +109,13 @@ using Gymnasium only to obtain observation and action space metadata. No
 snapshot is written automatically. The environment identifier is retained for
 experience compatibility checks, not used by the policy computation.
 Training waits for valid experience even if the target is positive.
-In another terminal:
-
-    uv run python -m scripts.send_replay --archive demo.npz
-
-Then set a training target as usual. Inspect trainer_telemetry.replay_size
+Set a training target as usual. Inspect trainer_telemetry.replay_size
 to observe ingestion. Successful sending is not a commit acknowledgement.
 
 For human play, use the same experience address and discrete-action environment
 as the running trainer.
 
     uv run --extra cuda --extra human python -m scripts.record --env MountainCar-v0 --address 127.0.0.1:8081 --fps 30
-
-Add `--output human.npz` to also save a local archive when the window closes.
 
 Each TCP connection is one logical stream. The trainer sends this schema
 once on connection, in order (all integers little-endian):
@@ -145,7 +136,6 @@ subsequent message contains:
 
 The first message must be unlink. Terminal observations can be the reset
 observation; a truncation is a bootstrappable message followed by unlink.
-The final terminal message in an archive uses an irrelevant zero node.
 A disconnect ends the chain, including on malformed or partial messages.
 No client-specified tensor sizes or executable serialization are accepted.
 Bounds: at most min(32, replay capacity - 1) concurrent connections, 1 MiB per observation, approximately
@@ -162,7 +152,7 @@ Future transports can carry the same node/edge representation. No shared memory 
 Start the daemon with empty replay and a fresh policy (or load an existing
 snapshot). For example:
 
-    uv run --extra cuda python -m scripts.train --control http://127.0.0.1:3000 zoorkhaneh 128 --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
+    uv run --extra cuda zoorkhaneh http://127.0.0.1:3000 zoorkhaneh 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
 
 In separate terminals:
 

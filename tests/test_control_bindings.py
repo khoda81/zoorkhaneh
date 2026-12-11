@@ -24,7 +24,7 @@ def test_bindings_built_from_same_module(tmp_path, monkeypatch):
 def test_control_launcher_generates_before_exec(monkeypatch):
     events = []
     monkeypatch.setattr(train, "configure_xla", lambda: None)
-    monkeypatch.setattr(train.sys, "argv", ["train", "--control", "localhost", "db", "128"])
+    monkeypatch.setattr(train.sys, "argv", ["train", "localhost", "db", "128"])
     monkeypatch.setattr(train, "generate_bindings", lambda root, env: events.append(("generate", env)))
     monkeypatch.setattr(train.os, "execvpe", lambda exe, cmd, env: events.append(("exec", cmd, env)))
     train.main()
@@ -36,7 +36,7 @@ def test_control_launcher_generates_before_exec(monkeypatch):
 
 def test_failed_generation_does_not_launch(monkeypatch):
     monkeypatch.setattr(train, "configure_xla", lambda: None)
-    monkeypatch.setattr(train.sys, "argv", ["train", "--control", "localhost", "db", "128"])
+    monkeypatch.setattr(train.sys, "argv", ["train", "localhost", "db", "128"])
 
     def fail(*args):
         raise subprocess.CalledProcessError(1, ["spacetime", "generate"])

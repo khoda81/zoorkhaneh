@@ -126,7 +126,7 @@ fn main() -> ExitCode {
     let (remote_target, remote_status) = (target.clone(), latest.clone());
     thread::spawn(move || control(uri, database, remote_target, remote_status));
 
-    Python::attach(|py| match run(py, &target, chunk, true, None, Some(listen), Some(policy_listen), &args[3..], |state, telemetry| {
+    Python::attach(|py| match run(py, &target, chunk, listen, policy_listen, &args[3..], |state, telemetry| {
         *latest.lock().expect("report lock") = Some((state.clone(), telemetry));
     }) {
         Ok(()) => ExitCode::SUCCESS,
