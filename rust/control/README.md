@@ -34,6 +34,15 @@ with empty replay:
 
     uv run --extra cuda zoorkhaneh http://127.0.0.1:3000 zoorkhaneh 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
 
+The daemon uses Clap for its own arguments; trainer arguments are passed to Tyro.
+The positional syntax is unchanged. To inspect either layer:
+
+    uv run --extra cuda zoorkhaneh --help
+    uv run --extra cuda zoorkhaneh http://127.0.0.1:3000 zoorkhaneh 128 -- --help
+
+The listener addresses can be supplied with `--experience-addr` and
+`--policy-addr` before trainer options, or via the existing environment variables.
+
 From another terminal:
 
     spacetime call --server local zoorkhaneh set_target 10000

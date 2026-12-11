@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import sysconfig
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -49,7 +50,7 @@ class TrainerConfig:
     gamma: Probability
     lr: PositiveFinite
     optimizer: Literal["adam", "sgd"]
-    seed: Seed
+    seed: Seed | None = None
     device: Device | None = None
     mutable_replay: bool = False
 
@@ -65,8 +66,11 @@ def create_trainer(argv: list[str]) -> tuple[Trainer, str, TrainerConfig]:
     from zoorkhaneh.engine.replay_runtime import HeadReplay
     from zoorkhaneh.engine.trainer import Policy, Trainer
     from zoorkhaneh.model import ModelSpec
+    from zoorkhaneh.rng import resolve_seed
 
     args = parse_config(TrainerConfig, argv)
+    args = replace(args, seed=resolve_seed(args.seed))
+    print(f"seed={args.seed}", flush=True)
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     initialization = args.initialization

@@ -31,7 +31,7 @@ def test_invalid_native_config_identifies_fields(kwargs, fields):
     assert {item["loc"][0] for item in error.value.errors()} == fields
 
 
-@pytest.mark.parametrize("field", SETTINGS)
+@pytest.mark.parametrize("field", [field for field in SETTINGS if field != "seed"])
 def test_native_experiment_choices_are_required(field):
     with pytest.raises(ValidationError) as error:
         TrainerConfig(**{k: v for k, v in SETTINGS.items() if k != field})
@@ -44,6 +44,10 @@ def test_native_defaults_and_undiscounted():
     assert args.gamma == 1
     assert args.device is None and args.temporal_size == 1
     assert not args.mutable_replay
+
+
+def test_native_seed_defaults_to_none():
+    assert TrainerConfig(**{k: v for k, v in SETTINGS.items() if k != "seed"}).seed is None
 
 
 def test_view_config_seed():

@@ -41,6 +41,29 @@ def test_native_trainer_reports_applied_config(trainer_args):
     assert config.capacity == engine.replay.capacity == 8
 
 
+def test_missing_seed_is_resolved_once(trainer_args, monkeypatch, capsys):
+    from zoorkhaneh import rng
+
+    calls = []
+
+    def random_seed(bits):
+        calls.append(bits)
+        return 12345
+
+    monkeypatch.setattr(rng, "randbits", random_seed)
+    i = trainer_args.index("--seed")
+    args = trainer_args[:i] + trainer_args[i + 2:]
+    engine, _, config = train.create_trainer(args)
+    assert config.seed == 12345
+    assert calls == [32]
+    assert "seed=12345" in capsys.readouterr().out
+    np.testing.assert_array_equal(jax.random.key_data(engine.state.key),
+                                  jax.random.key_data(jax.random.key(12345)))
+    _, _, config = train.create_trainer(trainer_args)
+    assert config.seed == 42
+    assert calls == [32]
+
+
 def test_loaded_actor_does_not_create_environment(trainer_args, monkeypatch):
     def forbidden(*args, **kwargs):
         raise AssertionError("loading an actor must not create an environment")

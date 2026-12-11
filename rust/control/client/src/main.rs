@@ -1,5 +1,8 @@
+mod cli;
 mod module_bindings;
 
+use clap::Parser;
+use cli::Args;
 use module_bindings::*;
 use pyo3::prelude::*;
 use spacetimedb_sdk::{DbContext, Table};
@@ -90,43 +93,21 @@ fn control(
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() < 3 {
-        eprintln!("usage: zoorkhaneh-daemon URI DATABASE UPDATE_CHUNK [engine args]");
-        return ExitCode::FAILURE;
-    }
-    let Ok(chunk) = args[2].parse::<u64>() else {
-        return ExitCode::FAILURE;
-    };
-    if chunk == 0 {
-        return ExitCode::FAILURE;
-    }
+    let Args {
+        uri,
+        database,
+        update_chunk,
+        experience_addr,
+        policy_addr,
+        engine_args,
+    } = Args::parse();
 
-    let listen = match env::var("ZOORKHANEH_EXPERIENCE_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8081".into()).parse()
-    {
-        Ok(address) => address,
-        Err(err) => {
-            eprintln!("invalid experience address: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let policy_listen = match env::var("ZOORKHANEH_POLICY_ADDR")
-        .unwrap_or_else(|_| "127.0.0.1:8080".into()).parse()
-    {
-        Ok(address) => address,
-        Err(err) => {
-            eprintln!("invalid policy address: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
     let target = Arc::new(AtomicU64::new(0));
     let latest = Arc::new(Mutex::new(None));
-    let (uri, database) = (args[0].clone(), args[1].clone());
     let (remote_target, remote_status) = (target.clone(), latest.clone());
     thread::spawn(move || control(uri, database, remote_target, remote_status));
 
-    Python::attach(|py| match run(py, &target, chunk, listen, policy_listen, &args[3..], |state, telemetry| {
+    Python::attach(|py| match run(py, &target, update_chunk.get(), experience_addr, policy_addr, &engine_args, |state, telemetry| {
         *latest.lock().expect("report lock") = Some((state.clone(), telemetry));
     }) {
         Ok(()) => ExitCode::SUCCESS,
