@@ -6,16 +6,22 @@ from typeguard import typechecked
 
 from ..algorithms.discrete import DiscretePolicy
 from ..model import ObservationTree
-from .layers import DenseDecoder, IdentityEncoder, SumEncoder
+from .layers import DenseDecoder, EmbeddingEncoder, IdentityEncoder, SumEncoder
 
 
 @typechecked
-def make_policy(observation_space: gym.spaces.Box | gym.spaces.Dict | gym.spaces.Tuple, num_actions: int) -> DiscretePolicy:
+def make_policy(observation_space: gym.spaces.Box | gym.spaces.Discrete | gym.spaces.Dict | gym.spaces.Tuple, num_actions: int) -> DiscretePolicy:
     if isinstance(observation_space, gym.spaces.Box):
         encoder = IdentityEncoder(observation_space.shape)
+    elif isinstance(observation_space, gym.spaces.Discrete):
+        tree = ObservationTree.from_space(observation_space)
+        encoder = EmbeddingEncoder(tree.n, 64, tree.start)
     else:
-        spec = ObservationTree.from_space(observation_space).storage_spec()
-        encoder = SumEncoder(tuple(x.shape for x in jax.tree.leaves(spec)), 64)
+        tree = ObservationTree.from_space(observation_space)
+        leaves = jax.tree.leaves(tree.map(lambda leaf: leaf))
+        encoder = SumEncoder(tuple(x.shape for x in leaves), 64,
+                             tuple((x.n, x.start) if x.kind == "discrete" else None
+                                   for x in leaves))
     return DiscretePolicy.create(
         num_actions, encoder,
         lambda embed_dim, latent_dim, n: DenseDecoder(embed_dim, latent_dim, n, (64, 64)),

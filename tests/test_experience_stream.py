@@ -5,14 +5,13 @@ import threading
 import jax
 import numpy as np
 import pytest
+from zoorkhaneh.collectors.player import RecordedStep, Recorder
 from zoorkhaneh.collectors.stream import ExperienceStream, _read_exact
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
 from zoorkhaneh.engine.scheduler import stage_experience
 from zoorkhaneh.experience import Message, Transition
-
 from zoorkhaneh.observation import ObservationCodec
-from zoorkhaneh.collectors.player import Recorder, RecordedStep
 
 
 def test_wire_decode_and_ordered_close():

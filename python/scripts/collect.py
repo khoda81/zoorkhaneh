@@ -20,7 +20,7 @@ class CollectConfig:
     seed: Seed | None = None
 
 
-def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=None, codec=None):
+def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=None, codec=None, prepare=lambda obs: obs):
     """Batch inference across environments; each owns its independent stream."""
     import jax
     import numpy as np
@@ -31,7 +31,7 @@ def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=Non
     observations = []
     for env, stream, seed in zip(envs, streams, seeds, strict=True):
         obs, _ = env.reset(seed=seed)
-        obs = copy(obs)
+        obs = copy(prepare(obs))
         stream.send(Message(obs))
         observations.append(obs)
 
@@ -45,15 +45,18 @@ def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=Non
                 break
             action = int(actions[i])
             obs, reward, terminated, truncated, _ = env.step(action)
+            obs = prepare(obs)
             edge = Transition(action, float(reward), bool(terminated))
             if terminated:
                 # The terminal observation is never needed. Reset directly.
                 obs, _ = env.reset()
+                obs = prepare(obs)
                 stream.send(Message(obs, edge))
             elif truncated:
                 # Preserve the true bootstrap successor before the reset.
                 stream.send(Message(obs, edge))
                 obs, _ = env.reset()
+                obs = prepare(obs)
                 stream.send(Message(obs))
             else:
                 stream.send(Message(obs, edge))
@@ -121,7 +124,8 @@ def main():
 
             count, episodes = collect(envs, streams, policy, get_actor, steps=args.steps,
                                       seeds=seeds, key=jax.random.key(key_seed),
-                                      progress=progress, codec=codec)
+                                      progress=progress, codec=codec,
+                                      prepare=spec.prepare_observation)
     print(f"sent {count} transitions, {episodes} completed episodes")
 
 

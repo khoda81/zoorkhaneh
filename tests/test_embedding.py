@@ -192,8 +192,8 @@ def test_native_io_policy_and_experience(trainer_args):
 
     from scripts.build_native import load_native
     from zoorkhaneh.collectors.stream import ExperienceStream
-    from zoorkhaneh.observation import ObservationCodec
     from zoorkhaneh.experience import Message, Transition
+    from zoorkhaneh.observation import ObservationCodec
 
     native = load_native()
     engine, env_id, _ = create_trainer(trainer_args)

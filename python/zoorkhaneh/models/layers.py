@@ -24,15 +24,38 @@ class IdentityEncoder:
 
 
 @dataclass(frozen=True)
+class EmbeddingEncoder:
+    n: int
+    embed_dim: int
+    start: int = 0
+
+    def init(self, rng_key):
+        return random.normal(rng_key, (self.n, self.embed_dim), dtype=jnp.float32)
+
+    def apply(self, params, obs):
+        # Invalid replay slots contain zero, which need not be a valid category.
+        # Clip before subtracting the offset so even masked slots stay finite.
+        index = jnp.clip(jnp.asarray(obs, jnp.int32), self.start,
+                         self.start + self.n - 1) - self.start
+        return params[index]
+
+
+@dataclass(frozen=True)
 class SumEncoder:
     """Independent nonlinear leaf embeddings summed in a common space."""
 
     shapes: tuple[tuple[int, ...], ...]
     embed_dim: int
+    categories: tuple[tuple[int, int] | None, ...] = ()
 
     def init(self, rng_key):
         params = []
-        for key, shape in zip(random.split(rng_key, len(self.shapes)), self.shapes, strict=True):
+        categories = self.categories or (None,) * len(self.shapes)
+        for key, shape, category in zip(random.split(rng_key, len(self.shapes)), self.shapes, categories, strict=True):
+            if category is not None:
+                n, start = category
+                params.append(EmbeddingEncoder(n, self.embed_dim, start).init(key))
+                continue
             size = prod(shape)
             limit = (6 / size) ** .5
             weights = random.uniform(key, (size, self.embed_dim), minval=-limit, maxval=limit)
@@ -40,8 +63,16 @@ class SumEncoder:
         return tuple(params)
 
     def apply(self, params, obs):
-        return sum(jax.nn.silu(jnp.asarray(x, jnp.float32).reshape(-1) @ w + b)
-                   for x, (w, b) in zip(jax.tree.leaves(obs), params, strict=True))
+        categories = self.categories or (None,) * len(self.shapes)
+        features = []
+        for x, p, category in zip(jax.tree.leaves(obs), params, categories, strict=True):
+            if category is None:
+                w, b = p
+                features.append(jax.nn.silu(jnp.asarray(x, jnp.float32).reshape(-1) @ w + b))
+            else:
+                n, start = category
+                features.append(EmbeddingEncoder(n, self.embed_dim, start).apply(p, x))
+        return sum(features)
 
 
 @dataclass(frozen=True)

@@ -77,11 +77,16 @@ def make_policy(observation_space: gym.spaces.Box, num_actions: int) -> Discrete
 The model factory receives the Gymnasium observation space, not just its shape.
 Use @typechecked to enforce the factory's annotated space type at runtime.
 The CLI supports Box observations and nested Dict (string keys) / Tuple spaces
-with Box leaves, plus zero-based discrete actions. Replay stores a native-dtype
-PyTree with shared node indices, and the MLP embeds each leaf independently
-with a 64-wide SiLU projection and sums the embeddings. Ordinary Box models
-keep their existing architecture. Non-Box leaves need an environment adapter.
-64-bit leaves require JAX x64 support.
+with Box or Discrete leaves, plus zero-based discrete actions. Replay stores a
+native-dtype PyTree with shared node indices. The MLP independently embeds Box
+leaves with 64-wide SiLU projections and Discrete leaves with learned embedding
+tables, then sums the embeddings. Ordinary Box models keep their existing
+architecture. Discrete observations retain their category IDs (including a
+nonzero start) as int32, even when Gymnasium emits int64; out-of-range IDs are
+rejected by the Gym-facing producer. Other space types, including Text, need
+an environment adapter. 64-bit Box leaves require JAX x64 support.
+The existing wire schema describes storage shapes and dtypes; semantic
+Discrete ranges are checked by actor/environment compatibility, not TCP.
 
 The environment ID belongs to actor metadata and the launcher, not to the
 experience protocol or scheduler. The player and collector use the actor
@@ -92,6 +97,20 @@ Encoder and decoder each implement init(rng_key) and apply(params, ...).
 Single-example inputs use their natural shapes; batching is composed with
 jax.vmap. Do not mutate the policy definition while compiled operations
 use it. Keep model modules stable for snapshot compatibility.
+
+Custom standalone Python files can be passed directly:
+
+    --initialization.model ./experiments/my_model.py
+
+The file exports the same `make_policy(observation_space, num_actions)` factory.
+The launcher resolves its absolute path and records the SHA-256 of its source in
+the actor. Play, collect, and actor loading automatically resolve and verify that
+file, including on subsequent policy refreshes. The file must exist at the same
+path in all processes; snapshots do not contain or transfer source code. Only the
+specified file is hashed, not its imports. Use normal importable modules for
+shared dependencies (or put their directory on PYTHONPATH). Editing the file
+requires a fresh model or restoring the original source to load old snapshots.
+As with module-based models, only use trusted actor snapshots.
 
 ## Interactive player and persistence
 
@@ -114,7 +133,8 @@ starts). Replay persistence is not implemented. Full learner checkpoints, optimi
 resume, built-in evaluation and W&B reporting are not implemented in the native
 runtime; the former Python-only implementation is available in Git history.
 
-Version 4 snapshots preserve nested observation spaces. Version 3 Box snapshots
+Version 5 snapshots preserve Discrete space metadata and/or a direct model file
+reference with its source hash. Version 4 snapshots preserve nested Box observation spaces. Version 3 Box snapshots
 retain their existing format (shape, dtype and bounds). Version 2 shape-only snapshots are still readable. Known native
 latent-q MLP (64,64) and CNN (256,256), both with latent_dim=1, have
 a version-1 compatibility path. Other legacy layouts require the old

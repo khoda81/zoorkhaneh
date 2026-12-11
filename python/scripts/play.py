@@ -232,6 +232,7 @@ def main():
         controls = Input(key_mapping(env_id, args, pygame, env.action_space), args.paused)
         actor = Actor(jax, initial, device, actor_seed, args)
         obs, _ = env.reset(seed=env_seed)
+        obs = initial.model.prepare_observation(obs)
         frame = env.render()
         if frame is None:
             raise ValueError("environment did not return an rgb_array frame")
@@ -292,6 +293,7 @@ def main():
                     latency = None
                     last_action = f"human · {action}"
                 obs, reward, terminated, truncated, _ = env.step(action)
+                obs = initial.model.prepare_observation(obs)
                 score += float(reward)
                 if capture:
                     recorder.offer(RecordedStep(index, previous, codec.copy(obs),
@@ -301,6 +303,7 @@ def main():
                     last_return = score
                     print(f"actor={actor.snapshot.snapshot.version} return={score:.2f} terminated={terminated} truncated={truncated}", flush=True)
                     obs, _ = env.reset()
+                    obs = initial.model.prepare_observation(obs)
                     actor.reset()
                     score = 0.0
                 frame = env.render()

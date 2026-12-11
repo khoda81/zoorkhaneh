@@ -129,9 +129,9 @@ def main() -> None:
     configure_xla()
     native = load_native()
     trainer, env_id, config = create_trainer(config)
-    from zoorkhaneh.engine.scheduler import run
     from zoorkhaneh import actor_io
     from zoorkhaneh.collectors.gymnasium import ActorSnapshot
+    from zoorkhaneh.engine.scheduler import run
     from zoorkhaneh.observation import ObservationCodec
 
     spec = trainer.policy.spec

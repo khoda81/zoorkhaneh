@@ -10,7 +10,7 @@ from typing import Self
 import numpy as np
 
 from ..experience import Message
-from ..observation import ObservationCodec, MAX_BYTES
+from ..observation import MAX_BYTES, ObservationCodec
 
 
 def _read_exact(sock: socket.socket, size: int) -> bytes:

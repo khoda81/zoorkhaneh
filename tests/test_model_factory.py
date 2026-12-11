@@ -1,13 +1,11 @@
 import gymnasium as gym
 import pytest
 from typeguard import TypeCheckError
-
 from zoorkhaneh.models import carracing, mlp
 
 
 @pytest.mark.parametrize("factory", [mlp.make_policy, carracing.make_policy])
 @pytest.mark.parametrize("space", [
-    gym.spaces.Discrete(4),
     gym.spaces.MultiDiscrete([2, 3]),
     (1024,),
 ])
@@ -29,6 +27,13 @@ def test_model_factory_accepts_box(factory):
 
 def test_structured_space_supported_by_mlp_only():
     space = gym.spaces.Dict({"obs": gym.spaces.Box(-1, 1, (4,))})
+    assert mlp.make_policy(space, 5).encoder.embed_dim == 64
+    with pytest.raises(TypeCheckError, match="observation_space"):
+        carracing.make_policy(space, 5)
+
+
+def test_discrete_space_supported_by_mlp_only():
+    space = gym.spaces.Discrete(4, start=2)
     assert mlp.make_policy(space, 5).encoder.embed_dim == 64
     with pytest.raises(TypeCheckError, match="observation_space"):
         carracing.make_policy(space, 5)

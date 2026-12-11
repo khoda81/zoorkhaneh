@@ -138,6 +138,7 @@ def test_download_uses_existing_snapshot_format(monkeypatch):
 
 def test_structured_actor_metadata_and_environment_override():
     from types import SimpleNamespace
+
     from zoorkhaneh.model import actor_environment
     from zoorkhaneh.observation import ObservationCodec
 

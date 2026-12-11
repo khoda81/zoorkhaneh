@@ -27,7 +27,12 @@ def _write(file: BinaryIO, env: str, model: ModelSpec, snapshot: collector.Actor
     spec = asdict(model)
     if model.obs_tree is None:
         spec.pop("obs_tree")
-    metadata = {"format": 4 if model.obs_tree is not None else 3,
+    if model.source_sha256 is None:
+        spec.pop("source_sha256")
+    version = (5 if model.source_sha256 is not None or
+               (model.obs_tree is not None and model.obs_tree.has_discrete)
+               else 4 if model.obs_tree is not None else 3)
+    metadata = {"format": version,
                 "env": env, "model": spec, "version": snapshot.version}
     arrays = [np.asarray(x) for x in jax.tree.leaves(snapshot.actor)]
     np.savez(file, *arrays, metadata=np.asarray(json.dumps(metadata)))
@@ -71,7 +76,7 @@ def load(
         spec = metadata["model"]
         if metadata["format"] == 1:
             model = ModelSpec(legacy_module(spec), (spec["obs_dim"],), spec["action_dim"])
-        elif metadata["format"] in (2, 3, 4):
+        elif metadata["format"] in (2, 3, 4, 5):
             model = ModelSpec.from_dict(spec)
         else:
             raise ValueError("unsupported actor snapshot format")
@@ -79,6 +84,7 @@ def load(
             if not isinstance(observation_space, gym.spaces.Box) or model.obs_shape != observation_space.shape:
                 raise ValueError("legacy actor observation shape mismatch")
             model = ModelSpec.from_space(model.module, observation_space, model.num_actions)
+        model.verify_source()
         leaves, tree = _layout(model, cpu)
         if len(archive.files) != len(leaves) + 1:
             raise ValueError("actor snapshot parameter count mismatch")
