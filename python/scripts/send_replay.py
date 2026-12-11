@@ -20,8 +20,7 @@ def main() -> None:
     batch = replay_io.load(args.archive, env)
     if batch.act.ndim != 1:
         raise ValueError("experience protocol v1 supports discrete actions only")
-    host, port = args.address.rsplit(":", 1)
-    with ExperienceStream((host.strip("[]"), int(port)), env, batch.obs.shape[1:]) as stream:
+    with ExperienceStream(args.address, env, batch.obs.shape[1:]) as stream:
         for message in archive_messages(batch):
             stream.send(message)
     print(f"Sent {len(batch.reward)} transitions; inspect trainer_status for applied replay size.")

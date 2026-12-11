@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { History, type Status } from "./history";
 
 const row = (n: number, seconds: number, loss?: number): Status => ({
-  targetUpdates: 100n, submittedUpdates: BigInt(n), completedUpdates: BigInt(n),
+  submittedUpdates: BigInt(n), completedUpdates: BigInt(n),
   replaySize: 20n, loss, reportedAt: { microsSinceUnixEpoch: BigInt(seconds) * 1000000n },
 });
 

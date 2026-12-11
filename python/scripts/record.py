@@ -1,6 +1,7 @@
 """Play a Gymnasium environment and record learner-compatible transitions."""
 
 import json
+from contextlib import ExitStack
 from typing import Any, SupportsFloat
 
 import gymnasium as gym
@@ -10,8 +11,10 @@ from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
 from zoorkhaneh import replay_io
 from zoorkhaneh.collectors.gymnasium import ActionSpace
+from zoorkhaneh.collectors.stream import ExperienceStream
 from zoorkhaneh.config import CONFIG, parse_config
 from zoorkhaneh.engine import replay
+from zoorkhaneh.experience import Message, Transition
 
 
 def controls(
@@ -48,14 +51,20 @@ def controls(
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
 class RecordConfig:
     env: str
-    output: str
+    # Save the recording as an NPZ archive when the window closes.
+    output: str | None = None
+    # Stream to the trainer's TCP experience address.
+    address: str | None = None
+    # Maximum environment steps per second.
     fps: PositiveInt | None = None
     # JSON map from key combinations to native actions.
     keys: str | None = None
     # JSON native action for no key press.
     noop: str | None = None
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
+        if self.output is None and self.address is None:
+            raise ValueError("specify --output, --address, or both")
         if (self.keys is None) != (self.noop is None):
             raise ValueError("--keys and --noop must be specified together")
 
@@ -64,12 +73,12 @@ def main() -> None:
     args = parse_config(RecordConfig)
     from gymnasium.utils.play import play
 
-    env = gym.make(args.env, render_mode="rgb_array")
     rows: list[
         tuple[np.ndarray, np.int32 | np.ndarray, np.float32, np.bool_, np.ndarray]
     ] = []
-    total = 0.0
-    try:
+    with ExitStack() as stack:
+        env = gym.make(args.env, render_mode="rgb_array")
+        stack.callback(env.close)
         actions = ActionSpace(env.action_space)
         if (
             not isinstance(env.observation_space, gym.spaces.Box)
@@ -95,6 +104,20 @@ def main() -> None:
         if not env.action_space.contains(noop):
             raise ValueError("invalid noop action")
 
+        stream = None
+        if args.address is not None:
+            if not actions.discrete:
+                raise ValueError("live recording requires discrete actions")
+            stream = stack.enter_context(
+                ExperienceStream(
+                    args.address, args.env, env.observation_space.shape, actions.dim
+                )
+            )
+            print(f"Streaming experience to {args.address}", flush=True)
+
+        episode_start = True
+        total = 0.0
+
         def record(
             s: np.ndarray | tuple[np.ndarray, dict[str, Any]],
             sn: np.ndarray,
@@ -104,25 +127,38 @@ def main() -> None:
             trunc: bool,
             _: dict[str, Any],
         ) -> None:
-            nonlocal total
+            nonlocal episode_start, total
             # Some Gymnasium play versions pass the reset (obs, info) pair.
             if isinstance(s, tuple) and len(s) == 2 and isinstance(s[1], dict):
                 s = s[0]
-            rows.append(
-                (
-                    np.array(s, np.float32, copy=True),
-                    actions.normalize(a),
-                    np.float32(r),
-                    np.bool_(not term),
-                    np.array(sn, np.float32, copy=True),
+            action = actions.normalize(a)
+            reward = float(r)
+            done = term or trunc
+            if args.output is not None:
+                rows.append(
+                    (
+                        np.array(s, np.float32, copy=True),
+                        action,
+                        np.float32(reward),
+                        np.bool_(not term),
+                        np.array(sn, np.float32, copy=True),
+                    )
                 )
-            )
-            total += float(r)
-            if term or trunc:
+            if stream is not None:
+                # The next callback supplies the reset observation after an episode ends.
+                if episode_start:
+                    stream.send(Message(s))
+                stream.send(Message(sn, Transition(action, reward, bool(term))))
+                episode_start = done
+            total += reward
+            if done:
                 print(f"return={total:.2f} terminated={term} truncated={trunc}")
                 total = 0.0
 
-        print("A/D: left/right, W: main engine (LunarLander). Close window to save.")
+        print(
+            "Use A/D for left/right and W for the LunarLander main engine. "
+            "Close the window to finish."
+        )
         try:
             play(
                 env,
@@ -133,8 +169,8 @@ def main() -> None:
             )
         except KeyboardInterrupt:
             pass
-    finally:
-        env.close()
+    if args.output is None:
+        return
     if rows:
         replay_io.save(
             args.output, replay.Batch(*(np.stack(xs) for xs in zip(*rows))), args.env

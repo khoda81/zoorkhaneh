@@ -33,7 +33,8 @@ example:
 From another terminal:
 
     spacetime call --server local zoorkhaneh set_target 10000
-    spacetime sql --server local zoorkhaneh "SELECT * FROM trainer_status"
+    spacetime sql --server local zoorkhaneh "SELECT * FROM trainer_state"
+    spacetime sql --server local zoorkhaneh "SELECT * FROM trainer_telemetry"
     spacetime call --server local zoorkhaneh set_target 20000
     spacetime call --server local zoorkhaneh set_target 0
 
@@ -42,6 +43,18 @@ Setting zero pauses after already submitted chunks finish. A target below
 completed updates never rolls back weights. The daemon stays alive at its target.
 The client retains the last received target on disconnect, reconnects in its
 own thread, then reconciles against the current database target. Routine console logging is disabled. Changed status is coalesced in the control thread and published without a one-second throttle; reported_at is the database timestamp.
+
+The control plane separates `trainer_config` (desired target), `trainer_state`
+(applied target, learning rate, discount, batch and temporal sizes, optimizer,
+scan size and replay capacity), and `trainer_telemetry` (latest counters and loss).
+Applied settings are reported on change, not appended to telemetry. Only the target
+has a controller-facing setter. Reporting reducers remain trusted-local, not
+access-controlled. The telemetry table is still a replaceable snapshot; event
+streaming and asynchronous raw tensor delivery are separate future changes.
+
+This schema replaces `trainer_status`. For an existing prototype database, publish
+to a fresh database name and regenerate both clients' bindings; the new database
+starts with target zero. The old database need not be deleted.
 
 To verify: start paused, set target 5 with chunk 2 and observe completed=5,
 raise to 9, then set zero and confirm completion stops increasing. While a
@@ -74,8 +87,8 @@ nodes and can evict adjacent snapshot edges.
 Sampling is uniform over the whole capacity, including empty cells. Sparse
 archive preloads can therefore have many masked candidates; benchmark before
 adding an occupancy-aware sampler. The original CLI --lane-capacity currently
-means total capacity in the native single-buffer path; the legacy Python
-orchestrator still uses its old synchronized layout. TCP ingestion is available in the daemon.
+means total capacity in the native single-buffer path. TCP ingestion is
+available in the daemon. The retained lane-based replay benchmark is separate.
 
 
 ## TCP experience ingestion (v1)
@@ -99,8 +112,15 @@ In another terminal:
 
     uv run python -m scripts.send_replay --archive demo.npz
 
-Then set a training target as usual. Inspect trainer_status.replay_size
+Then set a training target as usual. Inspect trainer_telemetry.replay_size
 to observe ingestion. Successful sending is not a commit acknowledgement.
+
+For human play, use the same experience address and discrete-action environment
+as the running trainer.
+
+    uv run --extra cuda --extra human python -m scripts.record --env MountainCar-v0 --address 127.0.0.1:8081 --fps 30
+
+Add `--output human.npz` to also save a local archive when the window closes.
 
 Each TCP connection is one logical stream. The trainer sends this schema
 once on connection, in order (all integers little-endian):
@@ -173,15 +193,16 @@ version reuses cached serialized bytes. Serialization occurs at the trainer
 boundary and can synchronize pending GPU work; network response writes do
 not block the trainer. The endpoint is a minimal local HTTP/1.x GET service,
 not a general-purpose or authenticated HTTP server. No database migration
-is required. The previous Python online orchestration remains until the new
-path has been verified and its remaining features migrated.
+is required. The native runtime is the sole training orchestrator; the former
+Python-only checkpoint/resume, evaluation and logging orchestration is no
+longer present.
 
 
 ## Live dashboard
 
 The dashboard is a Bun/TypeScript browser application. No Python
 dashboard process, HTTP telemetry proxy, polling, or policy evaluation.
-The browser subscribes directly to the public trainer_status and trainer_config tables over
+The browser subscribes directly to the public trainer_telemetry, trainer_state and trainer_config tables over
 SpacetimeDB's WebSocket SDK. Generate bindings using the module built above:
 
     cd dashboard
@@ -205,7 +226,7 @@ redraw interval and render duration separately. Counters update immediately
 on received reports, independently of chart rendering. If report intervals
 are still around one second, restart the daemon with the current source
 (rebuilding the executable); an optimizer chunk may also take that long.
-No database module republish is needed for the reporting change.
+After schema changes, republish the module (to a fresh database if needed) and regenerate bindings.
 
 History lives in the browser (last 3600 reports); a decreasing completed
 counter clears it. Rates use the database report timestamps, not browser
