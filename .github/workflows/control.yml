@@ -4,6 +4,10 @@ on:
     paths:
       - "rust/**"
       - "dashboard/**"
+      - "python/scripts/train.py"
+      - "python/scripts/control_bindings.py"
+      - "tests/test_embedding.py"
+      - "tests/test_control_bindings.py"
       - Cargo.toml
       - Cargo.lock
       - ".github/workflows/control.yml"
@@ -11,6 +15,10 @@ on:
     paths:
       - "rust/**"
       - "dashboard/**"
+      - "python/scripts/train.py"
+      - "python/scripts/control_bindings.py"
+      - "tests/test_embedding.py"
+      - "tests/test_control_bindings.py"
       - Cargo.toml
       - Cargo.lock
       - ".github/workflows/control.yml"
@@ -32,16 +40,13 @@ jobs:
           spacetime --version
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$HOME/.local/share/spacetime/bin" >> "$GITHUB_PATH"
-      - name: Build module and generate Rust bindings
-        run: |
-          cargo build --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-control --release --target wasm32-unknown-unknown
-          spacetime generate --lang rust --bin-path rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm --out-dir rust/control/client/src/module_bindings
+      - name: Build module and generate client bindings
+        run: uv run --no-sync python -m scripts.control_bindings
       - uses: oven-sh/setup-bun@v2
       - name: Check static dashboard
         working-directory: dashboard
         run: |
           bun install
-          bun run generate
           bun test
           bun run check
           bun run build

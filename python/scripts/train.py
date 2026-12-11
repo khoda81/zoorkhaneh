@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from zoorkhaneh.engine.trainer import Trainer
 
 from scripts import configure_xla
+from scripts.control_bindings import generate_bindings
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
@@ -168,6 +169,7 @@ def main() -> None:
         )
     args = sys.argv[1:]
     if args and args[0] == "--control":
+        generate_bindings(root, env)
         manifest = root / "rust/control/Cargo.toml"
         package = "zoorkhaneh-daemon"
         args = args[1:]

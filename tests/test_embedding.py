@@ -11,7 +11,7 @@ from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.experience import Batch
 from zoorkhaneh.model import ModelSpec
 
-from scripts import run_rust
+from scripts import train
 
 
 @pytest.fixture
@@ -41,7 +41,7 @@ def offline_args(tmp_path):
 
 
 def test_native_trainer_reports_applied_config(offline_args):
-    engine, env_id, config = run_rust.create_trainer_with_config(offline_args)
+    engine, env_id, config = train.create_trainer_with_config(offline_args)
     assert env_id == "example-v0"
     assert config.lr == .003 and config.optimizer == "adam"
     assert config.gamma == engine.gamma == .99
@@ -55,11 +55,11 @@ def test_embedding_factory_and_actor_save(offline_args, tmp_path, monkeypatch):
         raise AssertionError("offline embedding must not create an environment")
 
     monkeypatch.setattr(gym, "make", forbidden)
-    engine, env_id = run_rust.create_trainer(offline_args)
+    engine, env_id = train.create_trainer(offline_args)
     assert engine.replay.size == 3
     engine.update(2)
     output = tmp_path / "trained.npz"
-    run_rust.save_actor(engine, env_id, str(output), 2)
+    train.save_actor(engine, env_id, str(output), 2)
     actual = actor_io.load(output, jax.devices("cpu")[0])
     assert actual.snapshot.version == 2
     for a, b in zip(jax.tree.leaves(actual.snapshot.actor), jax.tree.leaves(engine.policy.params)):
@@ -70,13 +70,13 @@ def test_embedding_factory_and_actor_save(offline_args, tmp_path, monkeypatch):
 def test_rust_runs_exact_target_and_matches_python(offline_args, tmp_path):
     output = tmp_path / "rust.npz"
     result = subprocess.run(
-        [sys.executable, "-m", "scripts.run_rust", "5", "2", str(output), *offline_args],
+        [sys.executable, "-m", "scripts.train", "5", "2", str(output), *offline_args],
         check=True, capture_output=True, text=True, timeout=360,
     )
     assert "updates=5 target=5" in result.stdout
     actual = actor_io.load(output, jax.devices("cpu")[0])
     assert actual.snapshot.version == 5
-    engine, _ = run_rust.create_trainer(offline_args)
+    engine, _ = train.create_trainer(offline_args)
     for count in (2, 2, 1):
         engine.update(count)
     for a, b in zip(jax.tree.leaves(actual.snapshot.actor), jax.tree.leaves(engine.policy.params)):
@@ -86,15 +86,16 @@ def test_rust_runs_exact_target_and_matches_python(offline_args, tmp_path):
 def test_launcher_uses_active_python_environment(monkeypatch):
     from pathlib import Path
 
-    from scripts import run_rust
+    from scripts import train
 
     captured = {}
-    monkeypatch.setattr(run_rust, "configure_xla", lambda: None)
-    monkeypatch.setattr(run_rust.sys, "argv", ["run_rust"])
-    monkeypatch.setattr(run_rust.os, "execvpe", lambda exe, cmd, env: captured.update(env))
-    run_rust.main()
+    monkeypatch.setattr(train, "configure_xla", lambda: None)
+    monkeypatch.setattr(train.sys, "argv", ["train"])
+    monkeypatch.setattr(train, "generate_bindings", lambda *args: pytest.fail("standalone mode must not generate control bindings"))
+    monkeypatch.setattr(train.os, "execvpe", lambda exe, cmd, env: captured.update(env))
+    train.main()
     paths = captured["PYTHONPATH"].split(os.pathsep)
-    source = Path(run_rust.__file__).resolve().parents[1]
+    source = Path(train.__file__).resolve().parents[1]
     assert str(source) in paths
     assert captured["PYO3_PYTHON"] == sys.executable
 
@@ -102,11 +103,11 @@ def test_launcher_uses_active_python_environment(monkeypatch):
 def test_empty_native_trainer_accepts_experience(offline_args):
     start = offline_args.index("--load-replay")
     args = offline_args[:start] + offline_args[start + 2:]
-    engine, _ = run_rust.create_trainer(args)
+    engine, _ = train.create_trainer(args)
     assert engine.replay.size == 0
     stream = 1
     obs = np.zeros(4, dtype="<f4").tobytes()
-    run_rust.append_experience(engine.replay, [
+    train.append_experience(engine.replay, [
         (stream, obs, 0, 0, 0.0),
         (stream, obs, 3, 1, 1.0),
         (stream, None, 0, 0, 0.0),
@@ -122,12 +123,12 @@ def test_fresh_actor_without_file(tmp_path, offline_args):
         "--initialization.env", "CartPole-v1",
         "--initialization.model", "zoorkhaneh.models.mlp",
     ]
-    engine, env_id = run_rust.create_trainer(fresh)
+    engine, env_id = train.create_trainer(fresh)
     assert env_id == "CartPole-v1"
     assert engine.replay.size == 0
     assert engine.policy.spec.num_actions == 2
     assert engine.policy.spec.obs_shape == (4,)
-    again, _ = run_rust.create_trainer(fresh)
+    again, _ = train.create_trainer(fresh)
     for a, b in zip(jax.tree.leaves(engine.policy.params),
                     jax.tree.leaves(again.policy.params)):
         np.testing.assert_array_equal(a, b)
@@ -135,18 +136,18 @@ def test_fresh_actor_without_file(tmp_path, offline_args):
     path = tmp_path / "missing.npz"
     load = [*shared, "initialization:load-actor", "--initialization.path", str(path)]
     with pytest.raises(FileNotFoundError):
-        run_rust.create_trainer(load)
+        train.create_trainer(load)
     assert not path.exists()
     path.write_bytes(b"not an actor")
     with pytest.raises(ValueError):
-        run_rust.create_trainer(load)
+        train.create_trainer(load)
     assert path.read_bytes() == b"not an actor"
 
 
 def test_policy_bytes_match_current_weights(offline_args):
-    engine, env_id = run_rust.create_trainer(offline_args)
+    engine, env_id = train.create_trainer(offline_args)
     engine.update(2)
-    snapshot = actor_io.loads(run_rust.policy_bytes(engine, env_id, 2), jax.devices("cpu")[0])
+    snapshot = actor_io.loads(train.policy_bytes(engine, env_id, 2), jax.devices("cpu")[0])
     assert snapshot.env == env_id and snapshot.snapshot.version == 2
     for a, b in zip(jax.tree.leaves(engine.policy.params),
                     jax.tree.leaves(snapshot.snapshot.actor)):
@@ -168,7 +169,7 @@ def test_idle_daemon_exits_on_sigint(offline_args, tmp_path):
     log = tmp_path / "daemon.log"
     with log.open("wb") as out:
         proc = subprocess.Popen(
-            [sys.executable, "-m", "scripts.run_rust", "--control",
+            [sys.executable, "-m", "scripts.train", "--control",
              "http://127.0.0.1:1", "test", "2", *offline_args[2:]],
             stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True,
         )

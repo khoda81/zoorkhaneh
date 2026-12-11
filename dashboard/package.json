@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "bun --hot --port 8090 ./index.html",
     "build": "bun build ./index.html --outdir=dist --minify",
-    "generate": "spacetime generate --lang typescript --bin-path ../rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm --out-dir src/module_bindings",
+    "generate": "uv run --no-sync --project .. python -m scripts.control_bindings",
     "check": "tsc --noEmit",
     "test": "bun test"
   },

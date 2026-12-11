@@ -53,7 +53,7 @@ pub fn run(
 ) -> PyResult<()> {
     assert!(chunk > 0);
     install_interrupt_handler(py)?;
-    let bootstrap = py.import("scripts.run_rust")?;
+    let bootstrap = py.import("scripts.train")?;
     let loaded = bootstrap
         .getattr("create_trainer_with_config")?
         .call1((PyList::new(py, args)?,))?;

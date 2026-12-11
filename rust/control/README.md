@@ -17,18 +17,22 @@ Run the server in a separate terminal:
 
 From the repository root:
 
-    cargo build --locked --manifest-path rust/control/Cargo.toml -p zoorkhaneh-control --release --target wasm32-unknown-unknown
+    uv run --no-sync python -m scripts.control_bindings
     spacetime publish --server local --bin-path rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm zoorkhaneh
-    spacetime generate --lang rust --bin-path rust/control/target/wasm32-unknown-unknown/release/zoorkhaneh_control.wasm --out-dir rust/control/client/src/module_bindings
 
-Building directly avoids incompatible compact imports emitted by newer wasm-opt versions.
+Install the Rust wasm32 target first (`rustup target add wasm32-unknown-unknown`).
+The bindings helper builds the module directly to avoid incompatible compact
+imports emitted by newer wasm-opt versions, then generates Rust and TypeScript
+bindings from the same binary. The control-mode trainer runs the helper
+automatically before compiling the daemon. Publication remains an explicit
+operation: launching the trainer does not modify the remote schema.
 
 The generated bindings are deliberately not hand-written. The control workspace
 is separate temporarily so the existing locked standalone runtime is unaffected.
 Both Cargo.lock files are committed. Use a matching initial actor and replay as in the standalone
 example:
 
-    uv run --extra cuda python -m scripts.run_rust --control http://127.0.0.1:3000 zoorkhaneh 128 --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
+    uv run --extra cuda python -m scripts.train --control http://127.0.0.1:3000 zoorkhaneh 128 --load-replay demo.npz --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
 
 From another terminal:
 
@@ -158,7 +162,7 @@ Future transports can carry the same node/edge representation. No shared memory 
 Start the daemon with empty replay and a fresh policy (or load an existing
 snapshot). For example:
 
-    uv run --extra cuda python -m scripts.run_rust --control http://127.0.0.1:3000 zoorkhaneh 128 --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
+    uv run --extra cuda python -m scripts.train --control http://127.0.0.1:3000 zoorkhaneh 128 --lane-capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
 
 In separate terminals:
 
@@ -207,7 +211,6 @@ SpacetimeDB's WebSocket SDK. Generate bindings using the module built above:
 
     cd dashboard
     bun install
-    bun run generate
     bun run dev
 
 Open http://localhost:8090. The optional query parameters uri and database
@@ -226,7 +229,7 @@ redraw interval and render duration separately. Counters update immediately
 on received reports, independently of chart rendering. If report intervals
 are still around one second, restart the daemon with the current source
 (rebuilding the executable); an optimizer chunk may also take that long.
-After schema changes, republish the module (to a fresh database if needed) and regenerate bindings.
+After schema changes, run the bindings helper and republish the module (to a fresh database if needed). The trainer also regenerates bindings on startup.
 
 History lives in the browser (last 3600 reports); a decreasing completed
 counter clears it. Rates use the database report timestamps, not browser

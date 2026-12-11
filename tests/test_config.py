@@ -2,7 +2,7 @@ from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
-from scripts.run_rust import CreateActor, OfflineConfig
+from scripts.train import CreateActor, OfflineConfig
 from scripts.view import ViewConfig
 from zoorkhaneh.config import parse_config
 
@@ -60,7 +60,7 @@ def test_new_entrypoint_configs():
     from scripts.benchmarks.replay import ReplayBenchmarkConfig
     from scripts.benchmarks.reward_precision import RewardPrecisionConfig
     from scripts.record import RecordConfig
-    from scripts.run_rust import CreateActor, LoadActor, OfflineConfig
+    from scripts.train import CreateActor, LoadActor, OfflineConfig
 
     shared = [
         "--load-replay", "a.npz",
