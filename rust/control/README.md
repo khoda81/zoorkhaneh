@@ -239,8 +239,14 @@ are still around one second, restart the daemon with the current source
 After schema changes, run the bindings helper and republish the module (to a fresh database if needed). The trainer also regenerates bindings on startup.
 
 History lives in the browser (last 3600 reports); a decreasing completed
-counter clears it. Rates use the database report timestamps, not browser
-arrival times. The control client coalesces intermediate reports on its
+counter clears it. Rates use the trainer's monotonic elapsed time sampled alongside completed
+update counts, not database or browser arrival times. Coalesced reports
+measure the total completed updates divided by the actual elapsed interval.
+This measures host-observed wall throughput, including scheduling delays and
+pauses, rather than individual GPU kernel execution time. Database timestamps
+remain available for transport diagnostics. The telemetry schema includes a
+new trainer_elapsed_micros field; republish the module before using the updated
+clients. The control client coalesces intermediate reports on its
 existing frame loop; this is not a durable event log. Plotly.js is loaded
 from the pinned CDN bundle. Evaluation is intentionally omitted for now.
 

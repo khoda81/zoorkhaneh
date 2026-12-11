@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, mpsc::Receiver};
 use experience::{Event, Schema};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Settings actually applied by the native trainer, independent of telemetry.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +28,8 @@ pub struct Telemetry {
     pub completed: u64,
     pub replay_size: u64,
     pub loss: Option<f64>,
+    /// Monotonic wall time since the scheduling loop started, sampled with the counters.
+    pub trainer_elapsed_micros: u64,
 }
 
 // PyO3 initializes CPython with Py_InitializeEx(0), so install the
@@ -89,6 +91,7 @@ pub fn run(
     let mut last_report = None;
     let mut last_state = None;
     let mut pending: Option<(u64, Bound<'_, PyAny>)> = None;
+    let started = Instant::now();
 
     loop {
         // Rust owns the loop even when Python is idle. Sleeping with the
@@ -150,6 +153,9 @@ pub fn run(
         pending = next;
         let idle = (status.submitted >= state.target || status.replay_size == 0) && pending.is_none();
         if last_report != Some(status) || last_state.as_ref() != Some(&state) {
+            // Stamp only actual reports, not every iteration. The database and
+            // network can delay or coalesce them without distorting elapsed time.
+            status.trainer_elapsed_micros = started.elapsed().as_micros() as u64;
             report(&state, status);
             last_report = Some(status);
             last_state = Some(state.clone());

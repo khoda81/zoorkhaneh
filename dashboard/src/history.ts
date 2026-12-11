@@ -3,6 +3,7 @@ export interface Status {
   completedUpdates: bigint;
   replaySize: bigint;
   loss?: number;
+  trainerElapsedMicros: bigint;
   reportedAt: { microsSinceUnixEpoch: bigint };
 }
 
@@ -20,16 +21,21 @@ export class History {
 
   add(row: Status): boolean {
     let previous = this.points.at(-1);
-    const stamp = row.reportedAt.microsSinceUnixEpoch;
-    if (previous && stamp === previous.reportedAt.microsSinceUnixEpoch) return false;
-    if (previous && row.completedUpdates < previous.completedUpdates) {
+    const stamp = row.trainerElapsedMicros;
+    if (previous && (stamp < previous.trainerElapsedMicros ||
+                     row.completedUpdates < previous.completedUpdates)) {
       this.points.length = 0;
       this.generation++;
       this.startedAt = undefined;
       previous = undefined;
     }
+    if (previous && stamp === previous.trainerElapsedMicros &&
+        row.completedUpdates === previous.completedUpdates &&
+        row.submittedUpdates === previous.submittedUpdates &&
+        row.replaySize === previous.replaySize &&
+        row.loss === previous.loss) return false;
     this.startedAt ??= stamp;
-    const seconds = previous ? Number(stamp - previous.reportedAt.microsSinceUnixEpoch) / 1e6 : 0;
+    const seconds = previous ? Number(stamp - previous.trainerElapsedMicros) / 1e6 : 0;
     this.points.push({
       ...row,
       loss: Number.isFinite(row.loss) ? row.loss : undefined,

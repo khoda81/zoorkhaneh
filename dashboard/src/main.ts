@@ -108,7 +108,7 @@ async function render() {
   const elapsed = points.map(p => p.elapsed);
   await Promise.all([
     chart("loss-chart", points.map(p => Number(p.completedUpdates)), points.map(p => p.loss ?? null), "Completed updates", "Loss"),
-    chart("speed-chart", elapsed, points.map(p => p.rate), "Elapsed seconds", "Updates/s"),
+    chart("speed-chart", elapsed, points.map(p => p.rate), "Trainer elapsed seconds", "Updates/s"),
     chart("replay-chart", elapsed, points.map(p => Number(p.replaySize)), "Elapsed seconds", "Valid edges"),
   ]);
 }

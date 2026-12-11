@@ -32,6 +32,8 @@ pub struct TrainerTelemetry {
     pub completed_updates: u64,
     pub replay_size: u64,
     pub loss: Option<f64>,
+    /// Trainer-local monotonic elapsed time (not database arrival time).
+    pub trainer_elapsed_micros: u64,
     pub reported_at: Timestamp,
 }
 
@@ -84,13 +86,14 @@ pub fn report_telemetry(
     completed_updates: u64,
     replay_size: u64,
     loss: Option<f64>,
+    trainer_elapsed_micros: u64,
 ) -> Result<(), String> {
     if completed_updates > submitted_updates {
         return Err("completed updates cannot exceed submitted updates".into());
     }
     let row = TrainerTelemetry {
         id: 0, submitted_updates, completed_updates, replay_size, loss,
-        reported_at: ctx.timestamp,
+        trainer_elapsed_micros, reported_at: ctx.timestamp,
     };
     let table = ctx.db.trainer_telemetry();
     if table.id().find(0).is_some() {

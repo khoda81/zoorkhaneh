@@ -72,7 +72,7 @@ fn control(
                         if last_report != Some(telemetry) {
                             if let Err(err) = conn.reducers.report_telemetry(
                                 telemetry.submitted, telemetry.completed, telemetry.replay_size,
-                                telemetry.loss,
+                                telemetry.loss, telemetry.trainer_elapsed_micros,
                             ) {
                                 eprintln!("telemetry update failed: {err:?}");
                                 break;
