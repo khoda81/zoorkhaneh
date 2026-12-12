@@ -4,7 +4,7 @@
 <style>
 :root{color-scheme:dark;--bg:#11151b;--panel:#1b222c;--line:#34404f;--muted:#a3afbf;--ink:#edf2f7;--cyan:#59d5c6;--orange:#f6b56c}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
-main{max-width:1440px;margin:auto;padding:28px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;gap:12px}
+main,nav{max-width:1440px;margin:auto;padding-inline:clamp(12px,2vw,28px)}main{padding-block:22px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;gap:12px}
 h1{font-size:26px;margin:0 0 5px}h2{font-size:15px;margin:0 0 12px}p{color:var(--muted);margin:5px 0}
 #health{font-size:13px;color:var(--muted);text-align:right}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
 .card,.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:17px}
@@ -13,9 +13,9 @@ h1{font-size:26px;margin:0 0 5px}h2{font-size:15px;margin:0 0 12px}p{color:var(-
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}.wide{grid-column:1/-1}
 .legend{display:flex;gap:16px;color:var(--muted);font-size:12px;margin:8px 0}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px}
 form{display:flex;flex-wrap:wrap;align-items:end;gap:12px}form label{display:grid;gap:6px;color:var(--muted)}input,button{font:inherit;border:1px solid var(--line);border-radius:6px;padding:8px 12px;background:var(--bg);color:var(--ink)}button:enabled{cursor:pointer}button:disabled,input:disabled{opacity:.5}#errors{white-space:pre-wrap;color:var(--orange);margin-top:12px}a{color:var(--cyan)}
-@media(max-width:800px){main{padding:15px}.cards{grid-template-columns:1fr 1fr}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.value{font-size:22px}}
+@media(max-width:800px){main{padding-block:15px}.cards{grid-template-columns:1fr 1fr}.grid{grid-template-columns:1fr}.wide{grid-column:auto}.value{font-size:22px}}
 
-nav{display:flex;gap:8px;max-width:1440px;margin:auto;padding:16px 28px 0}
+nav{display:flex;gap:8px;padding-top:16px}
 nav a{font-weight:600;padding:8px 14px;border-radius:8px;color:var(--muted);text-decoration:none}
 nav a[aria-current]{background:#293344;color:var(--ink)}
 [hidden]{display:none!important}
@@ -46,25 +46,30 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
 <div class="brand"><div class="logo"><i></i><i></i><i></i></div><span id="game">Player</span><span id="status" class="meta" role="status"></span></div>
 <div class="flex">
 <span id="version" class="meta"></span>
-<span class="meta" id="discount"></span><button id="connect">Connect</button>
+<span class="meta" id="discount"></span><select aria-label="Inference device" title="Inference device · F3" id="device" hidden></select>
+<button id="connect">Connect</button>
 </div></header>
 <div id="offline" class="pad" hidden>
 <h2>Start a local player</h2>
 <p>Run this from the repository, then connect.</p>
-<code>uv run --extra human python -m scripts.play --web --fps 0</code>
+<code>uv run --extra human python -m scripts.play --fps 0</code>
 <p>For older policies, add <code>--gamma</code> with the training discount.</p>
 </div>
 <div id="session" hidden>
 <div class="layout">
-<section>
-<canvas aria-label="Live CartPole state" id="frame" width="600" height="400"></canvas>
+<section class="viewer">
+<canvas aria-label="Live environment" id="frame" width="600" height="400"></canvas>
 <div class="transport">
-<button id="play" title="Space">▶ Play</button>
-<button id="single" title="Enter">Step</button>
-<button id="turbo" title="Uncapped · F4">»</button>
+<button id="play" aria-label="Play" title="Play · Space"></button>
+<button id="single" aria-label="Step" title="Step · Enter"></button>
+<button id="turbo" aria-label="Uncapped" title="Uncapped · F4"></button>
 <label>FPS <input id="fps" min="0" step="any" type="number" required></label>
-<button id="reset">Reset</button>
-<output id="step"></output>
+<button id="reset" aria-label="Reset" title="Reset episode"></button>
+</div>
+<div class="metrics rule">
+<div class="metric"><span class="label">Episode</span><output id="episode"></output></div>
+<div class="metric"><span class="label">Step</span><output id="step"></output></div>
+<div class="metric"><span class="label">Return</span><output id="score"></output></div>
 </div>
 </section>
 <section class="panel pad">
@@ -73,9 +78,13 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
 <button data-mode="episode">Episode</button><button data-mode="step">Step</button><button data-mode="constant">Constant</button></div></div>
 <div id="latents"></div>
 </div>
-<div>
-<div class="spread"><div class="flex"><h2>Actions</h2><div class="flex" id="picks"></div></div><label title="Positive gap in return units. Larger gaps halve the distance to the left edge every midpoint.">Midpoint gap <input type="number" min="5e-324" step="any" id="gap" value="1" required></label></div>
-<div class="spectrum" role="img" aria-label="Action values relative to the best action"><div id="rail"></div><div id="dots"></div></div>
+<div class="rule">
+<div class="spread"><div class="flex"><h2>Actions</h2><div class="flex" id="picks"></div></div>
+<output id="scale" class="meta" title="Gap in return units at the center needle. Drag the axis to adjust."></output></div>
+<div class="spectrum">
+<q-dial id="gap" orientation="horizontal" aria-label="Action gap at the center" title="Drag to rescale action gaps"></q-dial>
+<div id="dots"></div>
+</div>
 <div id="actions" class="flex"></div>
 </div>
 <div class="metrics rule">
@@ -88,7 +97,7 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
 <div class="spread options">
 <div class="flex">
 <label>Record <select id="record"><option value="off">Off</option><option value="all">All</option><option value="overrides">Overrides</option></select></label>
-<span id="delivery" class="meta"></span>
+<span id="delivery" class="meta" role="status"></span>
 <label title="Disable live Q to skip inference during human steps"><input type="checkbox" id="preview" checked>Live Q</label>
 </div>
 <div class="flex">

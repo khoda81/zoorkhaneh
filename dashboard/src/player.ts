@@ -1,15 +1,17 @@
 import "./player.css";
 import { decimalTicks } from "@qbar/qbar";
-import { defineQSlider, type QSliderElement } from "@qbar/qbar/element";
+import { defineQDial, defineQSlider, type QDialElement, type QSliderElement } from "@qbar/qbar/element";
+import { Bot, User, FastForward, Play, Pause, StepForward, RotateCcw, createElement } from "lucide";
 import Plotly from "plotly.js-basic-dist-min";
 import { normalQuantile } from "./normal";
 import { accumulate, maximum, reevaluate, residual, type Move } from "./trajectory";
 
 defineQSlider();
+defineQDial();
 
 interface Welcome {
   env: string;
-  device: string;
+  devices?: string[];
   gamma: number;
   fps: number;
   rate: number | "inf";
@@ -19,6 +21,7 @@ interface Welcome {
   observationBytes: number;
 }
 interface State {
+  device?: string;
   version: number;
   step: number;
   episode: number;
@@ -40,6 +43,7 @@ interface State {
 type Command =
   | { op: "step"; override: number | null; recording: string }
   | { op: "reset"; remember: boolean }
+  | { op: "device"; device: string }
   | { op: "mode"; mode: string }
   | { op: "pin"; index: number; value: number }
   | { op: "review" | "poll" };
@@ -57,21 +61,38 @@ const mint = "#60e6bc",
   gold = "#ffdb69",
   muted = "#a4b2c7",
   iris = "#b5a4ff";
-const icons = [
-  "M4 7H20V20H4Z M12 7V3 M10 3H14 M9 12V14 M15 12V14 M2 12V16 M22 12V16",
-  "M8 7A4 4 0 1 0 16 7A4 4 0 1 0 8 7 M4 21V19Q4 14 12 14T20 19V21",
-];
+const play = createElement(Play);
+const pause = createElement(Pause);
+el("single").append(createElement(StepForward));
+el("turbo").append(createElement(FastForward));
+el("reset").append(createElement(RotateCcw));
+const bot = createElement(Bot, { "aria-label": "Agent" }).outerHTML;
+const user = createElement(User, { "aria-label": "Human" }).outerHTML;
 function picks(agent: number | null, human: number | null) {
-  function icon(i: number, n: number | null, color: string) {
-    return n === null
-      ? ""
-      : `<span style="color:${color}"><svg aria-label="${i ? "Human" : "Agent"}" viewBox="0 0 24 24"><path d="${icons[i]}" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round"/></svg>${n}</span>`;
+  function pick(icon: string, n: number | null, color: string) {
+    return n === null ? "" : `<span style="color:${color}">${icon}${n}</span>`;
   }
-  return icon(0, agent, agent === human ? mint : gold) + icon(1, human, mint);
+  return pick(bot, agent, agent === human ? mint : gold) + pick(user, human, mint);
 }
 function format(n: number | null) {
-  return n === null ? "—" : String(+n.toPrecision(6));
+  if (n === null) return "—";
+  const label = String(+n.toPrecision(6));
+  return label.length <= 10 ? label : n.toExponential(4);
 }
+
+const devices = el("device") as HTMLSelectElement;
+const dial = el("gap") as QDialElement;
+// Signed gap Q - max Q increases to the right. At p = 1/2 it equals
+// the dial value. Keep the two drag endpoints finite and strictly negative.
+dial.track = (center) => (p) => -center * Math.log2(Math.max(1e-6, Math.min(1 - 1e-6, p)));
+dial.scale = decimalTicks();
+dial.format = (value) => format(-value);
+dial.oninput = () => {
+  // No float32 action values can differ outside this interval.
+  dial.value = Math.max(-(2 ** 129), Math.min(-(2 ** -149), dial.value!));
+  autoGap = false;
+  actions();
+};
 
 let socket: WebSocket | undefined;
 let info: Welcome;
@@ -106,7 +127,13 @@ function override() {
 }
 
 function controls() {
-  text("play", rate === 0 ? "▶ Play" : "Ⅱ Pause");
+  const icon = rate === 0 ? play : pause;
+  if (el("play").firstChild !== icon) {
+    const label = rate === 0 ? "Play" : "Pause";
+    el("play").replaceChildren(icon);
+    el("play").setAttribute("aria-label", label);
+    el("play").title = label + " · Space";
+  }
   text("status", state?.done ? (moves.at(-1)?.terminated ? "Terminal" : "Truncated") : "");
   if (document.activeElement !== field("fps") && field("fps").valueAsNumber !== rate)
     field("fps").value = rate === Infinity ? "" : String(rate);
@@ -174,11 +201,12 @@ function actions() {
       .sort((a, b) => a - b);
     if (gaps.length) {
       const center = (gaps.length - 1) / 2;
-      field("gap").value = ((gaps[Math.floor(center)] + gaps[Math.ceil(center)]) / 2).toPrecision(5);
+      dial.value = -(gaps[Math.floor(center)] + gaps[Math.ceil(center)]) / 2;
       autoGap = false;
     }
   }
-  const mid = field("gap").valueAsNumber;
+  const mid = -dial.value!;
+  text("scale", "½ · " + format(mid));
   const dots = el("dots");
   const width = dots.clientWidth;
   const pins: { x: number; node: HTMLElement }[] = [];
@@ -202,7 +230,7 @@ function actions() {
     const label = binding === i ? "Press key…" : i + " · " + (key?.toUpperCase() ?? "Bind");
     if (b.textContent !== label) b.textContent = label;
     b.title = "Change binding for action " + i;
-    if (!q || agent === null || !(0 < mid)) continue;
+    if (!q || agent === null) continue;
     const gap = q[agent] - q[i],
       p = 2 ** (-gap / mid);
     const pin = document.createElement("div");
@@ -212,17 +240,18 @@ function actions() {
     pin.style.left = p * 100 + "%";
     pin.style.color = color;
     pin.style.setProperty("--tint", color);
-    pin.title = b.title = "Action " + i + " · Q " + q[i] + " · Gap " + format(gap);
+    b.title = "Action " + i + " · Q " + q[i] + " · Gap " + format(gap);
     pin.innerHTML = "<b>" + i + "</b><i></i>";
     pins.push({ x: pos, node: pin });
   }
-  // Alternate sides of the rail. Move labels apart without shifting their dots.
+  // Stagger labels above the dial without moving the dots or obscuring ticks.
   pins.sort((a, b) => a.x - b.x);
-  for (const side of [0, 1]) {
-    const row = pins.filter((_, i) => i % 2 === side);
+  const rows = pins.some((pin, i) => i && pin.x - pins[i - 1].x < 31) ? 2 : 1;
+  for (let side = 0; side < rows; side++) {
+    const row = pins.filter((_, i) => i % rows === side);
     let next = 0;
     for (const [i, pin] of row.entries()) {
-      pin.node.classList.add(side ? "down" : "up");
+      if (side) pin.node.classList.add("raised");
       const x = Math.max(next, Math.min(pin.x, width - 31 * (row.length - i - 1)));
       pin.node.style.setProperty("--shift", x - pin.x + "px");
       if (width < x) pin.node.classList.add("crowded");
@@ -390,12 +419,18 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
   if (socket !== ws) return;
   if (typeof data === "string") {
     info = JSON.parse(data);
+    if (info.devices) {
+      devices.replaceChildren(...info.devices.map((d) => new Option(d.toUpperCase(), d)));
+      devices.hidden = false;
+      devices.disabled = info.devices.length === 1;
+    }
     savedRate = info.fps;
     rate = el("player").hidden || document.hidden ? 0 : info.rate === "inf" ? Infinity : info.rate;
     if (0 < rate && rate !== Infinity) savedRate = rate;
     bindings = new Map(Object.entries(info.keys).map(([k, a]) => [k.toLowerCase().replaceAll(" ", ""), a]));
     text("game", info.env.split(":").at(-1)!);
     el("game").title = info.env;
+    dial.value = -1;
     autoGap = true;
     text("discount", "γ " + info.gamma);
     field("record").value = info.recording;
@@ -427,9 +462,7 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
       "Render " + s.renderMs!.toFixed(2) + " ms · JPEG " + s.encodeMs!.toFixed(2) + " ms";
     text(
       "player-timing",
-      info.device +
-        " · " +
-        format(s.inferMs === null ? null : +s.inferMs.toFixed(2)) +
+      format(s.inferMs === null ? null : +s.inferMs.toFixed(2)) +
         " ms inference · " +
         (painted - sent).toFixed(1) +
         " ms round trip · " +
@@ -458,12 +491,12 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
     dirty = true;
   }
   text("version", "Policy v" + s.version);
-  text("step", "Ep " + s.episode + " · " + s.step + " · R " + format(s.score));
-  text(
-    "delivery",
-    (s.recorder === "idle" ? "" : s.recorder.split(":")[0]) +
-      (s.dropped ? " · " + s.dropped + " dropped" : ""),
-  );
+  if (s.device) devices.value = s.device;
+  text("episode", String(s.episode));
+  text("step", String(s.step));
+  text("score", format(s.score));
+  el("score").title = String(s.score);
+  text("delivery", s.dropped ? s.dropped + " dropped" : "");
   text("player-error", s.error ?? (s.recorder.startsWith("error:") ? s.recorder : ""));
   el("session").hidden = false;
   el("offline").hidden = true;
@@ -509,6 +542,7 @@ function connect() {
     socket = undefined;
     clearInput();
     el("session").hidden = true;
+    devices.hidden = true;
     el("offline").hidden = false;
     text("status", e.reason || "Disconnected");
     text("connect", "Connect");
@@ -549,11 +583,9 @@ field("fps").onchange = () => {
   if (field("fps").checkValidity()) updateRate(field("fps").valueAsNumber);
   else controls();
 };
-field("gap").oninput = () => {
-  if (field("gap").checkValidity()) {
-    autoGap = false;
-    actions();
-  }
+devices.onchange = () => {
+  send({ op: "device", device: devices.value });
+  devices.blur();
 };
 document
   .querySelectorAll<HTMLButtonElement>("[data-mode]")
@@ -564,14 +596,14 @@ function active() {
 }
 // Mouse clicks shouldn't arm buttons for the next Enter or Space shortcut.
 el("player").addEventListener("click", (e) => {
-  if (e.detail && e.target instanceof HTMLButtonElement) e.target.blur();
+  if (e.detail && e.target instanceof Element) e.target.closest("button")?.blur();
 });
 window.addEventListener("keydown", (e) => {
-  if (!active() || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+  if (!active() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
   const key = e.key.toLowerCase();
   if (binding !== null) {
     e.preventDefault();
-    if (key !== "escape" && ![" ", "enter", "f1", "f2", "f4", "+"].includes(key)) {
+    if (key !== "escape" && ![" ", "enter", "f1", "f2", "f3", "f4", "+"].includes(key)) {
       for (const [chord, i] of bindings) if (i === binding) bindings.delete(chord);
       if (key !== "backspace") bindings.set(key, binding);
     }
@@ -594,7 +626,10 @@ window.addEventListener("keydown", (e) => {
     return;
   if (key === " ") toggle();
   else if (key === "enter") send(step(override()));
-  else if (key === "f4") turbo();
+  else if (key === "f3") {
+    if (info.devices && !devices.disabled)
+      send({ op: "device", device: info.devices[(devices.selectedIndex + 1) % info.devices.length] });
+  } else if (key === "f4") turbo();
   else if (key === "f1" || key === "f2") {
     const mode = key === "f1" ? "all" : "overrides";
     field("record").value = field("record").value === mode ? "off" : mode;

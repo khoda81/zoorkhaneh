@@ -16,11 +16,9 @@ from zoorkhaneh.model import ModelSpec
 
 
 def test_play_arguments():
-    config = parse_config(
-        PlayConfig, ["--web", "--fps", "0", "--keys", '{"a":0,"w+d":1}']
-    )
+    config = parse_config(PlayConfig, ["--fps", "0", "--keys", '{"a":0,"w+d":1}'])
     assert config.keys == {"a": 0, "w+d": 1}
-    assert config.fps == 0 and config.web
+    assert config.fps == 0
     assert parse_config(PlayConfig, ["--fps", "inf"]).fps == float("inf")
     assert PlayConfig(fps=2.5).fps == 2.5
     with pytest.raises(ValueError):
@@ -97,6 +95,8 @@ def test_dashboard_frames_and_paused_edits(player):
     pytest.importorskip("PIL")
     from scripts.play_web import run
 
+    cpu = player.actor.device
+
     class Requests:
         def __init__(self):
             self.messages = []
@@ -108,6 +108,7 @@ def test_dashboard_frames_and_paused_edits(player):
             for command in [
                 {"op": "reset", "remember": True},
                 {"op": "pin", "index": 0, "value": 0.5},
+                {"op": "device", "device": str(cpu)},
                 {"op": "step", "override": 0, "recording": "off", "preview": False},
                 {"op": "review"},
             ]:
@@ -115,15 +116,20 @@ def test_dashboard_frames_and_paused_edits(player):
 
     ws = Requests()
     source = SimpleNamespace(latest=lambda: (player.actor.snapshot, None))
-    run(ws, player, source, PlayConfig(), "CartPole-v1", {"a": 0})
+    run(ws, player, source, PlayConfig(), "CartPole-v1", {"a": 0}, {str(cpu): cpu})
     hello, *packets = ws.messages
+    assert json.loads(hello)["devices"] == [str(cpu)]
     assert json.loads(hello)["gamma"] == 0.9
     states = []
-    for packet, has_image in zip(packets, [True, False, True, False], strict=True):
+    for packet, has_image in zip(
+        packets, [True, False, False, True, False], strict=True
+    ):
         end = 4 + int.from_bytes(packet[:4], "little")
         assert packet[end:].startswith(b"\xff\xd8") is has_image
         states.append(json.loads(packet[4:end]))
-    initial, pin, step, review = states
+    initial, pin, switched, step, review = states
+    assert switched["device"] == str(cpu) and switched["step"] == 0
+    assert switched["z"] == pin["z"] and switched["q"] == pin["q"]
     assert pin["step"] == 0 and pin["q"] != initial["q"] and pin["mode"] == "constant"
     assert step["q"] is None and step["move"]["estimate"] is None
     assert review["step"] == 1 and len(review["review"]) == 2

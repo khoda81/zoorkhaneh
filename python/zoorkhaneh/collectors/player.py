@@ -1,4 +1,4 @@
-"""Input and ordered experience delivery for the interactive player."""
+"""Ordered experience delivery for the interactive player."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,64 +12,16 @@ from ..experience import Message, Transition
 
 
 class Recording(StrEnum):
+    # NOTE: Fine for now, but later we should store this as a boolean per transition group. For now we have two groups:
+    # NOTE: 1. Human overrides
+    # NOTE: 2. Agent defaults
+    # NOTE: And our 3 modes are: {off: [False, False], all: [True, True], overrides: [True, False]}
     OFF = "off"
     ALL = "all"
     OVERRIDES = "overrides"
 
-    def toggle(self, mode):
-        return Recording.OFF if self == mode else mode
-
     def includes(self, override: bool) -> bool:
         return self == Recording.ALL or (self == Recording.OVERRIDES and override)
-
-
-class Input:
-    """All state belongs to the window thread. No OS key repeat required."""
-    def __init__(self, mapping, paused=False):
-        self.mapping = mapping
-        self.paused = paused
-        self.held = set()
-        self.manual_tap = None
-        self.actor_tap = False
-
-    @property
-    def override(self) -> int | None:
-        """Prefer the most specific held chord, breaking ties in mapping order."""
-        matches = (keys for keys in self.mapping if keys <= self.held)
-        match = max(matches, key=len, default=None)
-        return None if match is None else self.mapping[match]
-
-    def key_down(self, key):
-        if key in self.held:
-            return
-        self.held.add(key)
-        if key == "return":
-            self.actor_tap = True
-        elif any(key in chord for chord in self.mapping):
-            action = self.override
-            if action is not None:
-                self.manual_tap = action
-
-    def key_up(self, key):
-        self.held.discard(key)
-
-    def clear(self):
-        self.held.clear()
-        self.manual_tap = None
-        self.actor_tap = False
-
-    def step(self):
-        """Return (advance, override). None means actor, not a noop action."""
-        tap, self.manual_tap = self.manual_tap, None
-        actor_tap, self.actor_tap = self.actor_tap, False
-        if self.paused:
-            if tap is not None:
-                return True, tap
-            if actor_tap or "return" in self.held:
-                return True, self.override
-            return False, None
-        action = self.override
-        return True, action if action is not None else tap
 
 
 @dataclass(frozen=True, slots=True)

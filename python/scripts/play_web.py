@@ -5,6 +5,7 @@ drawing this one, so stalled or background clients cannot queue stale video.
 """
 
 import json
+from dataclasses import asdict
 from io import BytesIO
 from math import inf
 from time import perf_counter
@@ -41,6 +42,11 @@ class Mode(Command):
     mode: LatentMode
 
 
+class SetDevice(Command):
+    op: Literal["device"]
+    device: str
+
+
 class Pin(Command):
     op: Literal["pin"]
     index: NonNegativeInt
@@ -57,7 +63,9 @@ class Inspect(Command):
 
 
 commands = TypeAdapter(
-    Annotated[Step | Mode | Pin | Reset | Inspect, Field(discriminator="op")]
+    Annotated[
+        Step | Mode | SetDevice | Pin | Reset | Inspect, Field(discriminator="op")
+    ]
 )
 
 
@@ -74,7 +82,7 @@ def packet(state, frame=None):
     return len(meta).to_bytes(4, "little") + meta + encoded
 
 
-def run(ws, player, source, args, env_id, keys):
+def run(ws, player, source, args, env_id, keys, devices):
     actor = player.actor
     count = actor.snapshot.model.num_actions
     if any(count <= a for a in keys.values()):
@@ -85,7 +93,7 @@ def run(ws, player, source, args, env_id, keys):
         json.dumps(
             {
                 "env": env_id,
-                "device": str(actor.device),
+                "devices": list(devices),
                 "keys": keys,
                 "actions": count,
                 "gamma": actor.snapshot.snapshot.gamma,
@@ -107,7 +115,7 @@ def run(ws, player, source, args, env_id, keys):
                 raise ValueError("invalid step")
             version = actor.snapshot.snapshot.version
             z = actor.z
-            move, reward, terminal, truncated = player.advance(
+            estimate, reward, terminal, truncated = player.advance(
                 cmd.override, cmd.recording, evaluate=cmd.preview
             )
             done = bool(terminal or truncated)
@@ -120,15 +128,12 @@ def run(ws, player, source, args, env_id, keys):
                 "truncated": bool(truncated),
                 "version": version,
                 "z": z,
-                "estimate": None
-                if move is None
-                else {
-                    "agent": move.choice.agent,
-                    "q": move.q,
-                    "bootstrap": move.continuation,
-                    "gap": move.gap,
-                },
+                "estimate": None if estimate is None else asdict(estimate),
             }
+        elif isinstance(cmd, SetDevice):
+            if cmd.device not in devices:
+                raise ValueError("unavailable inference device")
+            actor.move(devices[cmd.device])
         elif isinstance(cmd, Reset):
             player.reset()
             done = False
@@ -151,6 +156,7 @@ def run(ws, player, source, args, env_id, keys):
         q, ms = actor.prediction if cmd.preview and not done else (None, None)
         recorder = player.recorder
         state.update(
+            device=str(actor.device),
             version=actor.snapshot.snapshot.version,
             mode=actor.mode,
             z=actor.z,
@@ -175,11 +181,11 @@ def run(ws, player, source, args, env_id, keys):
         ws.send(packet(state, frame))
 
 
-def serve_player(session, source, args, env_id, keys):
+def serve_player(session, source, args, env_id, keys, devices):
     def handle(ws):
         try:
             with session() as player:
-                run(ws, player, source, args, env_id, keys)
+                run(ws, player, source, args, env_id, keys, devices)
         except ConnectionClosed:
             pass
         except (ValidationError, ValueError) as exc:

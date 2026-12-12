@@ -125,14 +125,16 @@ bun run dev
 ```
 
 ```sh
-uv run --extra human python -m scripts.play --web --fps 0
+uv run --extra human python -m scripts.play --fps 0
 ```
 
 Open [Player](http://localhost:8090/#player). The default source is the local
 trainer. Use `--actor-path actor.npz` for a file or `--policy-url URL` for a
 different trusted policy service. If a legacy snapshot lacks a discount, supply
 its training value with `--gamma`. Set `--device gpu` with the CUDA extra for
-GPU inference. The browser never loads model code.
+GPU inference at startup. The device selector or <kbd>F3</kbd> switches between
+available devices without resetting the episode or latent. The first prediction
+on each device may take longer while JAX compiles. The browser never loads model code.
 
 Each connected tab has its own Gymnasium environment, latent stream and recorder.
 Switching to Training or leaving the window pauses the player. Disconnecting
@@ -148,12 +150,17 @@ image. Training, recording and re-evaluation use the original observations.
   and press a new key, <kbd>Backspace</kbd> to unbind or <kbd>Esc</kbd> to
   cancel. Set initial bindings with `--keys '{"a":0,"d":1,"a+d":2}'`.
   <kbd>F1</kbd> toggles recording all steps and <kbd>F2</kbd> toggles overrides.
-- Each qbar maps a standard normal latent coordinate to its percentile.
+- Choose `--latent-mode episode` (default), `step`, or `constant`. Episode draws
+  $z$ on reset, step draws before each decision, and constant starts at zero.
+  Selecting a sampling mode draws immediately. Constant freezes the current vector.
+  Each qbar maps a standard normal latent coordinate to its percentile.
   Dragging any coordinate pins the vector. The yellow robot marks the agent,
   the green person marks an override, and both turn green on agreement.
-  Hover over a marker or binding for Q and the gap $g=\max_a Q(s,a,z)-Q(s,a_t,z)$.
-  The marker sits at $2^{-g/m}$ with an editable midpoint $m$ in return units.
-  The first separated frame initializes $m$ to the median positive gap.
+  Hover over a binding for Q and the gap $g=\max_a Q(s,a,z)-Q(s,a_t,z)$.
+  Drag the action dial to rescale gaps, or focus it and use the arrow keys.
+  The needle marks the half-distance gap $m$ in return units. Each marker sits
+  at $2^{-g/m}$, with the best action at the right. The first frame with any
+  separation initializes $m$ to the median positive gap.
 - **Live Q** shows the next decision and evaluates human moves. Turn it off
   to bypass model inference during overrides. Automated moves still need the actor.
   Missing evaluations break both history traces. Each new measured segment
@@ -175,56 +182,7 @@ line measures the change in predicted episode return since reset. Across policy
 or latent changes it excludes jumps due to switching evaluators. Hover for
 the policy version and latent used at each step.
 
-### Desktop player
-
-    uv run --extra human python -m scripts.play --actor-path actor.npz
-
-Choose `--latent-mode episode` (default), `step`, or `constant`. Episode draws
-a standard normal $z$ at reset. Step draws for each decision, including human
-overrides. Constant starts at zero or freezes the current draw when selected
-in the player. Switching to a sampling mode draws immediately. Use the buttons
-or <kbd>F5</kbd> to change mode.
-
-Each latent coordinate has its own slider. Position is the Gaussian
-percentile $p$, so $z = \Phi^{-1}(p)$ and the center is zero. Dragging one
-slider freezes the vector and changes only that coordinate. Amber markers
-show the previous action's latent. Scroll over the sliders for more coordinates.
-<kbd>F6</kbd> and <kbd>F7</kbd> adjust the hovered slider by 0.1 percentile
-point, or the first visible slider if none is hovered.
-
-**Actions** shows the current observation's $Q(s,a,z)$ and gap
-$g_a = \max_b Q(s,b,z) - Q(s,a,z)$, including while paused. Each marker sits
-at $m/(m+g_a)$, with the best action on the right. If all Q values change by
-the same amount, the markers stay put. Scroll over the rows for more actions.
-The yellow robot marks the agent's pick. Hold an action key to see your
-override in green. When you agree, both icons share one green row.
-
-**Midpoint gap** $m$ starts at the median positive gap on the first frame
-with any separation. Click the field or press <kbd>Tab</kbd> to set it in
-return units. Enter a positive finite number such as `0.05` or `5e-2`.
-<kbd>Enter</kbd> applies the edit and <kbd>Esc</kbd> cancels it. Custom
-action bindings take priority over <kbd>Tab</kbd> and <kbd>F5</kbd> through
-<kbd>F7</kbd> outside the field.
-
-**Last action** keeps both picks from the previous step, even after you
-release the key. Its metrics use the action taken, the original weights and
-latent, and the real successor before any reset. The bootstrap is zero at termination
-and the successor maximum otherwise, including at truncation. New trainer snapshots carry the
-discount used to compute the sampled TD residual
-$r + \gamma \, \mathrm{bootstrap} - Q(s,a,z)$. For older snapshots without
-the discount, supply it with `--gamma` when playing or collecting.
-The first decision has no previous transition. After a reset, the last move
-is labeled terminal or truncated. Step mode needs a second evaluation of
-nonterminal successors for the next draw.
-
-Hover over a control for its shortcut. The player starts on CPU and
-refreshes snapshots in the background. Mapped
-keys override the policy while keeping the Q display live. <kbd>Space</kbd>
-pauses or resumes. While paused, press an action key for a human step or
-<kbd>Enter</kbd> for a policy step. Hold <kbd>Enter</kbd> to run with overrides.
-<kbd>F1</kbd> records all experience and <kbd>F2</kbd> records only overrides.
-Press the active recording key to stop. Recording starts off. <kbd>F3</kbd>
-cycles devices, <kbd>F4</kbd> toggles turbo and <kbd>Esc</kbd> exits.
+### Persistence
 
 The native runtime currently supports actor-only snapshots (weights-only warm
 starts). Replay persistence is not implemented. Full learner checkpoints, optimizer-state

@@ -7,9 +7,7 @@
   --iris: #b5a4ff;
   --line: #323d4e;
   --white: #f4f6fb;
-  max-width: 1160px;
-  margin: auto;
-  padding: 18px 24px;
+  padding-block: 18px;
   font-variant-numeric: tabular-nums;
 
   header,
@@ -63,7 +61,7 @@
   }
   .layout {
     display: grid;
-    grid-template-columns: 0.92fr 1.08fr;
+    grid-template-columns: 1fr 1fr;
     gap: 15px;
   }
   section {
@@ -77,10 +75,20 @@
   .legend {
     flex-wrap: wrap;
   }
+  .viewer {
+    display: flex;
+    flex-direction: column;
+  }
+  .viewer .metrics {
+    margin: 0 19px 16px;
+  }
   #frame {
     display: block;
     width: 100%;
-    max-height: 345px;
+    flex: 1 1 0px;
+    contain: size;
+    height: 0;
+    min-height: clamp(245px, 25vw, 350px);
     object-fit: contain;
     background: #090c11;
   }
@@ -125,15 +133,32 @@
   #play {
     background: var(--mint);
     color: var(--bg);
-    min-width: 86px;
-    font-weight: 650;
   }
   #play:hover {
     background: #9df2d9;
   }
   .transport {
     gap: 7px;
-    padding: 13px 15px;
+    padding: 13px 19px;
+    flex-wrap: wrap;
+  }
+  .transport button {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    width: 38px;
+    height: 35px;
+  }
+  .transport svg {
+    pointer-events: none;
+    width: 18px;
+    height: 18px;
+  }
+  #reset {
+    margin-left: auto;
+  }
+  #delivery:empty {
+    display: none;
   }
   .panel {
     background: var(--surface);
@@ -144,7 +169,7 @@
   }
   .metrics {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 10px;
   }
   .metric {
@@ -153,14 +178,16 @@
     gap: 4px;
   }
   .metric output {
-    overflow-wrap: anywhere;
-  }
-  .metric output {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    height: 23px;
     font:
-      17px ui-monospace,
+      clamp(13px, 1.4vw, 17px)/23px ui-monospace,
       monospace;
   }
-  #picks span {
+  #picks span,
+  #prior span {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -171,41 +198,56 @@
   }
   .spectrum {
     position: relative;
-    margin: 0 12px 0;
-    height: 91px;
+    margin: 0 13px;
+    --axis-y: 65px;
+    height: 125px;
   }
-  #rail {
-    height: 5px;
-    position: absolute;
-    top: 50%;
+  #gap {
+    --qbar-axis-opacity: 0.65;
+    --qbar-thumb-size: 11px;
+    --qbar-thumb-border: var(--surface);
     width: 100%;
-    background: var(--line);
-    border-radius: 4px;
+    height: 100%;
+    padding-top: var(--axis-y);
+    color: var(--grey);
+    font-size: 12px;
+    cursor: grab;
   }
-  #rail:before {
-    content: "";
+  #gap:active {
+    cursor: grabbing;
+  }
+  #gap::part(axis) {
+    stroke-width: 3;
+  }
+  #gap::part(thumb) {
+    background: var(--iris);
+    margin-top: var(--axis-y);
+  }
+  #scale {
+    color: var(--iris);
+    font-family: ui-monospace, monospace;
+  }
+  #dots {
     position: absolute;
-    left: 50%;
-    height: 13px;
-    top: -4px;
-    width: 2px;
-    background: var(--grey);
+    top: var(--axis-y);
+    width: 100%;
+    pointer-events: none;
+  }
+  #dots:not(:has(.pin)) {
+    top: 24px;
+    text-align: center;
+    color: var(--grey);
   }
   .pin {
     position: absolute;
     transform: translateX(-50%);
     display: grid;
     justify-items: center;
+    bottom: -6px;
     gap: 7px;
   }
-  .pin.up {
-    bottom: calc(50% - 6px);
-  }
-  .pin.down {
-    top: calc(50% - 5px);
-    display: flex;
-    flex-direction: column-reverse;
-    align-items: center;
+  .pin.raised {
+    gap: 32px;
   }
   .pin i {
     display: block;
@@ -232,6 +274,7 @@
     padding-top: 15px;
     margin-top: 12px;
   }
+  #score,
   #td {
     color: var(--mint);
   }
@@ -274,7 +317,17 @@
     justify-content: space-between;
     flex-wrap: wrap;
   }
-  @media (max-width: 785px) {
+  @media (max-width: 800px) {
+    header .flex {
+      gap: 8px;
+    }
+    #device,
+    #connect {
+      padding-inline: 7px;
+    }
+    #version {
+      font-size: 12px;
+    }
     .layout {
       grid-template-columns: 1fr;
     }
@@ -285,24 +338,22 @@
       padding: 14px 10px 0;
     }
     .metric output {
-      font-size: 14px;
+      font-size: clamp(12px, 3.5vw, 16px);
     }
     .legend {
       gap: 8px 15px;
     }
     .transport {
-      flex-wrap: wrap;
+      padding: 12px;
+    }
+    .viewer .metrics {
+      margin: 0 12px 13px;
     }
     .pad {
       padding: 13px;
     }
   }
-  #step {
-    margin-left: auto;
-  }
-  .transport {
-    flex-wrap: wrap;
-  }
+
   q-slider {
     --qbar-axis-opacity: 0.65;
     width: calc(100% - 12px);
@@ -323,21 +374,13 @@
   }
 
   #prior {
-    min-height: 22px;
-  }
-  #prior span {
-    display: inline-flex;
-    gap: 4px;
+    display: flex;
     align-items: center;
+    gap: 10px;
   }
   #prior svg {
     width: 18px;
     height: 18px;
-  }
-  #prior {
-    display: flex;
-    align-items: center;
-    gap: 10px;
   }
 
   #latents {
@@ -415,17 +458,6 @@
   #fps {
     width: 65px;
   }
-  #gap {
-    width: 134px;
-    font-variant-numeric: tabular-nums;
-  }
-  #gap:invalid {
-    outline: 2px solid #ff848c;
-  }
-  #dots {
-    font-size: 13px;
-    color: var(--grey);
-  }
   #game {
     overflow-wrap: anywhere;
     min-width: 0;
@@ -433,19 +465,8 @@
   #picks {
     font-family: monospace;
   }
-  #step {
-    font-size: 13px;
-  }
-  #prior {
-    font-size: 15px;
-  }
+
   footer {
     color: var(--grey);
-  }
-  @media (max-width: 785px) {
-    padding: 12px;
-    .layout {
-      grid-template-columns: 1fr;
-    }
   }
 }

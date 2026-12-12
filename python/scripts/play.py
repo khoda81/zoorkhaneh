@@ -5,7 +5,6 @@ import os
 from contextlib import contextmanager
 from dataclasses import field
 from http.client import HTTPException
-from math import inf
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import sleep
@@ -45,13 +44,9 @@ class PlayConfig:
     ] = field(default_factory=dict)
     # Zero pauses playback, inf runs uncapped. Omit for the environment's rate.
     fps: NonNegativeFloat | None = None
-    # Serve the dashboard player on loopback instead of opening a desktop window.
-    web: bool = False
+    # Initial inference device. Switch devices in the dashboard with F3.
     device: Device = "cpu"
-    # NOTE: Fine for now, but later we should store this as a boolean per transition group. For now we have two groups:
-    # NOTE: 1. Human overrides
-    # NOTE: 2. Agent defaults
-    # NOTE: And our 3 modes are: {off: [False, False], all: [True, True], overrides: [True, False]}
+    # Which transitions to send to replay at startup.
     recording: Literal["off", "all", "overrides"] = "off"
     # When to draw z. Constant starts at zero and can be set with the slider.
     latent_mode: tyro.conf.EnumChoicesFromValues[LatentMode] = LatentMode.EPISODE
@@ -75,31 +70,10 @@ DEFAULT_KEYS = {
     "CarRacing-v3": {"s": 4, "a": 1, "d": 2, "w": 3, "q": 0},
     "CarRacingCNN-v3": {"s": 4, "a": 1, "d": 2, "w": 3, "q": 0},
 }
-RESERVED = {"return", "space", "escape", "f1", "f2", "f3", "f4"}
-
-
-def key_mapping(env_id, args, pygame, space):
-    raw = args.keys or DEFAULT_KEYS.get(env_id.split(":")[-1], {})
-    mapping = {}
-    for chord, action in raw.items():
-        parts = [p.strip().lower() for p in chord.split("+")]
-        # Accept the old compact chord notation (e.g. wa) too.
-        if len(parts) == 1 and 1 < len(parts[0]) and parts[0].isalpha():
-            try:
-                pygame.key.key_code(parts[0])
-            except ValueError:
-                parts = list(parts[0])
-        keys = frozenset(pygame.key.name(pygame.key.key_code(p)) for p in parts)
-        if not keys or keys & RESERVED:
-            raise ValueError(f"invalid or reserved action keys: {chord!r}")
-        if keys in mapping or not space.contains(action):
-            raise ValueError(f"duplicate chord or invalid action: {chord!r}: {action}")
-        mapping[keys] = action
-    return mapping
 
 
 class PolicySource:
-    """One latest compatible CPU snapshot; refresh never blocks the window."""
+    """One latest compatible CPU snapshot; refresh never blocks a player session."""
 
     def __init__(self, load, initial, interval, env_override=None):
         self._load = load
@@ -170,7 +144,6 @@ class Player:
         self.episode = 1
         self.steps = 0
         self.score = 0.0
-        self.last_return = None
 
     def reset(self):
         # Break recording linkage even for a manual reset halfway through a run.
@@ -209,17 +182,13 @@ class Player:
         self.steps += 1
         self.score += reward
         if terminal or truncated:
-            self.last_return = self.score
             print(
                 "terminal" if terminal else "truncate",
                 f"return={self.score:+e}",
                 flush=True,
             )
-        if choice is None:
-            actor.skip(successor, terminal or truncated)
-            return None, reward, terminal, truncated
-        move = actor.finish(choice, reward, successor, terminal, truncated)
-        return move, reward, terminal, truncated
+        estimate = actor.finish(choice, successor, terminal, truncated)
+        return estimate, reward, terminal, truncated
 
     def refresh(self, source):
         snapshot, error = source.latest()
@@ -231,9 +200,8 @@ class Player:
 def main():
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     args = parse_config(PlayConfig)
-    if args.web:
-        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
-        os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
     import gymnasium as gym
     import jax
     from zoorkhaneh import actor_io
@@ -244,11 +212,13 @@ def main():
     from zoorkhaneh.observation import ObservationCodec
     from zoorkhaneh.rng import resolve_seed, spawn_seeds
 
+    from scripts.play_web import serve_player
+
     seed = resolve_seed(args.seed)
     print(f"seed={seed}", flush=True)
     env_seed, actor_seed = spawn_seeds(seed, 2)
-    cpu = jax.devices("cpu")[0]
     devices = list(jax.devices("cpu"))
+    cpu = devices[0]
     try:
         devices.extend(jax.devices("gpu"))
     except RuntimeError:
@@ -305,96 +275,18 @@ def main():
             env.close()
 
     try:
-        if args.web:
-            from scripts.play_web import serve_player
-
-            serve_player(
-                session,
-                source,
-                args,
-                env_id,
-                args.keys or DEFAULT_KEYS.get(env_id.split(":")[-1], {}),
-            )
-        else:
-            with session() as player:
-                desktop(player, source, devices, args, env_id)
+        serve_player(
+            session,
+            source,
+            args,
+            env_id,
+            args.keys or DEFAULT_KEYS.get(env_id.split(":")[-1], {}),
+            {str(d): d for d in devices},
+        )
     except KeyboardInterrupt:
         pass
     finally:
         source.close()
-
-
-def desktop(player, source, devices, args, env_id):
-    import pygame
-    from zoorkhaneh.collectors.player import Input, Recording
-
-    from scripts.play_ui import HUD
-
-    actor = player.actor
-    env = player.env
-    pygame.init()
-    try:
-        pygame.display.set_mode((1120, 700), pygame.RESIZABLE, vsync=0)
-        pygame.display.set_caption(f"Zoorkhaneh — {env_id}")
-        pygame.key.set_repeat()
-        hud = HUD(env_id, actor.snapshot.snapshot.gamma)
-        clock = pygame.time.Clock()
-        fps = env.metadata.get("render_fps") or 30
-        if args.fps not in (None, 0, inf):
-            fps = args.fps
-        turbo = args.fps == inf
-        controls = Input(
-            key_mapping(env_id, args, pygame, env.action_space), args.fps == 0
-        )
-        recording = Recording(args.recording)
-        last_move = None
-        frame = env.render()
-        running = True
-        while running:
-            for event in pygame.event.get():
-                name = hud.handle(event, actor, controls)
-                if event.type == pygame.QUIT or name == "escape":
-                    running = False
-                elif name == "space":
-                    controls.paused = not controls.paused
-                elif name == "f1":
-                    recording = recording.toggle(Recording.ALL)
-                elif name == "f2":
-                    recording = recording.toggle(Recording.OVERRIDES)
-                elif name == "f3":
-                    actor.move(
-                        devices[(devices.index(actor.device) + 1) % len(devices)]
-                    )
-                elif name == "f4":
-                    turbo = not turbo
-            if not running:
-                break
-            refresh_error = player.refresh(source)
-            advance, override = controls.step()
-            if advance:
-                last_move, _, terminal, truncated = player.advance(override, recording)
-                if terminal or truncated:
-                    player.reset()
-                frame = env.render()
-            hud.draw(
-                frame,
-                actor,
-                controls,
-                player.episode,
-                player.steps,
-                player.score,
-                player.last_return,
-                last_move,
-                clock.get_fps(),
-                turbo,
-                recording,
-                player.recorder,
-                refresh_error,
-            )
-            # Do not busy-spin when paused without a step request.
-            clock.tick(0 if turbo and advance else fps)
-    finally:
-        pygame.quit()
 
 
 if __name__ == "__main__":

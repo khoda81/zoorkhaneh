@@ -20,18 +20,11 @@ class Choice:
 
 
 @dataclass(frozen=True)
-class LastMove:
-    choice: Choice
-    z: tuple[float, ...]
+class Estimate:
+    agent: int
     q: float
     gap: float
-    reward: float
-    continuation: float
-    terminated: bool
-    truncated: bool
-
-    def residual(self, gamma: float) -> float:
-        return self.reward + gamma * self.continuation - self.q
+    bootstrap: float
 
 
 class Actor:
@@ -112,27 +105,22 @@ class Actor:
         values, _ = self.prediction
         return Choice(int(values.argmax()), override)
 
-    def finish(self, choice: Choice, reward, successor, terminated, truncated):
-        """Close the old decision before resampling, refreshing, or resetting."""
-        z = self.z
-        values, _ = self.prediction
-        q = float(values[choice.action])
-        gap = float(values[choice.agent]) - q
-        continuation = self._advance(
-            successor, terminated or truncated, bootstrap=not terminated
-        )
-        return LastMove(choice, z, q, gap, reward, continuation, terminated, truncated)
-
-    def skip(self, successor, done):
-        self._advance(successor, done, bootstrap=False)
-
-    def _advance(self, successor, done, *, bootstrap):
+    def finish(
+        self, choice: Choice | None, successor, terminated, truncated
+    ) -> Estimate | None:
+        """Bootstrap with the same weights and latent used to choose the action."""
+        values = self.prediction[0] if choice is not None else None
         self._obs = successor
         self._prediction = None
-        continuation = float(self.prediction[0].max()) if bootstrap else 0.0
-        if self.mode == LatentMode.STEP and not done:
+        estimate = None
+        if choice is not None:
+            q = float(values[choice.action])
+            gap = float(values[choice.agent]) - q
+            bootstrap = 0.0 if terminated else float(self.prediction[0].max())
+            estimate = Estimate(choice.agent, q, gap, bootstrap)
+        if self.mode == LatentMode.STEP and not (terminated or truncated):
             self.select(LatentMode.STEP)
-        return continuation
+        return estimate
 
     def reset(self, obs):
         self._obs = obs
