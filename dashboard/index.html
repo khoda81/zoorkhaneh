@@ -42,93 +42,223 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
 <div class="panel wide"><h2>Replay occupancy</h2><div id="replay-chart"></div></div>
 </section><div id="errors"></div><p>History starts when this browser connects.</p></main>
 <main id="player" hidden>
-<header>
-<div class="brand"><span id="game">Player</span><span id="status" class="meta" role="status"></span></div>
-<div class="flex">
-<span id="version" class="meta"></span>
-<span class="meta" id="discount"></span><select aria-label="Inference device" title="Inference device · F3" id="device" hidden></select>
-<button id="connect">Connect</button>
-</div></header>
-<div id="offline" class="pad" hidden>
-<h2>Start a local player</h2>
-<p>Run this from the repository, then connect.</p>
-<code>uv run --extra human python -m scripts.play --render-mode paused</code>
-<p>For older policies, add <code>--gamma</code> with the training discount.</p>
-</div>
-<div id="session" hidden>
-<div class="layout">
-<section class="viewer">
-<canvas aria-label="Live environment" id="frame" width="600" height="400"></canvas>
-<div class="transport">
-<button id="play" aria-label="Play" title="Play · Space"></button>
-<button id="single" aria-label="Step" title="Step · Enter (hold to play)"></button>
-<button id="turbo" aria-label="Uncapped" title="Uncapped · F4"></button>
-<label>Record <select id="record"><option value="off">Off</option><option value="all">All</option><option value="overrides">Overrides</option></select></label>
-<button id="reset" aria-label="Reset" title="Reset episode"></button>
-</div>
-<div class="pace">
-<div class="speed">
-<q-dial id="fps" orientation="horizontal" aria-label="Playback FPS" aria-keyshortcuts="Home" title="FPS · Drag to adjust · Double-click or Home to reset&#10;Gold triangle · Default&#10;Purple dot · Last render only"></q-dial>
-<i id="native-fps"></i><i id="render-fps" hidden></i>
-</div>
-<label title="Pace playback with the display"><input type="checkbox" id="vsync">VSync</label>
-</div>
-<div class="metrics rule">
-<progress id="episode-progress" aria-label="Episode progress" hidden></progress>
-<div class="metric"><span class="label">Episode</span><output id="episode"></output></div>
-<div class="metric"><span class="label">Step</span>
-<div class="steps"><output id="step"></output>
-<label id="limit-edit" hidden>/ <input id="limit" type="number" min="1" step="1" aria-label="Episode step limit" placeholder="∞"></label></div>
-</div>
-<div class="metric"><span class="label">Return</span><output id="score"></output></div>
-</div>
-</section>
-<section class="panel pad">
-<div>
-<div class="spread"><h2>Latent z</h2><div class="flex" id="modes">
-<button data-mode="episode">Episode</button><button data-mode="step">Step</button><button data-mode="constant">Constant</button></div></div>
-<div id="latents"></div>
-</div>
-<div class="rule">
-<div class="flex"><h2>Actions</h2><div class="flex" id="picks"></div></div>
-<div class="spectrum">
-<q-dial id="gap" orientation="horizontal" aria-label="Action gap at the center" title="Drag to rescale action gaps"></q-dial>
-<div id="dots"></div>
-</div>
-<div id="actions" class="flex"></div>
-</div>
-<div class="metrics rule">
-<div class="metric"><span class="label">Last action</span><output id="prior"></output></div>
-<div class="metric"><span class="label">TD residual</span><output id="td"></output></div>
-<div class="metric"><span class="label">Action gap</span><output id="action-gap"></output></div>
-</div>
-</section>
-</div>
-<div class="spread options">
-<div class="flex">
-<div id="policy-controls" class="flex">
-<label>Policy <select id="policy"><option value="timed">Timed</option><option value="step">Each step</option><option value="episode">Each reset</option><option value="manual">Manual</option></select></label>
-<label id="seconds"><input id="interval" type="number" step="any" min="0" required aria-label="Policy refresh interval in seconds">s</label>
-<button id="refresh" aria-label="Refresh policy" title="Refresh policy now"></button>
-</div>
-<label title="Pause when the window loses focus"><input id="pause-blur" type="checkbox" checked>Pause on blur</label>
-<label title="Start a new episode after termination or truncation"><input id="auto-reset" type="checkbox" checked>Auto-reset</label>
-<label title="Disable live Q to skip inference during human steps"><input type="checkbox" id="preview" checked>Live Q</label>
-</div>
-<div class="flex">
-<label title="Store observations in Python from the next reset"><input type="checkbox" id="remember">Keep from reset</label>
-<button id="review" disabled>Re-evaluate</button>
-</div>
-</div>
-<span id="delivery" class="meta" role="status"></span><div id="player-error" role="alert"></div>
-<section class="bottom">
-<div class="spread">
-<h2>Episode history</h2><span class="meta" id="analysis"></span>
-<div class="legend"><span><i class="line"></i>Forecast</span><span><i class="surprise positive"></i>Positive surprise</span><span><i class="surprise negative"></i>Negative surprise</span><span><i class="diamond"></i>Override</span></div>
-</div>
-<canvas id="graph" aria-label="Forecasted discounted episode return and signed TD surprises"></canvas>
-</section>
-<footer class="meta"><span id="player-timing"></span></footer>
-</div>
+  <header>
+    <div class="brand">
+      <span id="game">Player</span>
+      <span id="status" class="meta" role="status"></span>
+    </div>
+    <span class="meta" id="player-timing"></span>
+    <button id="connect">Connect</button>
+  </header>
+  <div id="offline" class="pad" hidden>
+    <h2>Start a local player</h2>
+    <p>Run this from the repository, then connect.</p>
+    <code>uv run --extra human python -m scripts.play --render-mode paused</code>
+    <p>
+      For older policies, add
+      <code>--gamma</code>
+      with the training discount.
+    </p>
+  </div>
+  <div id="session" hidden>
+    <div class="layout">
+      <section class="viewer" aria-label="Episode playback">
+        <canvas aria-label="Live environment" id="frame" width="600" height="400"></canvas>
+        <div class="transport">
+          <div class="buttons">
+            <button id="play" aria-label="Play" title="Play · Space"></button>
+            <button id="single" aria-label="Step" title="Step · Enter (hold to play)"></button>
+            <button id="turbo" aria-label="Uncapped" title="Uncapped · F4"></button>
+            <button id="reset" aria-label="Reset" title="Reset episode"></button>
+            <button
+              class="toggle"
+              id="pause-blur"
+              aria-pressed="true"
+              aria-label="Pause on blur"
+              title="Pause on blur"
+            ></button>
+            <button
+              class="toggle"
+              id="auto-reset"
+              aria-pressed="true"
+              aria-label="Auto-reset"
+              title="Auto-reset after termination or truncation"
+            ></button>
+          </div>
+          <div class="flex playback-options">
+            <button class="toggle" id="vsync" aria-pressed="false" title="Pace playback with the display">
+              VSync
+            </button>
+            <label>
+              Record
+              <select id="record">
+                <option value="off">Off</option>
+                <option value="all">All</option>
+                <option value="overrides">Overrides</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <span id="delivery" role="status"></span>
+        <div class="speed">
+          <q-dial
+            id="fps"
+            orientation="horizontal"
+            aria-label="Playback FPS"
+            aria-keyshortcuts="Home"
+            title="FPS · Drag to adjust · Double-click or Home to reset&#10;Gold triangle · Default&#10;Purple dot · Last render only"
+          ></q-dial>
+          <i id="native-fps"></i>
+          <i id="render-fps" hidden></i>
+        </div>
+        <div class="metrics rule">
+          <progress id="episode-progress" aria-label="Episode progress" hidden></progress>
+          <div class="metric">
+            <span class="label">Episode</span>
+            <output id="episode"></output>
+          </div>
+          <div class="metric">
+            <span class="label">Step</span>
+            <div class="steps">
+              <output id="step"></output>
+              <label id="limit-edit" hidden>
+                /
+                <input
+                  id="limit"
+                  type="number"
+                  min="1"
+                  step="1"
+                  aria-label="Episode step limit"
+                  placeholder="∞"
+                />
+              </label>
+            </div>
+          </div>
+          <div class="metric">
+            <span class="label">Return</span>
+            <output id="score"></output>
+          </div>
+        </div>
+      </section>
+      <section class="agent pad" aria-label="Agent">
+        <div>
+          <div class="spread policy">
+            <div class="flex">
+              <h2>Policy</h2>
+              <span id="version" class="meta"></span>
+              <span class="meta" id="discount"></span>
+            </div>
+            <select aria-label="Inference device" title="Inference device · F3" id="device" hidden></select>
+          </div>
+          <div id="policy-controls">
+            <select id="policy" aria-label="Policy refresh" title="Policy refresh">
+              <option value="timed">Timed</option>
+              <option value="step">Each step</option>
+              <option value="episode">Each reset</option>
+              <option value="manual">Manual</option>
+            </select>
+            <q-dial
+              id="interval"
+              orientation="horizontal"
+              aria-label="Policy refresh interval"
+              aria-keyshortcuts="Home"
+              title="Refresh interval · Double-click or Home to reset"
+            ></q-dial>
+            <button id="refresh" aria-label="Refresh policy" title="Refresh policy now"></button>
+          </div>
+        </div>
+        <div class="rule">
+          <div class="spread">
+            <h2>Latent z</h2>
+            <div class="flex" id="modes">
+              <button data-mode="episode">Episode</button>
+              <button data-mode="step">Step</button>
+              <button data-mode="constant">Constant</button>
+            </div>
+          </div>
+          <div id="latents"></div>
+        </div>
+        <div class="rule">
+          <div class="spread">
+            <div class="flex">
+              <h2>Actions</h2>
+              <div class="flex" id="picks"></div>
+            </div>
+            <button
+              class="toggle"
+              id="preview"
+              aria-pressed="true"
+              title="Disable to skip inference during human steps"
+            >
+              Live Q
+            </button>
+          </div>
+          <div class="spectrum">
+            <q-dial
+              id="gap"
+              orientation="horizontal"
+              aria-label="Action gap at the center"
+              title="Drag to rescale action gaps"
+            ></q-dial>
+            <div id="dots"></div>
+          </div>
+          <div id="actions" class="flex"></div>
+        </div>
+        <div class="metrics rule">
+          <div class="metric">
+            <span class="label">Last action</span>
+            <output id="prior"></output>
+          </div>
+          <div class="metric">
+            <span class="label">TD residual</span>
+            <output id="td"></output>
+          </div>
+          <div class="metric">
+            <span class="label">Action gap</span>
+            <output id="action-gap"></output>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div id="player-error" role="alert"></div>
+    <section class="history" aria-label="Episode history">
+      <div class="history-head">
+        <div>
+          <h2>Episode history</h2>
+          <span class="meta" id="analysis"></span>
+        </div>
+        <div class="legend">
+          <span>
+            <i class="line"></i>
+            Forecast
+          </span>
+          <span>
+            <i class="surprise positive"></i>
+            Positive surprise
+          </span>
+          <span>
+            <i class="surprise negative"></i>
+            Negative surprise
+          </span>
+          <span>
+            <i class="diamond"></i>
+            Override
+          </span>
+        </div>
+        <div class="flex review">
+          <button
+            class="toggle"
+            id="remember"
+            aria-pressed="false"
+            title="Store observations in Python from the next reset"
+          >
+            Keep from reset
+          </button>
+          <button id="review" disabled>Re-evaluate</button>
+        </div>
+      </div>
+      <canvas id="graph" aria-label="Forecasted discounted episode return and signed TD surprises"></canvas>
+    </section>
+  </div>
 </main>
 <script type="module" src="./src/main.ts"></script></body></html>

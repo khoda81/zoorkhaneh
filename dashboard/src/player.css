@@ -16,18 +16,32 @@
   .brand,
   .legend,
   .transport,
+  .buttons,
+  .history-head,
   label {
     display: flex;
     align-items: center;
     gap: 12px;
   }
-  header,
   .spread {
     justify-content: space-between;
     flex-wrap: wrap;
   }
   header {
     margin-bottom: 16px;
+  }
+  #player-timing {
+    margin-left: auto;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #connect {
+    flex: none;
+  }
+  label {
+    gap: 6px;
+    cursor: pointer;
   }
   .brand {
     min-width: 0;
@@ -52,18 +66,19 @@
     min-width: 0;
     overflow: hidden;
   }
-  header .meta,
   .flex,
   .legend {
     flex-wrap: wrap;
   }
   .viewer {
-    align-self: start;
+    display: flex;
+    flex-direction: column;
     container-type: inline-size;
+    --inset: 19px;
   }
   .viewer .metrics {
     position: relative;
-    margin: 0 19px 16px;
+    margin: auto var(--inset) 16px;
     grid-template-columns: 0.8fr 1.2fr 1fr;
   }
   #episode-progress {
@@ -124,6 +139,7 @@
     outline: 1px solid #ff848c;
   }
   #frame {
+    flex: none;
     display: block;
     width: 100%;
     height: auto;
@@ -173,12 +189,16 @@
   #play:hover {
     background: #9df2d9;
   }
+  .buttons {
+    gap: 6px;
+  }
   .transport {
-    gap: 7px;
-    padding: 12px 19px;
+    gap: 8px;
+    padding: 12px var(--inset);
+    justify-content: space-between;
     flex-wrap: wrap;
   }
-  .transport button {
+  .buttons button {
     display: grid;
     place-items: center;
     padding: 0;
@@ -190,50 +210,122 @@
     width: 18px;
     height: 18px;
   }
-  .transport label {
-    gap: 6px;
+  #pause-blur {
+    margin-left: 6px;
   }
-  .transport label:has(#record) {
-    margin-left: auto;
+  .toggle {
+    background: transparent;
+    color: var(--grey);
+    box-shadow: inset 0 0 0 1px var(--line);
+    font-size: 13px;
+    padding: 8px 10px;
   }
+  .toggle[aria-pressed="true"] {
+    color: var(--mint);
+    background: color-mix(in srgb, var(--mint) 12%, var(--surface));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mint) 32%, transparent);
+  }
+  .toggle:enabled:hover {
+    color: var(--white);
+  }
+  .playback-options {
+    gap: 8px;
+  }
+
   #record {
     width: 106px;
   }
-  @container (max-width: 485px) {
-    .transport {
-      padding-inline: 12px;
-      gap: 6px;
+  @container (max-width: 530px) {
+    .transport,
+    .viewer .metrics,
+    .speed,
+    #delivery {
+      --inset: 12px;
     }
-    .transport button {
+    .buttons button {
       width: 32px;
-    }
-    .viewer .metrics {
-      margin-inline: 12px;
     }
     .metric output,
     #limit {
       font-size: clamp(12px, 3.5cqw, 15px);
     }
   }
-  @container (max-width: 340px) {
-    #reset {
-      margin-left: auto;
-    }
-    .transport label:has(#record) {
-      order: 1;
+  @container (max-width: 490px) {
+    .playback-options {
       width: 100%;
       justify-content: space-between;
     }
+    .buttons {
+      flex: 1;
+    }
+    #pause-blur {
+      margin-left: auto;
+    }
   }
-  #delivery:empty {
-    display: none;
+  #delivery:not(:empty) {
+    display: block;
+    text-align: right;
+    margin: 0 var(--inset) 12px;
+    font-size: 13px;
+    color: #ff848c;
   }
-  .panel {
-    background: var(--surface);
-    border: none;
+  .agent {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
+  }
+  .policy .flex {
+    gap: 8px;
+  }
+  #policy-controls {
+    /* Keep the agent controls stationary when the interval is hidden. */
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 16px;
+    grid-template-rows: 58px;
+    margin-top: 6px;
+  }
+  #policy {
+    font-size: 13px;
+  }
+  #interval {
+    width: 100%;
+    height: calc(100% - 12px);
+    margin-top: 12px;
+    color: var(--grey);
+    font-size: 12px;
+    cursor: grab;
+    --qbar-axis-opacity: 0.65;
+    --qbar-thumb-border: var(--surface);
+  }
+  #interval::part(thumb) {
+    background: var(--mint);
+  }
+  #refresh {
+    grid-column: 3;
+    display: grid;
+    place-items: center;
+    padding: 8px;
+  }
+  #refresh svg {
+    width: 17px;
+    height: 17px;
+    pointer-events: none;
+  }
+  @container (max-width: 370px) {
+    .agent .rule {
+      padding-top: 10px;
+      margin-top: 8px;
+    }
+    #policy-controls {
+      gap: 8px;
+    }
+    #policy,
+    #device {
+      padding-inline: 6px;
+    }
   }
   .metrics {
     display: grid;
@@ -268,7 +360,7 @@
     position: relative;
     margin: 0 13px;
     --axis-y: 65px;
-    height: 125px;
+    height: 113px;
   }
   #gap {
     --qbar-axis-opacity: 0.65;
@@ -345,12 +437,24 @@
   #action-gap {
     color: var(--gold);
   }
-  .bottom {
+  .history {
     margin-top: 15px;
-    padding: 16px 19px 6px;
+    padding: 14px 19px 6px;
   }
+  .history-head {
+    justify-content: space-between;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+  .review {
+    margin-left: auto;
+  }
+  #review {
+    min-width: 8em;
+  }
+
   .legend {
-    margin: 0;
+    margin: 0 auto;
     gap: 18px;
     font-size: 13px;
     color: #cfdaea;
@@ -382,47 +486,46 @@
     background: var(--gold);
   }
 
-  footer {
-    padding-top: 11px;
-    display: flex;
-    gap: 8px;
-    justify-content: space-between;
-    flex-wrap: wrap;
+  @media (max-width: 1100px) {
+    .legend {
+      order: 1;
+      width: 100%;
+      justify-content: center;
+      gap: 8px 15px;
+    }
   }
   @media (max-width: 800px) {
-    header .flex {
-      gap: 8px;
-    }
-    #device,
-    #connect {
-      padding-inline: 7px;
-    }
-    #version {
-      font-size: 12px;
-    }
     .layout {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
-    .panel {
-      gap: 12px;
-    }
-    .bottom {
+    .history {
       padding: 14px 10px 0;
     }
     .metric output {
       font-size: clamp(12px, 3.5vw, 16px);
     }
-    .legend {
-      gap: 8px 15px;
-    }
-    .transport {
-      padding: 12px;
-    }
-    .viewer .metrics {
-      margin: 0 12px 13px;
-    }
     .pad {
       padding: 13px;
+    }
+  }
+  @media (max-width: 650px) {
+    header {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 8px;
+    }
+    #player-timing {
+      grid-column: 1 / -1;
+      order: 1;
+      width: 100%;
+      font-size: 12px;
+    }
+    #player-timing:empty {
+      display: none;
+    }
+    .review {
+      width: 100%;
+      justify-content: space-between;
     }
   }
 
@@ -432,10 +535,12 @@
     display: block;
     color: var(--iris);
     --qbar-thumb-border: var(--surface);
-    height: 57px;
+    height: 47px;
     margin: 10px 15px 0;
   }
   #status {
+    min-width: 0;
+    overflow-wrap: anywhere;
     color: var(--mint);
   }
   #graph {
@@ -446,6 +551,7 @@
     height: 216px;
   }
   #picks {
+    font-family: monospace;
     gap: 10px;
   }
 
@@ -462,13 +568,13 @@
   #latents {
     max-height: 162px;
     overflow: auto;
-    margin-top: 8px;
+    margin-top: 4px;
   }
   #modes {
     gap: 5px;
   }
   #modes button {
-    padding: 6px 10px;
+    padding: 6px min(10px, 2.4cqw);
   }
   #modes button[aria-pressed="true"] {
     background: var(--iris);
@@ -485,16 +591,7 @@
       monospace;
     padding: 6px 8px;
   }
-  .options {
-    margin: 14px 0;
-  }
-  .options label {
-    gap: 6px;
-    cursor: pointer;
-  }
-  input[type="checkbox"] {
-    accent-color: var(--mint);
-  }
+
   button:disabled {
     cursor: default;
   }
@@ -519,20 +616,10 @@
     color: var(--bg);
     background: #ff848c;
   }
-  .pace {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    padding: 0 19px;
-  }
-  .pace label {
-    gap: 4px;
-  }
   .speed {
     position: relative;
-    flex: 1;
-    min-width: 0;
-    margin-inline: 6px;
+    margin: auto var(--inset);
+    padding-bottom: 6px;
   }
   #fps {
     --qbar-axis-opacity: 0.65;
@@ -542,11 +629,12 @@
     color: var(--grey);
     font-size: 12px;
     width: 100%;
-    height: 46px;
-    margin-top: 10px;
+    height: 54px;
+    padding-top: 10px;
     cursor: grab;
   }
   #fps::part(thumb) {
+    margin-top: 10px;
     background: var(--mint);
   }
   #native-fps,
@@ -570,33 +658,10 @@
     border: 5px solid transparent;
     border-top-color: var(--gold);
   }
-  #policy-controls {
-    gap: 6px;
-  }
-  #interval {
-    width: 75px;
-  }
-  #refresh {
-    display: grid;
-    place-items: center;
-    padding: 8px;
-  }
-  #refresh svg {
-    width: 17px;
-    height: 17px;
-    pointer-events: none;
-  }
-
   #game {
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     min-width: 0;
-  }
-  #picks {
-    font-family: monospace;
-  }
-
-  footer {
-    justify-content: flex-end;
-    color: var(--grey);
   }
 }

@@ -137,7 +137,8 @@ available devices without resetting the episode or latent. The first prediction
 on each device may take longer while JAX compiles. The browser never loads model code.
 
 Each connected tab has its own Gymnasium environment, latent stream and recorder.
-Switching to Training pauses the player. Clear **Pause on blur** to keep playing
+Switching to Training pauses the player. Turn off **Pause on blur** (the monitor
+icon beside the playback buttons) to keep playing
 in a visible window on another monitor. Hidden tabs suspend playback. Disconnecting
 discards that tab's episode. The Python process listens on loopback port 8082
 and accepts dashboard origins on localhost or 127.0.0.1 port 8090. The browser
@@ -155,12 +156,13 @@ image. Training, recording and re-evaluation use the original observations.
   automatic steps on browser animation frames, even in turbo. Set these
   independently at startup with `--fps` (positive and finite),
   `--render-mode paused|play|turbo` and `--vsync`.
-- **Timed** checks for a policy in the background during playback. Set its
-  interval in seconds here or with `--refresh-seconds` (default 1).
+- **Timed** checks for a policy in the background during playback. Drag the
+  interval dial under **Policy** to adjust the wait. Double-click or press
+  <kbd>Home</kbd> to restore `--refresh-seconds` (default 1).
   **Each step** and **Each reset** wait for the policy at those boundaries.
   A step always uses the displayed decision before loading the next policy.
   **Manual** holds the policy until you click refresh. Refresh works in every mode.
-- Clear **Auto-reset** to keep the final frame and history after termination
+- Turn off **Auto-reset** (the repeat icon) to keep the final frame and history after termination
   or truncation until you press **Reset**.
 - The bar above the episode statistics shows progress toward the step limit.
   Edit the number after the slash under **Step** and press <kbd>Enter</kbd>.
@@ -188,8 +190,8 @@ image. Training, recording and re-evaluation use the original observations.
   to bypass model inference during overrides. Automated moves still need the actor.
   Missing evaluations leave gaps in the forecast. Reward and discount time continue.
 - **Keep from reset** retains the next episode's observations in Python.
-  Check it and press **Reset**. Pause at
-  any time and choose **Re-evaluate** to batch the stored observations under
+  Enable it in **Episode history** and press **Reset**. Pause at any time and
+  choose **Re-evaluate** to batch the stored observations under
   the displayed policy and latent, including skipped overrides. **Back to live**
   restores the original estimates. This costs memory proportional to episode
   length and observation size. It is independent of sending experience to replay.
