@@ -22,27 +22,36 @@ export function residual(move: Move, gamma: number) {
   return e && move.reward + gamma * e.bootstrap - e.q;
 }
 
-// A skipped estimate is a gap. Restart at the next measured transition.
-// The live evaluator can change between edges, never within one residual.
-export function accumulate(moves: Move[], gamma: number, discounted: boolean) {
-  const td: (number | null)[] = [0];
-  const net: (number | null)[] = [0];
+// Each edge is evaluated with one model and latent. The line uses the
+// post-edge forecast; its candle starts at the chosen-action forecast.
+// Rewards and discount time continue even when an estimate is skipped.
+export function forecast(moves: Move[], gamma: number, initial: number | null = null) {
+  const values: (number | null)[] = [moves.length
+    ? moves[0].estimate === null ? null : moves[0].estimate.q + moves[0].estimate.gap
+    : initial];
+  const expected: (number | null)[] = [null];
+  const surprise: (number | null)[] = [null];
+  const revaluation: (number | null)[] = [null];
   const overrides: number[] = [];
+  let earned = 0;
   let weight = 1;
   for (const move of moves) {
-    if (move.estimate === null) {
-      td.push(null);
-      net.push(null);
-      weight = 1;
-      continue;
-    }
-    const delta = residual(move, gamma)!;
-    if (move.override !== null) overrides.push(td.length);
-    td.push((td.at(-1) ?? 0) + weight * delta);
-    net.push((net.at(-1) ?? 0) + weight * (delta - move.estimate.gap));
-    if (discounted) weight *= gamma;
+    const e = move.estimate;
+    const before = values.at(-1) ?? null;
+    const chosen = e === null ? null : earned + weight * e.q;
+    const revision = e === null || before === null ? null : earned + weight * (e.q + e.gap) - before;
+    earned += weight * move.reward;
+    const nextWeight = weight * gamma;
+    const after = move.terminated || nextWeight === 0
+      ? earned : e === null ? null : earned + nextWeight * e.bootstrap;
+    if (move.override !== null && after !== null) overrides.push(values.length);
+    values.push(after);
+    expected.push(chosen);
+    surprise.push(e === null ? null : weight * residual(move, gamma)!);
+    revaluation.push(revision);
+    weight = nextWeight;
   }
-  return { td, net, overrides };
+  return { values, expected, surprise, revaluation, overrides };
 }
 
 export function reevaluate(moves: Move[], values: number[][], version: number, z: number[]): Move[] {

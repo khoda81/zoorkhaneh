@@ -112,10 +112,9 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
 <section class="bottom">
 <div class="spread">
 <h2>Episode history</h2><span class="meta" id="analysis"></span>
-<div class="legend"><span><i class="line"></i>Accumulated TD</span><span><i class="line dashed"></i>TD minus gaps</span><span><i class="diamond"></i>Override</span></div>
-<select id="weight" aria-label="Accumulation"><option value="discount">Discounted</option><option value="raw">Equal weight</option></select>
+<div class="legend"><span><i class="line"></i>Forecast</span><span><i class="surprise positive"></i>Positive surprise</span><span><i class="surprise negative"></i>Negative surprise</span><span><i class="diamond"></i>Override</span></div>
 </div>
-<div id="graph" aria-label="Accumulated prediction errors and action gaps"></div>
+<div id="graph" aria-label="Forecasted discounted episode return and signed TD surprises"></div>
 </section>
 <footer class="meta"><span>Space · play / pause &nbsp; Enter · step &nbsp; Click an action to rebind its key</span><span id="player-timing"></span></footer>
 </div>

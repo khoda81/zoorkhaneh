@@ -380,10 +380,18 @@
   }
   .line {
     width: 19px;
-    border-top: solid 3px var(--mint);
+    border-top: solid 3px var(--grey);
   }
-  .dashed {
-    border-top: 2px dashed var(--iris);
+  .surprise {
+    width: 10px;
+    height: 13px;
+    opacity: 0.65;
+  }
+  .surprise.positive {
+    background: var(--mint);
+  }
+  .surprise.negative {
+    background: #f87171;
   }
   .diamond {
     width: 9px;

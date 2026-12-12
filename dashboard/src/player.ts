@@ -4,7 +4,7 @@ import { defineQDial, defineQSlider, type QDialElement, type QSliderElement } fr
 import { Bot, User, FastForward, Play, Pause, StepForward, RotateCcw, createElement } from "lucide";
 import Plotly from "plotly.js-basic-dist-min";
 import { normalQuantile } from "./normal";
-import { accumulate, maximum, reevaluate, residual, type Move } from "./trajectory";
+import { forecast, maximum, reevaluate, residual, type Move } from "./trajectory";
 
 defineQSlider();
 defineQDial();
@@ -64,7 +64,7 @@ const decoder = new TextDecoder();
 const mint = "#60e6bc",
   gold = "#ffdb69",
   muted = "#a4b2c7",
-  iris = "#b5a4ff";
+  red = "#f87171";
 const play = createElement(Play);
 const pause = createElement(Pause);
 el("single").append(createElement(StepForward));
@@ -287,12 +287,13 @@ async function plot() {
   drawing = true;
   dirty = false;
   const path = review ?? moves;
-  const { td, net, overrides } = accumulate(path, info.gamma, field("weight").value === "discount");
-  const x = td.map((_, i) => i);
+  const initial = state.q?.length ? Math.max(...state.q) : null;
+  const { values, expected, surprise, revaluation, overrides } = forecast(path, info.gamma, initial);
+  const x = values.map((_, i) => i);
   const labels = [
     "Reset",
     ...path.map(
-      (m) =>
+      (m, t) =>
         "v" +
         m.version +
         " · z " +
@@ -304,7 +305,10 @@ async function plot() {
         "<br>Q " +
         format(m.estimate?.q ?? null) +
         " · Bootstrap " +
-        format(m.estimate?.bootstrap ?? null),
+        format(m.estimate?.bootstrap ?? null) +
+        "<br>Chosen forecast " + format(expected[t + 1]) +
+        " · Surprise " + format(surprise[t + 1]) +
+        "<br>Revaluation " + format(revaluation[t + 1]),
     ),
   ];
   const axis = { gridcolor: "#293343", zerolinecolor: "#66758a", tickfont: { color: muted } };
@@ -313,8 +317,10 @@ async function plot() {
     review
       ? "Re-evaluated · v" + path[0].version + " · z " + path[0].z.map(format).join(", ")
       : path.some((m) => !m.estimate)
-        ? "Restarted after skipped estimates"
-        : "Live",
+        ? "Live · missing estimates"
+        : revaluation.some((r) => r !== null && Math.abs(r) > 1e-6)
+          ? "Live · includes revaluation"
+          : "Live",
   );
   try {
     await Plotly.react(
@@ -322,26 +328,29 @@ async function plot() {
       [
         {
           x,
-          y: td,
-          type: "scatter",
-          mode: "lines",
-          name: "TD",
-          line: { color: mint, width: 2.6 },
-          customdata: labels,
-          hovertemplate: "%{y:.6~g}<br>%{customdata}",
+          y: surprise,
+          base: expected,
+          width: 0.62,
+          type: "bar",
+          name: "Surprise",
+          marker: { color: surprise.map((d) => (d ?? 0) >= 0 ? mint : red) },
+          opacity: 0.65,
+          hovertemplate: "Surprise %{y:.6~g}<extra></extra>",
         },
         {
           x,
-          y: net,
+          y: values,
           type: "scatter",
-          mode: "lines",
-          name: "TD − gaps",
-          line: { color: iris, dash: "dash", width: 2.5 },
-          hovertemplate: "%{y:.6~g}",
+          mode: "lines+markers",
+          marker: { size: 4, color: muted },
+          name: "Forecast",
+          line: { color: muted, width: 2.5 },
+          customdata: labels,
+          hovertemplate: "Forecast %{y:.6~g}<br>%{customdata}<extra></extra>",
         },
         {
           x: overrides,
-          y: overrides.map((i) => net[i]),
+          y: overrides.map((i) => values[i]),
           type: "scatter",
           mode: "markers",
           name: "Override",
@@ -350,6 +359,7 @@ async function plot() {
       ],
       {
         showlegend: false,
+        barmode: "overlay",
         hovermode: "x unified",
         hoverlabel: { bgcolor: "#242d3c", font: { color: "#f4f6fb" } },
         margin: { l: 65, r: 24, b: 46, t: 22 },
@@ -364,7 +374,7 @@ async function plot() {
           dtick: path.length < 10 ? 1 : undefined,
           range: path.length ? undefined : [0, 1],
         },
-        yaxis: { ...axis, title: { text: "Return units", standoff: 5 }, rangemode: "tozero" },
+        yaxis: { ...axis, title: { text: "Forecasted return", standoff: 5 } },
       },
       { responsive: true, displayModeBar: false, displaylogo: false },
     );
@@ -484,6 +494,8 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
     review = undefined;
     dirty = true;
   }
+  if (!moves.length && (state?.q?.length ? Math.max(...state.q) : null) !==
+      (s.q?.length ? Math.max(...s.q) : null)) dirty = true;
   state = s;
   if (s.move) {
     moves.push(s.move);
@@ -589,9 +601,6 @@ el("review").onclick = () => {
 };
 el("preview").onchange = () => send({ op: "poll" });
 el("record").onchange = controls;
-el("weight").onchange = () => {
-  dirty = true;
-};
 field("fps").onchange = () => {
   if (field("fps").checkValidity()) updateRate(field("fps").valueAsNumber);
   else controls();
