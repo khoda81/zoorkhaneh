@@ -599,10 +599,7 @@ class HUD:
             ]
             if len(move.z) == 1:
                 fields.insert(0, ("z used", number(move.z[0])))
-            if self.gamma is not None:
-                fields.append(
-                    (f"TD  γ={self.gamma:g}", number(move.residual(self.gamma)))
-                )
+            fields.append((f"TD  γ={self.gamma:g}", number(move.residual(self.gamma))))
             for i, (label, value) in enumerate(fields, 1):
                 x = left.x + 19 + i * left.width // (len(fields) + 1)
                 self.text(

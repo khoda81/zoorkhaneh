@@ -55,7 +55,7 @@ def test_discrete_metadata_replay_and_loss(nested):
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grads))
     assert int(jax.jit(policy.sample)(params, x, jax.random.key(4))) in (0, 1)
     cpu = jax.devices('cpu')[0]
-    snapshot = actor_io.loads(actor_io.dumps('example-v0', spec, ActorSnapshot(1, params)), cpu)
+    snapshot = actor_io.loads(actor_io.dumps('example-v0', spec, ActorSnapshot(1, params, 0.99)), cpu)
     assert snapshot.model == spec
     z = np.array([0.75], np.float32)
     np.testing.assert_array_equal(
@@ -88,7 +88,7 @@ def test_collect_converts_discrete_reset_and_step():
     spec = ModelSpec.from_space('zoorkhaneh.models.mlp', gym.spaces.Discrete(3), 2)
     codec = ObservationCodec(spec.storage_spec())
     policy = spec.build()
-    snapshot = ActorSnapshot(0, policy.init(jax.random.key(0)))
+    snapshot = ActorSnapshot(0, policy.init(jax.random.key(0)), 0.99)
 
     class Env:
         def reset(self, *, seed=None):

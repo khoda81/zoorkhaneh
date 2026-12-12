@@ -35,7 +35,7 @@ def test_collector_terminal_and_truncated_messages_and_exact_budget():
     envs = [Env(), Env()]
     streams = [Stream(), Stream()]
     progress = []
-    count, episodes = collect(envs, streams, Policy(), lambda: ActorSnapshot(7, None),
+    count, episodes = collect(envs, streams, Policy(), lambda: ActorSnapshot(7, None, 0.99),
                               steps=5, seeds=[0, 1], key=jax.random.key(42),
                               progress=lambda *args: progress.append(args))
     assert progress == [(2, 2, 7), (4, 4, 7), (5, 4, 7)]

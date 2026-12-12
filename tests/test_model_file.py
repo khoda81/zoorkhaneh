@@ -36,7 +36,7 @@ def test_direct_file_roundtrip_and_hash_even_with_cached_layout(tmp_path, monkey
     assert spec == ModelSpec.from_dict(json.loads(json.dumps(asdict(spec))))
     policy = spec.build()
     params = policy.init(jax.random.key(0))
-    payload = actor_io.dumps('example-v0', spec, ActorSnapshot(2, params))
+    payload = actor_io.dumps('example-v0', spec, ActorSnapshot(2, params, 0.99))
     # Consumers need not start from the trainer's cwd or put the file on sys.path.
     elsewhere = tmp_path / 'elsewhere'
     elsewhere.mkdir()

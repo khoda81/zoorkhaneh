@@ -146,9 +146,10 @@ action bindings take priority over <kbd>Tab</kbd> and <kbd>F5</kbd> through
 **Last action** keeps both picks from the previous step, even after you
 release the key. Its metrics use the action taken, the original weights and
 latent, and the real successor before any reset. The bootstrap is zero at termination
-and the successor maximum otherwise, including at truncation. Pass the
-training discount with `--gamma` to see the sampled TD residual
-$r + \gamma \, \mathrm{bootstrap} - Q(s,a,z)$. Snapshots omit the discount.
+and the successor maximum otherwise, including at truncation. New trainer snapshots carry the
+discount used to compute the sampled TD residual
+$r + \gamma \, \mathrm{bootstrap} - Q(s,a,z)$. For older snapshots without
+the discount, supply it with `--gamma` when playing or collecting.
 The first decision has no previous transition. After a reset, the last move
 is labeled terminal or truncated. Step mode needs a second evaluation of
 nonterminal successors for the next draw.

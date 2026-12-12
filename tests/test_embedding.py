@@ -28,7 +28,7 @@ def trainer_args(tmp_path):
     actor = tmp_path / "input.npz"
     with jax.default_device(cpu):
         params = spec.build().init(jax.random.key(42))
-    actor_io.save(actor, "example-v0", spec, ActorSnapshot(9, params))
+    actor_io.save(actor, "example-v0", spec, ActorSnapshot(9, params, 0.99))
     return [
         "--capacity", "8", "--batch-size", "8", "--temporal-size", "2",
         "--gamma", ".99", "--lr", ".003", "--optimizer", "adam",
@@ -135,7 +135,7 @@ def test_policy_bytes_match_current_weights(trainer_args):
                                            (1, None, 0, 0, 0.0)])
     engine.replay.commit_staged()
     engine.update(2)
-    encoded = actor_io.dumps(env_id, engine.policy.spec, ActorSnapshot(2, engine.policy.params))
+    encoded = actor_io.dumps(env_id, engine.policy.spec, ActorSnapshot(2, engine.policy.params, 0.99))
     snapshot = actor_io.loads(encoded, jax.devices("cpu")[0])
     assert snapshot.env == env_id and snapshot.snapshot.version == 2
     for a, b in zip(jax.tree.leaves(engine.policy.params),
@@ -205,7 +205,7 @@ def test_native_io_policy_and_experience(trainer_args):
     address = io.experience_address()
     worker = PolicyWorker(
         io, (0, engine.policy.params),
-        lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params)),
+        lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, engine.gamma)),
         native.PolicyBytes,
     )
     worker.start()

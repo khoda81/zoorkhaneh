@@ -37,7 +37,7 @@ class PlayConfig:
     paused: bool = False
     # When to draw z. Constant starts at zero and can be set with the slider.
     latent_mode: tyro.conf.EnumChoicesFromValues[LatentMode] = LatentMode.EPISODE
-    # Training discount for the last move's Bellman residual.
+    # Training discount for legacy snapshots that omit it.
     gamma: Probability | None = None
 
     seed: Seed | None = None
@@ -135,6 +135,8 @@ class PolicySource:
                             from zoorkhaneh.model import actor_environment
 
                             actor_environment(new.env, self._env_override)
+                        if new.snapshot.gamma != self._latest.snapshot.gamma:
+                            raise ValueError("policy discount changed; restart player")
                         self._latest = new
                     self._error = None
             except (
@@ -187,11 +189,11 @@ def main():
     def load():
         nonlocal stamp
         if path is None:
-            return actor_io.download(url, cpu)
+            return actor_io.download(url, cpu, legacy_gamma=args.gamma)
         new_stamp = path.stat().st_mtime_ns
         if new_stamp == stamp:
             return None
-        snapshot = actor_io.load(path, cpu)
+        snapshot = actor_io.load(path, cpu, legacy_gamma=args.gamma)
         stamp = new_stamp
         return snapshot
 
@@ -209,7 +211,7 @@ def main():
         pygame.display.set_mode((1120, 700), pygame.RESIZABLE, vsync=0)
         pygame.display.set_caption(f"Zoorkhaneh — {env_id}")
         pygame.key.set_repeat()
-        hud = HUD(env_id, args.gamma)
+        hud = HUD(env_id, initial.snapshot.gamma)
         clock = pygame.time.Clock()
         fps = args.fps or env.metadata.get("render_fps") or 30
         turbo = False

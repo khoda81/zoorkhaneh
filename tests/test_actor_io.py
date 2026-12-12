@@ -16,11 +16,13 @@ def test_atomic_actor_snapshot_roundtrip(tmp_path, module, obs_dim):
         for version in (0, 42):
             actor = model.build().init(jax.random.key(version))
             path = tmp_path / "actor.npz"
-            actor_io.save(path, "example-v0", model, collector.ActorSnapshot(version, actor))
+            gamma = 0.0 if version == 0 else 0.99
+            actor_io.save(path, "example-v0", model, collector.ActorSnapshot(version, actor, gamma))
             loaded = actor_io.load(path, cpu)
             assert loaded.env == "example-v0"
             assert loaded.model == model
             assert loaded.snapshot.version == version
+            assert loaded.snapshot.gamma == gamma
             for actual, expected in zip(jax.tree.leaves(loaded.snapshot.actor), jax.tree.leaves(actor)):
                 np.testing.assert_array_equal(actual, expected)
     assert list(tmp_path.iterdir()) == [path]
@@ -53,7 +55,10 @@ def test_legacy_latent_snapshot_matches_original_forward(tmp_path, module, obs_d
         path = tmp_path / "legacy.npz"
         np.savez(path, *(np.asarray(x) for pair in affine for x in pair),
                  metadata=np.asarray(json.dumps(metadata)))
-        loaded = actor_io.load(path, cpu)
+        with pytest.raises(ValueError, match="--gamma"):
+            actor_io.load(path, cpu)
+        loaded = actor_io.load(path, cpu, legacy_gamma=0.95)
+        assert loaded.snapshot.gamma == 0.95
         assert loaded.model == spec
         obs = jax.random.normal(jax.random.key(2), (3, obs_dim))
         latent = jax.random.normal(jax.random.key(3), (3, 1))
@@ -122,7 +127,7 @@ def test_download_uses_existing_snapshot_format(monkeypatch):
     spec = ModelSpec("zoorkhaneh.models.mlp", (4,), 2)
     with jax.default_device(cpu):
         params = spec.build().init(jax.random.key(42))
-    payload = actor_io.dumps("CartPole-v1", spec, collector.ActorSnapshot(17, params))
+    payload = actor_io.dumps("CartPole-v1", spec, collector.ActorSnapshot(17, params, 0.99))
 
     def open_url(url, *, timeout):
         assert url == "http://localhost:8080/policy"
@@ -152,7 +157,7 @@ def test_structured_actor_metadata_and_environment_override():
         policy = spec.build()
         params = policy.init(jax.random.key(42))
         loaded = actor_io.loads(actor_io.dumps("original-v0", spec,
-                               collector.ActorSnapshot(17, params)), cpu)
+                               collector.ActorSnapshot(17, params, 0.99)), cpu)
         assert loaded.model == spec and hash(loaded.model) == hash(spec)
         assert loaded.model.observation_space() == space
         codec = ObservationCodec(spec.storage_spec())

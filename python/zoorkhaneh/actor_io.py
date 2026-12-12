@@ -24,16 +24,8 @@ class ActorFile(NamedTuple):
 
 
 def _write(file: BinaryIO, env: str, model: ModelSpec, snapshot: collector.ActorSnapshot) -> None:
-    spec = asdict(model)
-    if model.obs_tree is None:
-        spec.pop("obs_tree")
-    if model.source_sha256 is None:
-        spec.pop("source_sha256")
-    version = (5 if model.source_sha256 is not None or
-               (model.obs_tree is not None and model.obs_tree.has_discrete)
-               else 4 if model.obs_tree is not None else 3)
-    metadata = {"format": version,
-                "env": env, "model": spec, "version": snapshot.version}
+    metadata = {"format": 5, "env": env, "model": asdict(model),
+                "version": snapshot.version, "gamma": snapshot.gamma}
     arrays = [np.asarray(x) for x in jax.tree.leaves(snapshot.actor)]
     np.savez(file, *arrays, metadata=np.asarray(json.dumps(metadata)))
 
@@ -68,7 +60,7 @@ def _layout(model: ModelSpec, cpu: jax.Device):
 
 def load(
     path: str | Path | BinaryIO, cpu: jax.Device, *,
-    observation_space: gym.Space | None = None,
+    observation_space: gym.Space | None = None, legacy_gamma: float | None = None,
 ) -> ActorFile:
     """Only load trusted files: model module names refer to executable Python."""
     with np.load(path, allow_pickle=False) as archive:
@@ -80,6 +72,9 @@ def load(
             model = ModelSpec.from_dict(spec)
         else:
             raise ValueError("unsupported actor snapshot format")
+        gamma = metadata.get("gamma", legacy_gamma)
+        if gamma is None:
+            raise ValueError("older actor snapshot needs its training discount (--gamma)")
         if observation_space is not None and model.obs_tree is None and model.obs_low is None:
             if not isinstance(observation_space, gym.spaces.Box) or model.obs_shape != observation_space.shape:
                 raise ValueError("legacy actor observation shape mismatch")
@@ -95,15 +90,15 @@ def load(
                 raise ValueError(f"actor snapshot parameter mismatch: arr_{i}")
             restored.append(jax.device_put(value, cpu))
         actor = tree.unflatten(restored)
-    return ActorFile(metadata["env"], model, collector.ActorSnapshot(metadata["version"], actor))
+    return ActorFile(metadata["env"], model, collector.ActorSnapshot(metadata["version"], actor, gamma))
 
 
-def loads(data: bytes, cpu: jax.Device) -> ActorFile:
+def loads(data: bytes, cpu: jax.Device, *, legacy_gamma: float | None = None) -> ActorFile:
     """Load a trusted in-memory snapshot; model modules are executable code."""
-    return load(io.BytesIO(data), cpu)
+    return load(io.BytesIO(data), cpu, legacy_gamma=legacy_gamma)
 
 
-def download(url: str, cpu: jax.Device) -> ActorFile:
+def download(url: str, cpu: jax.Device, *, legacy_gamma: float | None = None) -> ActorFile:
     """Fetch an inference snapshot from a trusted trainer without local files."""
     from urllib.request import urlopen
 
@@ -112,4 +107,4 @@ def download(url: str, cpu: jax.Device) -> ActorFile:
         data = response.read(limit + 1)
     if len(data) > limit:
         raise ValueError("policy snapshot exceeds 128 MiB")
-    return loads(data, cpu)
+    return loads(data, cpu, legacy_gamma=legacy_gamma)

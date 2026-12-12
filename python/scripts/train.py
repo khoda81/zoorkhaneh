@@ -84,7 +84,7 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     device = jax.devices(args.device)[0]
     initialization = args.initialization
     if isinstance(initialization, LoadActor):
-        source = actor_io.load(initialization.path, cpu)
+        source = actor_io.load(initialization.path, cpu, legacy_gamma=args.gamma)
         env_id, spec = actor_environment(source.env, initialization.env), source.model
         if initialization.env is not None:
             env = gym.make(env_id)
@@ -140,7 +140,7 @@ def main() -> None:
         io = native.Io(config.uri, config.database, config.experience_addr, config.policy_addr,
                        ObservationCodec(spec.storage_spec()).schema, spec.num_actions, trainer.replay.capacity)
         run(trainer, io, config,
-            lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params)),
+            lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, config.gamma)),
             native.PolicyBytes)
     except KeyboardInterrupt:
         print("interrupted", file=sys.stderr)

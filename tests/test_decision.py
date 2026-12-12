@@ -13,7 +13,7 @@ from zoorkhaneh.model import ModelSpec
 def snapshot():
     spec = ModelSpec("zoorkhaneh.models.mlp", (4,), 2)
     return ActorFile(
-        "CartPole-v1", spec, ActorSnapshot(2, spec.build().init(jax.random.key(42)))
+        "CartPole-v1", spec, ActorSnapshot(2, spec.build().init(jax.random.key(42)), 0.99)
     )
 
 
@@ -190,7 +190,7 @@ def test_paused_vector_slider_updates_visible_returns(window):
     weights[5] = 0.001
     params = Parameters((), ((weights, np.array([102, 101], np.float32)),))
     snapshot = SimpleNamespace(
-        model=SimpleNamespace(build=lambda: policy), snapshot=ActorSnapshot(2, params)
+        model=SimpleNamespace(build=lambda: policy), snapshot=ActorSnapshot(2, params, 0.99)
     )
     obs = np.zeros(4, np.float32)
     actor = Actor(snapshot, jax.devices("cpu")[0], 5, obs, LatentMode.EPISODE)
