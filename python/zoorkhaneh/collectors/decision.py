@@ -24,6 +24,7 @@ class LastMove:
     choice: Choice
     z: tuple[float, ...]
     q: float
+    gap: float
     reward: float
     continuation: float
     terminated: bool
@@ -39,6 +40,7 @@ class Actor:
     def __init__(self, snapshot, device, seed, obs, mode: LatentMode):
         policy = snapshot.model.build()
         self._evaluate = jax.jit(policy.action_values)
+        self._batch = jax.jit(jax.vmap(policy.action_values, in_axes=(None, 0, None)))
         self._sample = jax.jit(lambda key: policy.sample_latents(key, (), np.float32))
         self._obs = obs
         with jax.default_device(device):
@@ -57,6 +59,19 @@ class Actor:
         self.device = device
         self._key = jax.device_put(self._key, device)
         self.load(self.snapshot)
+
+    @property
+    def observation(self):
+        return self._obs
+
+    def review(self, observations):
+        """Evaluate a saved path under one current snapshot and latent."""
+        batch = jax.tree.map(lambda *leaves: np.stack(leaves), *observations)
+        batch, z = jax.device_put((batch, self._z), self.device)
+        values = np.asarray(self._batch(self._params, batch, z))
+        if not np.isfinite(values).all():
+            raise ValueError("non-finite action values in trajectory")
+        return values
 
     @property
     def mode(self):
@@ -102,12 +117,22 @@ class Actor:
         z = self.z
         values, _ = self.prediction
         q = float(values[choice.action])
+        gap = float(values[choice.agent]) - q
+        continuation = self._advance(
+            successor, terminated or truncated, bootstrap=not terminated
+        )
+        return LastMove(choice, z, q, gap, reward, continuation, terminated, truncated)
+
+    def skip(self, successor, done):
+        self._advance(successor, done, bootstrap=False)
+
+    def _advance(self, successor, done, *, bootstrap):
         self._obs = successor
         self._prediction = None
-        continuation = 0.0 if terminated else float(self.prediction[0].max())
-        if self.mode == LatentMode.STEP and not (terminated or truncated):
+        continuation = float(self.prediction[0].max()) if bootstrap else 0.0
+        if self.mode == LatentMode.STEP and not done:
             self.select(LatentMode.STEP)
-        return LastMove(choice, z, q, reward, continuation, terminated, truncated)
+        return continuation
 
     def reset(self, obs):
         self._obs = obs

@@ -1,0 +1,130 @@
+"""One real actor, a reused Gym buffer, and a local dashboard message stream."""
+
+import json
+from types import SimpleNamespace
+
+import jax
+import numpy as np
+import pytest
+from scripts.play import PlayConfig, Player
+from zoorkhaneh.actor_io import ActorFile
+from zoorkhaneh.collectors.decision import Actor
+from zoorkhaneh.collectors.gymnasium import ActorSnapshot
+from zoorkhaneh.collectors.player import Recording
+from zoorkhaneh.config import LatentMode, parse_config
+from zoorkhaneh.model import ModelSpec
+
+
+def test_play_arguments():
+    config = parse_config(
+        PlayConfig, ["--web", "--fps", "0", "--keys", '{"a":0,"w+d":1}']
+    )
+    assert config.keys == {"a": 0, "w+d": 1}
+    assert config.fps == 0 and config.web
+    assert parse_config(PlayConfig, ["--fps", "inf"]).fps == float("inf")
+    assert PlayConfig(fps=2.5).fps == 2.5
+    with pytest.raises(ValueError):
+        PlayConfig(fps=-1)
+
+
+@pytest.fixture
+def player():
+    obs = np.zeros(4, np.float32)
+    spec = ModelSpec("zoorkhaneh.models.mlp", (4,), 2)
+    snapshot = ActorFile(
+        "CartPole-v1",
+        spec,
+        ActorSnapshot(3, spec.build().init(jax.random.key(42)), 0.9),
+    )
+    actor = Actor(snapshot, jax.devices("cpu")[0], 4, obs, LatentMode.STEP)
+
+    def step(action):
+        obs[:] += 1
+        return obs, 1.0, False, False, {}
+
+    env = SimpleNamespace(
+        step=step,
+        metadata={},
+        render=lambda: np.zeros((4, 4, 3), np.uint8),
+        reset=lambda: (np.zeros(4, np.float32), {}),
+    )
+    codec = SimpleNamespace(copy=np.copy, normalize=np.asarray, nbytes=16)
+    saved = []
+    recorder = SimpleNamespace(
+        offer=saved.append, saved=saved, dropped=0, failed=0, status="idle"
+    )
+    return Player(env, actor, codec, recorder)
+
+
+def test_skipped_override_records_real_transition_without_inference(
+    player, monkeypatch
+):
+    z = player.actor.z
+
+    def unexpected(*args):
+        pytest.fail("override triggered inference")
+
+    monkeypatch.setattr(player.actor, "_evaluate", unexpected)
+    move, r, _, _ = player.advance(0, Recording.OVERRIDES, evaluate=False)
+    assert move is None and r == 1
+    assert player.actor.z != z
+    (saved,) = player.recorder.saved
+    assert saved.action == 0
+    np.testing.assert_array_equal(saved.observation, np.zeros(4))
+    np.testing.assert_array_equal(saved.next_observation, np.ones(4))
+
+
+def test_skipped_first_step_after_reset_cannot_link_across_episodes(player):
+    player.advance(0, Recording.ALL, evaluate=False)
+    player.reset()
+    player.advance(0, Recording.OFF, evaluate=False)
+    player.advance(1, Recording.ALL, evaluate=False)
+    first, second = player.recorder.saved
+    assert [m.edge is None for m in second.messages(first.link)] == [True, False]
+
+
+def test_review_does_not_change_live_decision(player):
+    actor = player.actor
+    before = actor.prediction
+    z = actor.z
+    values = actor.review([actor.observation, np.ones(4, np.float32)])
+    np.testing.assert_allclose(values[0], before[0], atol=1e-6)
+    assert z == actor.z and before is actor.prediction
+
+
+def test_dashboard_frames_and_paused_edits(player):
+    pytest.importorskip("websockets")
+    pytest.importorskip("PIL")
+    from scripts.play_web import run
+
+    class Requests:
+        def __init__(self):
+            self.messages = []
+
+        def send(self, message):
+            self.messages.append(message)
+
+        def __iter__(self):
+            for command in [
+                {"op": "reset", "remember": True},
+                {"op": "pin", "index": 0, "value": 0.5},
+                {"op": "step", "override": 0, "recording": "off", "preview": False},
+                {"op": "review"},
+            ]:
+                yield json.dumps({"preview": True, **command})
+
+    ws = Requests()
+    source = SimpleNamespace(latest=lambda: (player.actor.snapshot, None))
+    run(ws, player, source, PlayConfig(), "CartPole-v1", {"a": 0})
+    hello, *packets = ws.messages
+    assert json.loads(hello)["gamma"] == 0.9
+    states = []
+    for packet, has_image in zip(packets, [True, False, True, False], strict=True):
+        end = 4 + int.from_bytes(packet[:4], "little")
+        assert packet[end:].startswith(b"\xff\xd8") is has_image
+        states.append(json.loads(packet[4:end]))
+    initial, pin, step, review = states
+    assert pin["step"] == 0 and pin["q"] != initial["q"] and pin["mode"] == "constant"
+    assert step["q"] is None and step["move"]["estimate"] is None
+    assert review["step"] == 1 and len(review["review"]) == 2
+    np.testing.assert_allclose(review["review"][0], pin["q"], atol=1e-6)

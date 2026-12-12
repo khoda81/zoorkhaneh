@@ -93,8 +93,8 @@ def test_recorder_streams_before_close():
         thread.start()
         recorder = Recorder(lambda: ExperienceStream(listener.getsockname(), codec, 3, timeout=2), codec.nbytes)
         try:
-            assert recorder.offer(RecordedStep(0, obs[0], obs[1], 0, 1., False, False))
-            assert recorder.offer(RecordedStep(1, obs[1], obs[2], 1, 2., True, False))
+            assert recorder.offer(RecordedStep(1, 0, obs[0], obs[1], 0, 1., False, False))
+            assert recorder.offer(RecordedStep(1, 1, obs[1], obs[2], 1, 2., True, False))
             assert delivered.wait(5)
         finally:
             recorder.close()

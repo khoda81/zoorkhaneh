@@ -74,6 +74,7 @@ class Input:
 
 @dataclass(frozen=True, slots=True)
 class RecordedStep:
+    episode: int
     index: int
     observation: Any
     next_observation: Any
@@ -82,15 +83,15 @@ class RecordedStep:
     terminated: bool
     truncated: bool
 
-    def messages(self, previous_index):
+    def messages(self, expected):
         """A missing step or reset breaks linkage, not the pause toggle itself."""
-        if previous_index != self.index - 1:
+        if expected != (self.episode, self.index):
             yield Message(self.observation)
         yield Message(self.next_observation, Transition(self.action, self.reward, self.terminated))
 
     @property
     def link(self):
-        return None if self.terminated or self.truncated else self.index
+        return None if self.terminated or self.truncated else (self.episode, self.index + 1)
 
 
 class Recorder:
@@ -125,7 +126,7 @@ class Recorder:
 
     def _run(self):
         stream = None
-        previous_index = None
+        expected = None
         retry_at = 0.0
         try:
             while not self._stop.is_set() or not self._queue.empty():
@@ -140,10 +141,10 @@ class Recorder:
                     if stream is None:
                         self.status = "connecting"
                         stream = self._connect()
-                        previous_index = None
-                    for message in step.messages(previous_index):
+                        expected = None
+                    for message in step.messages(expected):
                         stream.send(message)
-                    previous_index = step.link
+                    expected = step.link
                     self.status = "connected"
                 except (OSError, ValueError) as exc:
                     self.failed += 1
@@ -151,7 +152,7 @@ class Recorder:
                     if stream is not None:
                         stream.close()
                     stream = None
-                    previous_index = None
+                    expected = None
                     retry_at = monotonic() + 1
         finally:
             if stream is not None:

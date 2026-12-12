@@ -2,15 +2,18 @@
 
 import json
 import os
+from contextlib import contextmanager
+from dataclasses import field
 from http.client import HTTPException
+from math import inf
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import sleep
-from typing import Literal
+from typing import Annotated, Literal
 from zipfile import BadZipFile
 
 import tyro
-from pydantic import PositiveInt
+from pydantic import BeforeValidator, NonNegativeFloat, NonNegativeInt
 from pydantic.dataclasses import dataclass
 from zoorkhaneh.config import (
     CONFIG,
@@ -22,6 +25,10 @@ from zoorkhaneh.config import (
 )
 
 
+def parse_keys(value):
+    return json.loads(value) if isinstance(value, str) else value
+
+
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
 class PlayConfig:
     actor_path: str | None = None
@@ -30,11 +37,22 @@ class PlayConfig:
     # Optional override; checked against the actor's spaces.
     env: str | None = None
 
-    keys: str | None = None
-    fps: PositiveInt | None = None
+    # JSON object mapping keys or chords to action indices. Empty uses the environment defaults.
+    keys: Annotated[
+        dict[str, NonNegativeInt],
+        BeforeValidator(parse_keys),
+        tyro.conf.arg(constructor=str),
+    ] = field(default_factory=dict)
+    # Zero pauses playback, inf runs uncapped. Omit for the environment's rate.
+    fps: NonNegativeFloat | None = None
+    # Serve the dashboard player on loopback instead of opening a desktop window.
+    web: bool = False
     device: Device = "cpu"
+    # NOTE: Fine for now, but later we should store this as a boolean per transition group. For now we have two groups:
+    # NOTE: 1. Human overrides
+    # NOTE: 2. Agent defaults
+    # NOTE: And our 3 modes are: {off: [False, False], all: [True, True], overrides: [True, False]}
     recording: Literal["off", "all", "overrides"] = "off"
-    paused: bool = False
     # When to draw z. Constant starts at zero and can be set with the slider.
     latent_mode: tyro.conf.EnumChoicesFromValues[LatentMode] = LatentMode.EPISODE
     # Training discount for legacy snapshots that omit it.
@@ -45,15 +63,8 @@ class PlayConfig:
     def __post_init__(self):
         if self.actor_path is not None and self.policy_url is not None:
             raise ValueError("choose either --actor-path or --policy-url")
-        if self.keys is not None:
-            mapping = json.loads(self.keys)
-            if not isinstance(mapping, dict) or any(
-                not isinstance(k, str) or not k.strip() or type(v) is not int
-                for k, v in mapping.items()
-            ):
-                raise ValueError(
-                    "--keys must map nonempty key names/chords to integer actions"
-                )
+        if any(not chord.strip() for chord in self.keys):
+            raise ValueError("key bindings must have nonempty chords")
 
 
 DEFAULT_KEYS = {
@@ -68,11 +79,7 @@ RESERVED = {"return", "space", "escape", "f1", "f2", "f3", "f4"}
 
 
 def key_mapping(env_id, args, pygame, space):
-    raw = (
-        DEFAULT_KEYS.get(env_id.split(":")[-1], {})
-        if args.keys is None
-        else json.loads(args.keys)
-    )
+    raw = args.keys or DEFAULT_KEYS.get(env_id.split(":")[-1], {})
     mapping = {}
     for chord, action in raw.items():
         parts = [p.strip().lower() for p in chord.split("+")]
@@ -152,22 +159,90 @@ class PolicySource:
                     self._error = f"{type(exc).__name__}: {exc}"
 
 
+class Player:
+    """One owner for Gym, its actor, and the ordered recording stream."""
+
+    def __init__(self, env, actor, codec, recorder):
+        self.env = env
+        self.actor = actor
+        self.codec = codec
+        self.recorder = recorder
+        self.episode = 1
+        self.steps = 0
+        self.score = 0.0
+        self.last_return = None
+
+    def reset(self):
+        # Break recording linkage even for a manual reset halfway through a run.
+        self.actor.reset(self.prepare(self.env.reset()[0]))
+        self.episode += 1
+        self.steps = 0
+        self.score = 0.0
+
+    def prepare(self, raw):
+        return self.codec.normalize(self.actor.snapshot.model.prepare_observation(raw))
+
+    def advance(self, override, recording, *, evaluate=True):
+        from zoorkhaneh.collectors.player import RecordedStep
+
+        actor = self.actor
+        choice = actor.choose(override) if evaluate or override is None else None
+        action = choice.action if choice is not None else override
+        capture = recording.includes(override is not None)
+        previous = self.codec.copy(actor.observation) if capture else None
+        raw, r, terminal, truncated, _ = self.env.step(action)
+        reward = float(r)
+        successor = self.prepare(raw)
+        if capture:
+            self.recorder.offer(
+                RecordedStep(
+                    self.episode,
+                    self.steps,
+                    previous,
+                    self.codec.copy(successor),
+                    action,
+                    reward,
+                    bool(terminal),
+                    bool(truncated),
+                )
+            )
+        self.steps += 1
+        self.score += reward
+        if terminal or truncated:
+            self.last_return = self.score
+            print(
+                "terminal" if terminal else "truncate",
+                f"return={self.score:+e}",
+                flush=True,
+            )
+        if choice is None:
+            actor.skip(successor, terminal or truncated)
+            return None, reward, terminal, truncated
+        move = actor.finish(choice, reward, successor, terminal, truncated)
+        return move, reward, terminal, truncated
+
+    def refresh(self, source):
+        snapshot, error = source.latest()
+        if snapshot is not self.actor.snapshot:
+            self.actor.load(snapshot)
+        return error
+
+
 def main():
-    # Set before any import of JAX, including imports through model modules.
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     args = parse_config(PlayConfig)
+    if args.web:
+        os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+        os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
     import gymnasium as gym
     import jax
-    import pygame
     from zoorkhaneh import actor_io
     from zoorkhaneh.collectors.decision import Actor
-    from zoorkhaneh.collectors.player import Input, RecordedStep, Recorder, Recording
+    from zoorkhaneh.collectors.player import Recorder
     from zoorkhaneh.collectors.stream import ExperienceStream
     from zoorkhaneh.model import actor_environment
     from zoorkhaneh.observation import ObservationCodec
     from zoorkhaneh.rng import resolve_seed, spawn_seeds
-
-    from scripts.play_ui import HUD
 
     seed = resolve_seed(args.seed)
     print(f"seed={seed}", flush=True)
@@ -202,42 +277,78 @@ def main():
             sleep(0.25)
     initial = load()
     env_id = actor_environment(initial.env, args.env)
-    env = gym.make(env_id, render_mode="rgb_array")
-    source = recorder = None
+
+    source = PolicySource(load, initial, 1.0 if path is None else 0.25, args.env)
+
+    @contextmanager
+    def session():
+        env = gym.make(env_id, render_mode="rgb_array")
+        try:
+            current, _ = source.latest()
+            current.model.validate_environment(env)
+            codec = ObservationCodec(current.model.storage_spec())
+            obs = codec.normalize(
+                current.model.prepare_observation(env.reset(seed=env_seed)[0])
+            )
+            actor = Actor(current, device, actor_seed, obs, args.latent_mode)
+            recorder = Recorder(
+                lambda: ExperienceStream(
+                    args.address, codec, current.model.num_actions, timeout=2
+                ),
+                codec.nbytes,
+            )
+            try:
+                yield Player(env, actor, codec, recorder)
+            finally:
+                recorder.close()
+        finally:
+            env.close()
+
     try:
-        initial.model.validate_environment(env)
-        codec = ObservationCodec(initial.model.storage_spec())
-        pygame.init()
+        if args.web:
+            from scripts.play_web import serve_player
+
+            serve_player(
+                session,
+                source,
+                args,
+                env_id,
+                args.keys or DEFAULT_KEYS.get(env_id.split(":")[-1], {}),
+            )
+        else:
+            with session() as player:
+                desktop(player, source, devices, args, env_id)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        source.close()
+
+
+def desktop(player, source, devices, args, env_id):
+    import pygame
+    from zoorkhaneh.collectors.player import Input, Recording
+
+    from scripts.play_ui import HUD
+
+    actor = player.actor
+    env = player.env
+    pygame.init()
+    try:
         pygame.display.set_mode((1120, 700), pygame.RESIZABLE, vsync=0)
         pygame.display.set_caption(f"Zoorkhaneh — {env_id}")
         pygame.key.set_repeat()
-        hud = HUD(env_id, initial.snapshot.gamma)
+        hud = HUD(env_id, actor.snapshot.snapshot.gamma)
         clock = pygame.time.Clock()
-        fps = args.fps or env.metadata.get("render_fps") or 30
-        turbo = False
+        fps = env.metadata.get("render_fps") or 30
+        if args.fps not in (None, 0, inf):
+            fps = args.fps
+        turbo = args.fps == inf
         controls = Input(
-            key_mapping(env_id, args, pygame, env.action_space), args.paused
-        )
-
-        def prepare(raw):
-            return codec.normalize(initial.model.prepare_observation(raw))
-
-        obs = prepare(env.reset(seed=env_seed)[0])
-        actor = Actor(initial, device, actor_seed, obs, args.latent_mode)
-        frame = env.render()
-        if frame is None:
-            raise ValueError("environment did not return an rgb_array frame")
-        source = PolicySource(load, initial, 1.0 if path is None else 0.25, args.env)
-        num_actions = int(env.action_space.n)
-        recorder = Recorder(
-            lambda: ExperienceStream(args.address, codec, num_actions, timeout=2),
-            codec.nbytes,
+            key_mapping(env_id, args, pygame, env.action_space), args.fps == 0
         )
         recording = Recording(args.recording)
-        score = 0.0
-        last_return = last_move = None
-        index = episode_start = 0
-        episode = 1
+        last_move = None
+        frame = env.render()
         running = True
         while running:
             for event in pygame.event.get():
@@ -258,70 +369,31 @@ def main():
                     turbo = not turbo
             if not running:
                 break
-            snapshot, refresh_error = source.latest()
-            if snapshot is not actor.snapshot:
-                actor.load(snapshot)
+            refresh_error = player.refresh(source)
             advance, override = controls.step()
             if advance:
-                choice = actor.choose(override)
-                capture = recording.includes(choice.override is not None)
-                # Own the pre-step observation even if the environment reuses its arrays.
-                previous = codec.copy(obs) if capture else None
-                raw, reward, terminated, truncated, _ = env.step(choice.action)
-                obs = prepare(raw)
-                reward = float(reward)
-                score += reward
-                if capture:
-                    recorder.offer(
-                        RecordedStep(
-                            index,
-                            previous,
-                            codec.copy(obs),
-                            choice.action,
-                            reward,
-                            bool(terminated),
-                            bool(truncated),
-                        )
-                    )
-                last_move = actor.finish(choice, reward, obs, terminated, truncated)
-                index += 1
-                if terminated or truncated:
-                    last_return = score
-                    print(
-                        f"actor={actor.snapshot.snapshot.version} return={score:.2f} terminated={terminated} truncated={truncated}",
-                        flush=True,
-                    )
-                    obs = prepare(env.reset()[0])
-                    actor.reset(obs)
-                    score = 0.0
-                    episode += 1
-                    episode_start = index
+                last_move, _, terminal, truncated = player.advance(override, recording)
+                if terminal or truncated:
+                    player.reset()
                 frame = env.render()
             hud.draw(
                 frame,
                 actor,
                 controls,
-                episode,
-                index - episode_start,
-                score,
-                last_return,
+                player.episode,
+                player.steps,
+                player.score,
+                player.last_return,
                 last_move,
                 clock.get_fps(),
                 turbo,
                 recording,
-                recorder,
+                player.recorder,
                 refresh_error,
             )
             # Do not busy-spin when paused without a step request.
             clock.tick(0 if turbo and advance else fps)
-    except KeyboardInterrupt:
-        pass
     finally:
-        if source is not None:
-            source.close()
-        if recorder is not None:
-            recorder.close()
-        env.close()
         pygame.quit()
 
 

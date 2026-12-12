@@ -1,7 +1,9 @@
+import Plotly from "plotly.js-basic-dist-min";
+import { showPlayer } from "./player";
 import { DbConnection } from "./module_bindings";
 import { History, type Status } from "./history";
 
-declare const Plotly: { react(id: string, traces: unknown[], layout: object, config: object): Promise<unknown> };
+
 
 const params = new URLSearchParams(location.search);
 const uri = params.get("uri") ?? "ws://127.0.0.1:3000";
@@ -115,6 +117,7 @@ async function render() {
 // Only schedule a paint for received events. Coalesce bursts into a browser frame,
 // and never overlap asynchronous Plotly renders.
 function invalidate() {
+  if ($("training").hidden) return;
   dirty = true;
   if (scheduled || rendering) return;
   scheduled = true;
@@ -214,3 +217,17 @@ pauseButton.addEventListener("click", () => { void setTarget(0n); });
 window.addEventListener("pagehide", event => {
   if (!event.persisted) { try { conn.disconnect(); } catch { /* already disconnected */ } }
 });
+
+function navigate() {
+  const playing = location.hash === "#player";
+  $("training").hidden = playing;
+  $("player").hidden = !playing;
+  for (const link of document.querySelectorAll("nav a")) {
+    if (link.getAttribute("href") === (playing ? "#player" : "#training")) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  showPlayer(playing);
+  if (!playing) invalidate();
+}
+window.addEventListener("hashchange", navigate);
+navigate();

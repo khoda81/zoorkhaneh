@@ -114,6 +114,69 @@ As with module-based models, only use trusted actor snapshots.
 
 ## Interactive player and persistence
 
+### Dashboard player
+
+Run the dashboard in one terminal and the Python player in another.
+
+```sh
+cd dashboard
+bun install
+bun run dev
+```
+
+```sh
+uv run --extra human python -m scripts.play --web --fps 0
+```
+
+Open [Player](http://localhost:8090/#player). The default source is the local
+trainer. Use `--actor-path actor.npz` for a file or `--policy-url URL` for a
+different trusted policy service. If a legacy snapshot lacks a discount, supply
+its training value with `--gamma`. Set `--device gpu` with the CUDA extra for
+GPU inference. The browser never loads model code.
+
+Each connected tab has its own Gymnasium environment, latent stream and recorder.
+Switching to Training or leaving the window pauses the player. Disconnecting
+discards that tab's episode. The Python process listens on loopback port 8082
+and accepts dashboard origins on localhost or 127.0.0.1 port 8090. The browser
+requests one frame at a time. JPEG compression applies only to the rendered
+image. Training, recording and re-evaluation use the original observations.
+
+- <kbd>Space</kbd> toggles playback. <kbd>Enter</kbd> advances one step.
+  Set a fractional FPS, zero to pause, or use <kbd>F4</kbd> for uncapped
+  playback (`--fps inf`). The default is the environment's render rate.
+- Press an action key to override, including while paused. Click a binding
+  and press a new key, <kbd>Backspace</kbd> to unbind or <kbd>Esc</kbd> to
+  cancel. Set initial bindings with `--keys '{"a":0,"d":1,"a+d":2}'`.
+  <kbd>F1</kbd> toggles recording all steps and <kbd>F2</kbd> toggles overrides.
+- Each qbar maps a standard normal latent coordinate to its percentile.
+  Dragging any coordinate pins the vector. The yellow robot marks the agent,
+  the green person marks an override, and both turn green on agreement.
+  Hover over a marker or binding for Q and the gap $g=\max_a Q(s,a,z)-Q(s,a_t,z)$.
+  The marker sits at $2^{-g/m}$ with an editable midpoint $m$ in return units.
+  The first separated frame initializes $m$ to the median positive gap.
+- **Live Q** shows the next decision and evaluates human moves. Turn it off
+  to bypass model inference during overrides. Automated moves still need the actor.
+  Missing evaluations break both history traces. Each new measured segment
+  starts its own sum.
+- **Keep from reset** retains the next episode's observations in Python.
+  Check it and press **Reset**. Retained episodes pause at the end. Pause at
+  any time and choose **Re-evaluate** to batch the stored observations under
+  the displayed policy and latent, including skipped overrides. **Back to live**
+  restores the original estimates. This costs memory proportional to episode
+  length and observation size. It is independent of sending experience to replay.
+
+The solid line accumulates $\delta_t=r_t+\gamma V(s_{t+1},z_t)-Q(s_t,a_t,z_t)$.
+The dashed line accumulates $\delta_t-g_t$. Both terms use the same policy and
+latent on both sides of each transition. Termination sets the bootstrap to zero.
+Truncation preserves the actual successor. Discounted mode weights each term by
+$\gamma^t$, while equal weight keeps later residuals visible without changing
+the discount inside $\delta_t$. With a fixed evaluator, the discounted dashed
+line measures the change in predicted episode return since reset. Across policy
+or latent changes it excludes jumps due to switching evaluators. Hover for
+the policy version and latent used at each step.
+
+### Desktop player
+
     uv run --extra human python -m scripts.play --actor-path actor.npz
 
 Choose `--latent-mode episode` (default), `step`, or `constant`. Episode draws
@@ -168,9 +231,9 @@ starts). Replay persistence is not implemented. Full learner checkpoints, optimi
 resume, built-in evaluation and W&B reporting are not implemented in the native
 runtime; the former Python-only implementation is available in Git history.
 
-Version 5 snapshots preserve Discrete space metadata and/or a direct model file
-reference with its source hash. Version 4 snapshots preserve nested Box observation spaces. Version 3 Box snapshots
-retain their existing format (shape, dtype and bounds). Version 2 shape-only snapshots are still readable. Known native
+New snapshots use format 5 for every model. They store the training discount,
+observation metadata and any direct model file reference with its source hash.
+Older formats 2–5 remain readable with a supplied discount when needed. Known native
 latent-q MLP (64,64) and CNN (256,256), both with latent_dim=1, have
 a version-1 compatibility path. Other legacy layouts require the old
 branch or explicit conversion. Only load trusted snapshots

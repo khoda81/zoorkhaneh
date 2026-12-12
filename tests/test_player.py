@@ -6,7 +6,7 @@ from zoorkhaneh.collectors.player import Input, RecordedStep, Recorder, Recordin
 
 
 def step(index, *, terminated=False, truncated=False):
-    return RecordedStep(index, np.array([index], np.float32),
+    return RecordedStep(1, index, np.array([index], np.float32),
                         np.array([index + 1], np.float32), 0, 1., terminated, truncated)
 
 
