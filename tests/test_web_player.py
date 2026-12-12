@@ -1,12 +1,13 @@
 """One real actor, a reused Gym buffer, and a local dashboard message stream."""
 
 import json
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 import jax
 import numpy as np
 import pytest
-from scripts.play import PlayConfig, Player
+from scripts.play import PlayConfig, Player, PolicySource
 from zoorkhaneh.actor_io import ActorFile
 from zoorkhaneh.collectors.decision import Actor
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
@@ -16,13 +17,26 @@ from zoorkhaneh.model import ModelSpec
 
 
 def test_play_arguments():
-    config = parse_config(PlayConfig, ["--fps", "0", "--keys", '{"a":0,"w+d":1}'])
+    config = parse_config(
+        PlayConfig,
+        [
+            "--render-mode",
+            "paused",
+            "--fps",
+            "2.5",
+            "--vsync",
+            "--keys",
+            '{"a":0,"w+d":1}',
+        ],
+    )
     assert config.keys == {"a": 0, "w+d": 1}
-    assert config.fps == 0
-    assert parse_config(PlayConfig, ["--fps", "inf"]).fps == float("inf")
-    assert PlayConfig(fps=2.5).fps == 2.5
-    with pytest.raises(ValueError):
-        PlayConfig(fps=-1)
+    assert config.fps == 2.5 and config.render_mode == "paused" and config.vsync
+    assert parse_config(PlayConfig, ["--render-mode", "turbo"]).fps is None
+    for value in (0.0, -1.0, float("inf"), float("nan")):
+        with pytest.raises(ValueError):
+            PlayConfig(fps=value)
+        with pytest.raises(ValueError):
+            PlayConfig(refresh_seconds=value)
 
 
 @pytest.fixture
@@ -157,7 +171,7 @@ def test_dashboard_frames_and_paused_edits(player):
                 yield json.dumps({"preview": True, **command})
 
     ws = Requests()
-    source = SimpleNamespace(latest=lambda: (player.actor.snapshot, None))
+    source = SimpleNamespace()
     run(ws, player, source, PlayConfig(), "CartPole-v1", {"a": 0}, {str(cpu): cpu})
     hello, *packets = ws.messages
     assert json.loads(hello)["devices"] == [str(cpu)]
@@ -179,3 +193,85 @@ def test_dashboard_frames_and_paused_edits(player):
     assert step["q"] is None and step["move"]["estimate"] is None
     assert review["step"] == 1 and len(review["review"]) == 2
     np.testing.assert_allclose(review["review"][0], pin["q"], atol=1e-6)
+
+
+def test_policy_adoption_respects_selected_boundaries(player):
+    pytest.importorskip("websockets")
+    pytest.importorskip("PIL")
+    from scripts.play_web import run
+
+    initial = player.actor.snapshot
+    fresh = initial._replace(snapshot=ActorSnapshot(4, initial.snapshot.actor, 0.9))
+    source = PolicySource(lambda: fresh, initial)
+
+    class Client:
+        def __init__(self):
+            self.states = []
+
+        def send(self, packet):
+            if isinstance(packet, bytes):
+                self.states.append(
+                    json.loads(packet[4 : 4 + int.from_bytes(packet[:4], "little")])
+                )
+
+        def __iter__(self):
+            yield '{"op":"poll","preview":false,"policy":"hold"}'
+            yield '{"op":"step","preview":true,"recording":"off","override":null,"policy":"refresh"}'
+
+    client = Client()
+    try:
+        run(client, player, source, PlayConfig(), "CartPole-v1", {}, {})
+        first, next_state = client.states
+        assert first["version"] == next_state["move"]["version"] == 3
+        assert next_state["version"] == 4
+    finally:
+        source.close()
+
+
+def test_timed_policy_only_adopts_completed_requests_while_live(player):
+    pytest.importorskip("websockets")
+    pytest.importorskip("PIL")
+    from scripts.play_web import run
+
+    initial = player.actor.snapshot
+    requests = []
+
+    def request():
+        future = Future()
+        requests.append(future)
+        return future
+
+    def complete(version):
+        fresh = initial._replace(
+            snapshot=ActorSnapshot(version, initial.snapshot.actor, 0.9)
+        )
+        requests[-1].set_result((fresh, None))
+
+    class Client:
+        def send(self, packet):
+            pass
+
+        def __iter__(self):
+            prefetch = '{"op":"poll","preview":false,"policy":"prefetch"}'
+            live = '{"op":"poll","preview":false,"policy":"live"}'
+            yield prefetch
+            yield live
+            assert player.actor.snapshot is initial
+            complete(4)
+            yield live
+            assert player.actor.snapshot.snapshot.version == 4
+            yield prefetch
+            yield '{"op":"poll","preview":false,"policy":"hold"}'
+            complete(5)
+            yield live
+            assert player.actor.snapshot.snapshot.version == 4
+
+    run(
+        Client(),
+        player,
+        SimpleNamespace(request=request),
+        PlayConfig(),
+        "CartPole-v1",
+        {},
+        {},
+    )

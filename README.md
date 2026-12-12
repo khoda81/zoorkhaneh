@@ -125,7 +125,7 @@ bun run dev
 ```
 
 ```sh
-uv run --extra human python -m scripts.play --fps 0
+uv run --extra human python -m scripts.play --render-mode paused
 ```
 
 Open [Player](http://localhost:8090/#player). The default source is the local
@@ -137,15 +137,31 @@ available devices without resetting the episode or latent. The first prediction
 on each device may take longer while JAX compiles. The browser never loads model code.
 
 Each connected tab has its own Gymnasium environment, latent stream and recorder.
-Switching to Training or leaving the window pauses the player. Disconnecting
+Switching to Training pauses the player. Clear **Pause on blur** to keep playing
+in a visible window on another monitor. Hidden tabs suspend playback. Disconnecting
 discards that tab's episode. The Python process listens on loopback port 8082
 and accepts dashboard origins on localhost or 127.0.0.1 port 8090. The browser
 requests one frame at a time. JPEG compression applies only to the rendered
 image. Training, recording and re-evaluation use the original observations.
 
-- <kbd>Space</kbd> toggles playback. <kbd>Enter</kbd> advances one step.
-  Set a fractional FPS, zero to pause, or use <kbd>F4</kbd> for uncapped
-  playback (`--fps inf`). The default is the environment's render rate.
+- <kbd>Space</kbd> toggles playback. While paused, <kbd>Enter</kbd> takes one
+  step. Hold it until key repeat to play with the current overrides, then release
+  to pause. <kbd>F4</kbd> switches between paced play and turbo.
+- Drag the FPS dial to change the paced rate. Its exponential scale places the
+  selected rate at the median. Double-click or press <kbd>Home</kbd> on the dial
+  to restore the environment default (gold triangle). The purple dot shows the
+  rate implied by the last environment render alone, $1000 / \mathrm{renderMs}$.
+  It excludes inference, encoding and transport. **VSync** schedules
+  automatic steps on browser animation frames, even in turbo. Set these
+  independently at startup with `--fps` (positive and finite),
+  `--render-mode paused|play|turbo` and `--vsync`.
+- **Timed** checks for a policy in the background during playback. Set its
+  interval in seconds here or with `--refresh-seconds` (default 1).
+  **Each step** and **Each reset** wait for the policy at those boundaries.
+  A step always uses the displayed decision before loading the next policy.
+  **Manual** holds the policy until you click refresh. Refresh works in every mode.
+- Clear **Auto-reset** to keep the final frame and history after termination
+  or truncation until you press **Reset**.
 - The bar above the episode statistics shows progress toward the step limit.
   Edit the number after the slash under **Step** and press <kbd>Enter</kbd>.
   Clear it to restore the environment default. With no known limit, the bar
@@ -170,24 +186,25 @@ image. Training, recording and re-evaluation use the original observations.
   separation initializes $m$ to the median positive gap.
 - **Live Q** shows the next decision and evaluates human moves. Turn it off
   to bypass model inference during overrides. Automated moves still need the actor.
-  Missing evaluations break both history traces. Each new measured segment
-  starts its own sum.
+  Missing evaluations leave gaps in the forecast. Reward and discount time continue.
 - **Keep from reset** retains the next episode's observations in Python.
-  Check it and press **Reset**. Retained episodes pause at the end. Pause at
+  Check it and press **Reset**. Pause at
   any time and choose **Re-evaluate** to batch the stored observations under
   the displayed policy and latent, including skipped overrides. **Back to live**
   restores the original estimates. This costs memory proportional to episode
   length and observation size. It is independent of sending experience to replay.
 
-The solid line accumulates $\delta_t=r_t+\gamma V(s_{t+1},z_t)-Q(s_t,a_t,z_t)$.
-The dashed line accumulates $\delta_t-g_t$. Both terms use the same policy and
-latent on both sides of each transition. Termination sets the bootstrap to zero.
-Truncation preserves the actual successor. Discounted mode weights each term by
-$\gamma^t$, while equal weight keeps later residuals visible without changing
-the discount inside $\delta_t$. With a fixed evaluator, the discounted dashed
-line measures the change in predicted episode return since reset. Across policy
-or latent changes it excludes jumps due to switching evaluators. Hover for
-the policy version and latent used at each step.
+The line forecasts total discounted return. With $G_t$ the discounted rewards
+earned before step $t$, each candle starts at $G_t + \gamma^t Q(s_t,a_t)$ and
+ends on the line at $G_{t+1} + \gamma^{t+1}V(s_{t+1})$. The signed difference
+is the discounted TD surprise. Both endpoints use the same policy and latent.
+Termination sets the bootstrap to zero. Truncation keeps the actual successor.
+Changes of evaluator and overrides can move the line independently of surprise.
+
+Hover for the step, forecast and surprise. Drag horizontally to zoom and
+double-click to reset. Chart.js draws the player history on an offscreen canvas
+in a worker. When editing worker code during development, run `bun run worker`
+in `dashboard/` to rebuild it. The dev and production scripts do this at startup.
 
 ### Persistence
 

@@ -2,22 +2,24 @@
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import field
 from http.client import HTTPException
 from pathlib import Path
-from threading import Event, Lock, Thread
+from threading import Lock
 from time import sleep
 from typing import Annotated, Literal
 from zipfile import BadZipFile
 
 import tyro
-from pydantic import BeforeValidator, NonNegativeFloat, NonNegativeInt
+from pydantic import BeforeValidator, NonNegativeInt
 from pydantic.dataclasses import dataclass
 from zoorkhaneh.config import (
     CONFIG,
     Device,
     LatentMode,
+    PositiveFinite,
     Probability,
     Seed,
     parse_config,
@@ -42,8 +44,13 @@ class PlayConfig:
         BeforeValidator(parse_keys),
         tyro.conf.arg(constructor=str),
     ] = field(default_factory=dict)
-    # Zero pauses playback, inf runs uncapped. Omit for the environment's rate.
-    fps: NonNegativeFloat | None = None
+    # Frame rate for paced playback. Defaults to the environment's render rate.
+    fps: PositiveFinite | None = None
+    render_mode: Literal["paused", "play", "turbo"] = "play"
+    # Synchronize automatic steps to browser animation frames.
+    vsync: bool = False
+    # Interval for timed policy updates. Defaults to one second.
+    refresh_seconds: PositiveFinite = 1.0
     # Initial inference device. Switch devices in the dashboard with F3.
     device: Device = "cpu"
     # Which transitions to send to replay at startup.
@@ -73,64 +80,52 @@ DEFAULT_KEYS = {
 
 
 class PolicySource:
-    """One latest compatible CPU snapshot; refresh never blocks a player session."""
+    """Share in-flight downloads, while each session decides when to adopt one."""
 
-    def __init__(self, load, initial, interval, env_override=None):
+    def __init__(self, load, initial, env_override=None):
         self._load = load
         self._latest = initial
-        self._interval = interval
         self._env_override = env_override
         self._lock = Lock()
-        self._stop = Event()
-        self._error = None
-        self._thread = Thread(target=self._run, name="policy-refresh", daemon=True)
-        self._thread.start()
+        # The file timestamp and compatible snapshot belong to a single loader.
+        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="policy")
+        self._pending = None
 
-    def latest(self):
-        if not self._thread.is_alive():
-            raise RuntimeError("policy refresh worker stopped unexpectedly")
+    def request(self):
         with self._lock:
-            return self._latest, self._error
+            if self._pending is None or self._pending.done():
+                self._pending = self._executor.submit(self._fetch)
+            return self._pending
 
     def close(self):
-        self._stop.set()
-        # An HTTP request may still be in flight; the worker owns no env state.
-        self._thread.join(timeout=0.2)
+        self._executor.shutdown(wait=False)
 
-    def _run(self):
-        while not self._stop.wait(self._interval):
-            try:
-                new = self._load()
-                with self._lock:
-                    if new is not None:
-                        if (
-                            self._env_override is None and new.env != self._latest.env
-                        ) or not new.model.compatible(self._latest.model):
-                            raise ValueError(
-                                "policy environment or architecture changed; restart player"
-                            )
-                        if (
-                            self._env_override is not None
-                            and new.env != self._latest.env
-                        ):
-                            from zoorkhaneh.model import actor_environment
+    def _fetch(self):
+        try:
+            new = self._load()
+            if new is not None:
+                if not new.model.compatible(self._latest.model):
+                    raise ValueError("policy architecture changed, restart player")
+                if new.env != self._latest.env:
+                    if self._env_override is None:
+                        raise ValueError("policy environment changed, restart player")
+                    from zoorkhaneh.model import actor_environment
 
-                            actor_environment(new.env, self._env_override)
-                        if new.snapshot.gamma != self._latest.snapshot.gamma:
-                            raise ValueError("policy discount changed; restart player")
-                        self._latest = new
-                    self._error = None
-            except (
-                OSError,
-                HTTPException,
-                EOFError,
-                BadZipFile,
-                ValueError,
-                ImportError,
-                KeyError,
-            ) as exc:
-                with self._lock:
-                    self._error = f"{type(exc).__name__}: {exc}"
+                    actor_environment(new.env, self._env_override)
+                if new.snapshot.gamma != self._latest.snapshot.gamma:
+                    raise ValueError("policy discount changed, restart player")
+                self._latest = new
+            return self._latest, None
+        except (
+            OSError,
+            HTTPException,
+            EOFError,
+            BadZipFile,
+            ValueError,
+            ImportError,
+            KeyError,
+        ) as exc:
+            return self._latest, f"{type(exc).__name__}: {exc}"
 
 
 class Player:
@@ -216,12 +211,6 @@ class Player:
         estimate = actor.finish(choice, successor, terminal, truncated)
         return estimate, reward, terminal, truncated
 
-    def refresh(self, source):
-        snapshot, error = source.latest()
-        if snapshot is not self.actor.snapshot:
-            self.actor.load(snapshot)
-        return error
-
 
 def main():
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
@@ -270,17 +259,19 @@ def main():
 
     if path is not None:
         while not path.exists():
-            sleep(0.25)
+            sleep(args.refresh_seconds)
     initial = load()
     env_id = actor_environment(initial.env, args.env)
 
-    source = PolicySource(load, initial, 1.0 if path is None else 0.25, args.env)
+    source = PolicySource(load, initial, args.env)
 
     @contextmanager
     def session():
         env = gym.make(env_id, render_mode="rgb_array")
         try:
-            current, _ = source.latest()
+            current, error = source.request().result()
+            if error:
+                raise ValueError(error)
             current.model.validate_environment(env)
             codec = ObservationCodec(current.model.storage_spec())
             obs = codec.normalize(

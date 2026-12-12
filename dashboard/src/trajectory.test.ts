@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { forecast, forecastGeometry, reevaluate, type Move } from "./trajectory";
+import { Forecast, reevaluate, type Move } from "./trajectory";
+
+function forecast(moves: Move[], gamma: number, initial: number | null = null) {
+  const f = new Forecast(gamma, initial);
+  for (const move of moves) f.append(move);
+  const { values, expected, surprise, revaluation, overrides } = f;
+  return { values, expected, surprise, revaluation, overrides };
+}
 
 const move = {
   reward: 1,
@@ -42,7 +49,17 @@ test("skipped overrides leave gaps but do not reset earned reward or discount", 
   expect(live.expected).toEqual([null, 4, null, 2.5]);
   expect(live.surprise).toEqual([null, 0, null, 0]);
   expect(live.revaluation).toEqual([null, 0, null, null]);
-  const rescored = reevaluate(path, [[4, 6], [4, 6], [4, 6], [6, 2]], 8, [-1]);
+  const rescored = reevaluate(
+    path,
+    [
+      [4, 6],
+      [4, 6],
+      [4, 6],
+      [6, 2],
+    ],
+    8,
+    [-1],
+  );
   expect(forecast(rescored, 0.5).values).toEqual([6, 4, 3, 2.5]);
   expect(forecast(rescored, 0.5).surprise).toEqual([null, 0, 0, 0]);
   expect(path[1].estimate).toBeNull();
@@ -66,7 +83,10 @@ test("changing the evaluator is revaluation, not surprise", () => {
 test("empty, terminal, truncated and zero-discount forecasts", () => {
   expect(forecast([], 0.5, 12).values).toEqual([12]);
   expect(forecast([], 0.5).values).toEqual([null]);
-  expect(forecast([{ ...move, override: 0, estimate: null, terminated: true }], 0.5).values).toEqual([null, 1]);
+  expect(forecast([{ ...move, override: 0, estimate: null, terminated: true }], 0.5).values).toEqual([
+    null,
+    1,
+  ]);
   expect(forecast([{ ...move, truncated: true }], 0.5).values).toEqual([6, 4]);
   expect(forecast([move, move], 0).values).toEqual([6, 1, 1]);
   expect(forecast([move, move], 0).surprise).toEqual([null, -3, -0]);
@@ -91,19 +111,11 @@ test("review keeps the actual actions and uses the real truncation successor", (
   expect(() => reevaluate(path, [], 10, [1])).toThrow();
 });
 
-test("forecast geometry uses only actual endpoints and groups candles by sign", () => {
-  const g = forecastGeometry([100, 105, 97, null, 96], [null, 102, 110, null, 96]);
-  expect(g.range).toEqual([95.3, 110.7]);
-  expect(g.positive).toEqual({
-    x: [1 - 0.31, 1 + 0.31, 1 + 0.31, 1 - 0.31, null],
-    y: [102, 102, 105, 105, null],
-  });
-  expect(g.negative.y).toEqual([110, 110, 97, 97, null]);
-});
-
-test("forecast geometry handles empty, flat, and negative paths without forcing zero", () => {
-  expect(forecastGeometry([null], [null]).range).toBeUndefined();
-  expect(forecastGeometry([100], [null]).range).toEqual([99, 101]);
-  expect(forecastGeometry([-100, -90], [null, -95]).range).toEqual([-100.5, -89.5]);
-  expect(forecastGeometry([0], [null]).range).toEqual([-1e-6, 1e-6]);
+test("the first actual choice replaces the provisional forecast even when estimates are missing", () => {
+  const f = new Forecast(0.5, 100);
+  f.append({ ...move, override: 0, estimate: null });
+  expect(f.values).toEqual([null, null]);
+  f.append(move);
+  expect(f.expected).toEqual([null, null, 3]);
+  expect(f.values).toEqual([null, null, 3]);
 });

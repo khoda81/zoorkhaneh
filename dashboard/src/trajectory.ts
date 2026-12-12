@@ -25,61 +25,44 @@ export function residual(move: Move, gamma: number) {
 // Each edge is evaluated with one model and latent. The line uses the
 // post-edge forecast; its candle starts at the chosen-action forecast.
 // Rewards and discount time continue even when an estimate is skipped.
-export function forecast(moves: Move[], gamma: number, initial: number | null = null) {
-  const values: (number | null)[] = [moves.length
-    ? moves[0].estimate === null ? null : moves[0].estimate.q + moves[0].estimate.gap
-    : initial];
-  const expected: (number | null)[] = [null];
-  const surprise: (number | null)[] = [null];
-  const revaluation: (number | null)[] = [null];
-  const overrides: number[] = [];
-  let earned = 0;
-  let weight = 1;
-  for (const move of moves) {
-    const e = move.estimate;
-    const before = values.at(-1) ?? null;
-    const chosen = e === null ? null : earned + weight * e.q;
-    const revision = e === null || before === null ? null : earned + weight * (e.q + e.gap) - before;
-    earned += weight * move.reward;
-    const nextWeight = weight * gamma;
-    const after = move.terminated || nextWeight === 0
-      ? earned : e === null ? null : earned + nextWeight * e.bootstrap;
-    if (move.override !== null && after !== null) overrides.push(values.length);
-    values.push(after);
-    expected.push(chosen);
-    surprise.push(e === null ? null : weight * residual(move, gamma)!);
-    revaluation.push(revision);
-    weight = nextWeight;
-  }
-  return { values, expected, surprise, revaluation, overrides };
-}
+export class Forecast {
+  readonly values: (number | null)[];
+  readonly expected: (number | null)[] = [null];
+  readonly surprise: (number | null)[] = [null];
+  readonly revaluation: (number | null)[] = [null];
+  readonly overrides: number[] = [];
+  private earned = 0;
+  private weight = 1;
 
-// Batch the rectangles by sign rather than rendering one SVG bar per step.
-// Coordinates are in data units, so candle area remains proportional to TD.
-export function forecastGeometry(values: (number | null)[], expected: (number | null)[]) {
-  const positive = { x: [] as (number | null)[], y: [] as (number | null)[] };
-  const negative = { x: [] as (number | null)[], y: [] as (number | null)[] };
-  let min = Infinity;
-  let max = -Infinity;
-  for (let i = 0; i < values.length; i++) {
-    const after = values[i];
-    const before = expected[i];
-    if (after !== null) {
-      min = Math.min(min, after);
-      max = Math.max(max, after);
-    }
-    if (before === null || after === null) continue;
-    min = Math.min(min, before);
-    max = Math.max(max, before);
-    if (before === after) continue;
-    const candle = after > before ? positive : negative;
-    candle.x.push(i - 0.31, i + 0.31, i + 0.31, i - 0.31, null);
-    candle.y.push(before, before, after, after, null);
+  constructor(
+    private readonly gamma: number,
+    initial: number | null = null,
+  ) {
+    this.values = [initial];
   }
-  const span = max - min;
-  const pad = span > 0 ? 0.05 * span : Math.max(1e-6, Math.abs(min) * 0.01);
-  const range = min <= max ? [min - pad, max + pad] : undefined;
-  return { positive, negative, range };
+
+  append(move: Move) {
+    const e = move.estimate;
+    if (this.values.length === 1) this.values[0] = e === null ? null : e.q + e.gap;
+    const before = this.values.at(-1) ?? null;
+    const chosen = e === null ? null : this.earned + this.weight * e.q;
+    const revision =
+      e === null || before === null ? null : this.earned + this.weight * (e.q + e.gap) - before;
+    this.earned += this.weight * move.reward;
+    const nextWeight = this.weight * this.gamma;
+    const after =
+      move.terminated || nextWeight === 0
+        ? this.earned
+        : e === null
+          ? null
+          : this.earned + nextWeight * e.bootstrap;
+    if (move.override !== null && after !== null) this.overrides.push(this.values.length);
+    this.values.push(after);
+    this.expected.push(chosen);
+    this.surprise.push(e === null ? null : this.weight * residual(move, this.gamma)!);
+    this.revaluation.push(revision);
+    this.weight = nextWeight;
+  }
 }
 
 export function reevaluate(moves: Move[], values: number[][], version: number, z: number[]): Move[] {

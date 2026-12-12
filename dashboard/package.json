@@ -3,14 +3,16 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun --hot --port 8090 ./index.html",
-    "build": "bun build ./index.html --outdir=dist --minify",
+    "dev": "bun run worker && bun --hot --port 8090 ./index.html",
+    "build": "bun run worker && bun build ./index.html --outdir=dist --minify",
     "generate": "uv run --no-sync --project .. python -m scripts.control_bindings",
     "check": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "worker": "bun build ./src/forecast.worker.ts --minify --outfile=dist/forecast.worker.js"
   },
   "dependencies": {
     "@qbar/qbar": "0.4.1",
+    "chart.js": "4.6.3",
     "lucide": "1.24.0",
     "plotly.js-basic-dist-min": "4.1.2",
     "spacetimedb": "2.17.0"

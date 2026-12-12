@@ -1,13 +1,25 @@
 import "./player.css";
 import { decimalTicks } from "@qbar/qbar";
 import { defineQDial, defineQSlider, type QDialElement, type QSliderElement } from "@qbar/qbar/element";
-import { Bot, User, FastForward, Play, Pause, StepForward, RotateCcw, createElement } from "lucide";
-import Plotly from "plotly.js-basic-dist-min";
+import {
+  Bot,
+  User,
+  FastForward,
+  Play,
+  Pause,
+  StepForward,
+  RotateCcw,
+  RefreshCw,
+  createElement,
+} from "lucide";
+import { episodeChart } from "./episode-chart";
 import { normalQuantile } from "./normal";
-import { forecast, forecastGeometry, maximum, reevaluate, residual, type Move } from "./trajectory";
+import { maximum, reevaluate, residual, type Move } from "./trajectory";
 
 defineQSlider();
 defineQDial();
+
+type RenderMode = "paused" | "play" | "turbo";
 
 interface Welcome {
   env: string;
@@ -16,7 +28,10 @@ interface Welcome {
   limitCeiling: number | null;
   gamma: number;
   fps: number;
-  rate: number | "inf";
+  rate: number;
+  renderMode: RenderMode;
+  vsync: boolean;
+  refreshSeconds: number;
   actions: number;
   keys: Record<string, number>;
   recording: string;
@@ -50,7 +65,7 @@ type Command =
   | { op: "limit"; steps: number | null }
   | { op: "mode"; mode: string }
   | { op: "pin"; index: number; value: number }
-  | { op: "review" | "poll" };
+  | { op: "review" | "poll" | "refresh" };
 
 const el = (id: string) => document.getElementById(id)!;
 const field = (id: string) => el(id) as HTMLInputElement;
@@ -63,13 +78,13 @@ const context = canvas.getContext("2d", { alpha: false })!;
 const decoder = new TextDecoder();
 const mint = "#60e6bc",
   gold = "#ffdb69",
-  muted = "#a4b2c7",
-  red = "#f87171";
+  muted = "#a4b2c7";
 const play = createElement(Play);
 const pause = createElement(Pause);
 el("single").append(createElement(StepForward));
 el("turbo").append(createElement(FastForward));
 el("reset").append(createElement(RotateCcw));
+el("refresh").append(createElement(RefreshCw));
 const bot = createElement(Bot, { "aria-label": "Agent" }).outerHTML;
 const user = createElement(User, { "aria-label": "Human" }).outerHTML;
 function picks(agent: number | null, human: number | null) {
@@ -90,7 +105,8 @@ const devices = el("device") as HTMLSelectElement;
 const dial = el("gap") as QDialElement;
 // Signed gap Q - max Q increases to the right. At p = 1/2 it equals
 // the dial value. Keep the two drag endpoints finite and strictly negative.
-dial.track = (center) => (p) => -center * Math.log2(Math.max(1e-6, Math.min(1 - 1e-6, p)));
+dial.track = (center) => (p) =>
+  -center * Math.log2(Math.max(Number.EPSILON, Math.min(1 - Number.EPSILON, p)));
 dial.scale = decimalTicks();
 dial.format = (value) => format(-value);
 dial.oninput = () => {
@@ -105,14 +121,22 @@ let info: Welcome;
 let state: State | undefined;
 let moves: Move[] = [];
 let review: Move[] | undefined;
-let rate = 0;
-let savedRate = 0;
+const fps = el("fps") as QDialElement;
+// Exponential with the selected FPS as its median. QDial requires finite
+// drag endpoints, so use the full positive range of JS numbers.
+fps.track = (median) => (p) =>
+  Math.max(Number.MIN_VALUE, Math.min(Number.MAX_VALUE, median * (-Math.log1p(-p) / Math.LN2)));
+fps.scale = decimalTicks();
+const policy = el("policy") as HTMLSelectElement;
+const interval = field("interval");
+let mode: RenderMode | "hold" = "paused";
 let busy = false;
 let nextAt = 0;
+let nextPolicy = Infinity;
 let timer: number | undefined;
+let animation: number | undefined;
 let sent = 0;
-let drawing = false;
-let dirty = false;
+let graph: ReturnType<typeof episodeChart> | undefined;
 let binding: number | null = null;
 let autoGap = true;
 const pending: Command[] = [];
@@ -133,33 +157,48 @@ function override() {
 }
 
 function controls() {
-  const icon = rate === 0 ? play : pause;
+  const stopped = !!state?.done && !field("auto-reset").checked;
+  for (const id of ["single", "play", "turbo"]) field(id).disabled = stopped;
+  const icon = mode === "paused" ? play : pause;
   if (el("play").firstChild !== icon) {
-    const label = rate === 0 ? "Play" : "Pause";
+    const label = mode === "paused" ? "Play" : "Pause";
     el("play").replaceChildren(icon);
     el("play").setAttribute("aria-label", label);
     el("play").title = label + " · Space";
   }
   text("status", state?.done ? (moves.at(-1)?.terminated ? "Terminal" : "Truncated") : "");
-  if (document.activeElement !== field("fps") && field("fps").valueAsNumber !== rate)
-    field("fps").value = rate === Infinity ? "" : String(rate);
-  field("fps").placeholder = rate === Infinity ? "∞" : "0";
-  el("turbo").setAttribute("aria-pressed", String(rate === Infinity));
+  el("turbo").setAttribute("aria-pressed", String(mode === "turbo"));
   text("review", review ? "Back to live" : "Re-evaluate");
   field("review").title = state?.retained
     ? "Re-evaluate using the current policy and z"
     : "Enable Keep from reset, then reset";
-  field("review").disabled = !state?.retained || !moves.length || rate !== 0;
+  field("review").disabled = !state?.retained || !moves.length || mode !== "paused";
   el("record").classList.toggle("active", field("record").value !== "off");
 }
 
-function updateRate(value: number) {
-  rate = value;
-  if (rate === 0) tap = null;
-  if (0 < rate && rate !== Infinity) savedRate = rate;
+function setMode(value: typeof mode) {
+  mode = state?.done && !field("auto-reset").checked ? "paused" : value;
+  if (mode === "paused") tap = null;
+  nextAt = 0;
   controls();
+  schedule();
+}
+
+function markRate(id: string, rate: number) {
+  const p = -Math.expm1(-Math.LN2 * (rate / fps.value!));
+  el(id).style.left = p * 100 + "%";
+}
+
+function showSpeed() {
+  markRate("native-fps", info.fps);
+  if (state?.renderMs !== undefined) markRate("render-fps", 1000 / state.renderMs);
   nextAt = 0;
   schedule();
+}
+
+function resetSpeed() {
+  fps.value = info.fps;
+  showSpeed();
 }
 
 function latents(s: State) {
@@ -216,7 +255,7 @@ function actions() {
     for (let i = 0; i < info.actions; i++) {
       const b = document.createElement("button");
       b.onclick = () => {
-        updateRate(0);
+        setMode("paused");
         binding = i;
         actions();
       };
@@ -240,7 +279,7 @@ function actions() {
     pin.style.left = p * 100 + "%";
     pin.style.color = color;
     pin.style.setProperty("--tint", color);
-    b.title = "Action " + i + " · Q " + q[i] + " · Gap " + format(gap);
+    b.title = "Q " + format(q[i]) + " · Gap " + format(gap) + " · Click to rebind";
     pin.innerHTML = "<b>" + i + "</b><i></i>";
     pins.push({ x: pos, node: pin });
   }
@@ -268,130 +307,18 @@ function metrics() {
   el("prior").innerHTML = last ? picks(estimate?.agent ?? null, last.override) : "—";
   text("td", format(last ? residual(last, info.gamma) : null));
   text("action-gap", format(estimate?.gap ?? null));
-  el("prior").title = last
-    ? "v" +
-      last.version +
-      " · z " +
-      last.z.map(format).join(", ") +
-      " · Reward " +
-      last.reward +
-      " · Q " +
-      format(estimate?.q ?? null) +
-      " · Bootstrap " +
-      format(estimate?.bootstrap ?? null)
-    : "";
+  el("prior").title = last ? "Reward " + format(last.reward) + " · Q " + format(estimate?.q ?? null) : "";
 }
 
-async function plot() {
-  if (!dirty || drawing || !state || el("player").hidden) return;
-  drawing = true;
-  dirty = false;
-  const path = review ?? moves;
+function replacePlot() {
+  if (!state) return;
+  graph ??= episodeChart(el("graph") as HTMLCanvasElement, (status) => {
+    if (!review) text("analysis", status);
+  });
   const initial = state.q?.length ? Math.max(...state.q) : null;
-  const { values, expected, surprise, revaluation, overrides } = forecast(path, info.gamma, initial);
-  const x = values.map((_, i) => i);
-  const { positive, negative, range } = forecastGeometry(values, expected);
-  const labels = [
-    "Reset",
-    ...path.map(
-      (m, t) =>
-        "v" +
-        m.version +
-        " · z " +
-        m.z.map(format).join(", ") +
-        "<br>Reward " +
-        m.reward +
-        " · Gap " +
-        format(m.estimate?.gap ?? null) +
-        "<br>Q " +
-        format(m.estimate?.q ?? null) +
-        " · Bootstrap " +
-        format(m.estimate?.bootstrap ?? null) +
-        "<br>Chosen forecast " + format(expected[t + 1]) +
-        " · Surprise " + format(surprise[t + 1]) +
-        "<br>Revaluation " + format(revaluation[t + 1]),
-    ),
-  ];
-  const axis = { gridcolor: "#293343", zerolinecolor: "#66758a", tickfont: { color: muted } };
-  text(
-    "analysis",
-    review
-      ? "Re-evaluated · v" + path[0].version + " · z " + path[0].z.map(format).join(", ")
-      : path.some((m) => !m.estimate)
-        ? "Live · missing estimates"
-        : revaluation.some((r) => r !== null && Math.abs(r) > 1e-6)
-          ? "Live · includes revaluation"
-          : "Live",
-  );
-  try {
-    await Plotly.react(
-      "graph",
-      [
-        ...([{ data: positive, color: mint }, { data: negative, color: red }]).map(({ data, color }) => ({
-          ...data,
-          type: "scatter",
-          mode: "lines",
-          connectgaps: false,
-          fill: "toself",
-          fillcolor: color,
-          line: { width: 0 },
-          opacity: 0.65,
-          hoverinfo: "skip",
-        })),
-        {
-          x,
-          y: values,
-          type: "scatter",
-          mode: "lines",
-          marker: { size: 4, color: muted },
-          name: "Forecast",
-          line: { color: muted, width: 2.5 },
-          customdata: labels,
-          hovertemplate: "Forecast %{y:.6~g}<br>%{customdata}<extra></extra>",
-        },
-        {
-          x,
-          y: values.map((v, i) => (values[i - 1] == null && values[i + 1] == null) ? v : null),
-          type: "scatter",
-          mode: "markers",
-          marker: { size: 4, color: muted },
-          hoverinfo: "skip",
-        },
-        {
-          x: overrides,
-          y: overrides.map((i) => values[i]),
-          type: "scatter",
-          mode: "markers",
-          name: "Override",
-          marker: { size: 10, symbol: "diamond", color: gold },
-        },
-      ],
-      {
-        showlegend: false,
-        hovermode: "x unified",
-        hoverlabel: { bgcolor: "#242d3c", font: { color: "#f4f6fb" } },
-        margin: { l: 65, r: 24, b: 46, t: 22 },
-        font: { family: "system-ui", size: 12, color: muted },
-        plot_bgcolor: "#191f2a",
-        paper_bgcolor: "#191f2a",
-        uirevision: String(state.episode),
-        xaxis: {
-          ...axis,
-          title: { text: "Completed steps", standoff: 7 },
-          nticks: 11,
-          dtick: path.length < 10 ? 1 : undefined,
-          range: path.length ? undefined : [0, 1],
-        },
-        yaxis: { ...axis, title: { text: "Forecasted return", standoff: 5 }, rangemode: "normal", range, autorange: !range },
-      },
-      { responsive: true, displayModeBar: false, displaylogo: false },
-    );
-  } finally {
-    drawing = false;
-  }
+  graph.replace(info.gamma, initial, review ?? moves);
+  if (review) text("analysis", "Re-evaluated · v" + review[0].version);
 }
-// Keep the expensive Plotly layout off the control and frame path.
-window.setInterval(plot, 250);
 
 function send(c: Command) {
   if (socket?.readyState !== WebSocket.OPEN) return;
@@ -403,27 +330,63 @@ function send(c: Command) {
   schedule();
 }
 
-function schedule() {
+function schedule(frameTime?: number) {
   clearTimeout(timer);
+  if (animation !== undefined) cancelAnimationFrame(animation);
+  animation = undefined;
   if (busy || socket?.readyState !== WebSocket.OPEN || el("player").hidden || document.hidden) return;
   const now = performance.now();
-  if (pending.length === 0 && (rate === 0 || now < nextAt)) {
-    timer = window.setTimeout(
-      () => (rate === 0 ? send({ op: "poll" }) : schedule()),
-      rate === 0 ? 500 : Math.ceil(nextAt - now),
-    );
+  const due = mode !== "paused" && nextAt <= (frameTime ?? now);
+  const vsync = field("vsync").checked;
+  let c = pending.shift();
+  if (!c && due && (!vsync || frameTime !== undefined)) c = step(override() ?? tap);
+  if (!c && nextPolicy <= now) c = { op: "poll" };
+  if (!c) {
+    if (mode !== "paused" && vsync) animation = requestAnimationFrame(schedule);
+    else {
+      const wake = Math.min(mode === "paused" ? Infinity : nextAt, nextPolicy);
+      // Browser timeout delays are signed 32-bit milliseconds.
+      if (Number.isFinite(wake))
+        timer = window.setTimeout(() => schedule(), Math.min(2 ** 31 - 1, Math.ceil(wake - now)));
+    }
     return;
   }
-  let c: Command = pending.shift() ?? step(override() ?? tap);
   if (c.op === "step") {
     tap = null;
-    if (state?.done) c = reset();
-    // A slow frame can borrow the next frame's slack, never build a backlog.
-    if (rate !== 0) nextAt = Math.max(now, (nextAt || now) + 1000 / rate);
+    if (state?.done) {
+      if (!field("auto-reset").checked) return setMode("paused");
+      c = reset();
+    }
+    if (mode !== "paused") {
+      const t = frameTime ?? now;
+      nextAt = mode === "turbo" ? 0 : Math.max(t, (nextAt || t) + 1000 / fps.value!);
+    }
+  }
+  let update = policy.value === "timed" ? "live" : "hold";
+  if (c.op !== "review") {
+    if (
+      c.op === "refresh" ||
+      (c.op === "reset" && ["episode", "step"].includes(policy.value)) ||
+      (c.op === "step" && policy.value === "step")
+    )
+      update = "refresh";
+    else if (nextPolicy <= now) update = mode === "paused" ? "refresh" : "prefetch";
+    if (update === "prefetch" || update === "refresh") schedulePolicy(now);
   }
   busy = true;
   sent = now;
-  socket.send(JSON.stringify({ ...c, preview: field("preview").checked }));
+  socket.send(
+    JSON.stringify({
+      ...c,
+      op: c.op === "refresh" ? "poll" : c.op,
+      policy: info.renderMode ? update : undefined,
+      preview: field("preview").checked,
+    }),
+  );
+}
+
+function schedulePolicy(now: number) {
+  nextPolicy = policy.value === "timed" ? now + 1000 * Number(interval.defaultValue) : Infinity;
 }
 
 function step(action: number | null): Command {
@@ -446,9 +409,15 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
     limit.title =
       "Truncate on the next step at or beyond this limit. Clear to restore " +
       (info.defaultLimit == null ? "no limit" : info.defaultLimit + " steps");
-    savedRate = info.fps;
-    rate = el("player").hidden || document.hidden ? 0 : info.rate === "inf" ? Infinity : info.rate;
-    if (0 < rate && rate !== Infinity) savedRate = rate;
+    mode = el("player").hidden || document.hidden ? "paused" : (info.renderMode ?? "play");
+    fps.value = info.rate;
+    field("vsync").checked = info.vsync;
+    el("policy-controls").hidden = !info.renderMode;
+    policy.value = "timed";
+    interval.value = interval.defaultValue = String(info.refreshSeconds ?? 1);
+    el("seconds").hidden = false;
+    schedulePolicy(performance.now());
+    showSpeed();
     bindings = new Map(Object.entries(info.keys).map(([k, a]) => [k.toLowerCase().replaceAll(" ", ""), a]));
     text("game", info.env.split(":").at(-1)!);
     el("game").title = info.env;
@@ -481,6 +450,8 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
     context.drawImage(bitmap, 0, 0);
     bitmap.close();
     const painted = performance.now();
+    markRate("render-fps", 1000 / s.renderMs!);
+    el("render-fps").hidden = false;
     el("player-timing").title =
       "Render " + s.renderMs!.toFixed(2) + " ms · JPEG " + s.encodeMs!.toFixed(2) + " ms";
     text(
@@ -493,27 +464,29 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
         " KiB",
     );
   }
-  if (!state || s.episode !== state.episode) {
-    moves = [];
-    review = undefined;
-    dirty = true;
-  }
-  if (review && state && (s.mode !== state.mode || s.z.some((v, i) => state?.z[i] !== v))) {
-    review = undefined;
-    dirty = true;
-  }
-  if (!moves.length && (state?.q?.length ? Math.max(...state.q) : null) !==
-      (s.q?.length ? Math.max(...s.q) : null)) dirty = true;
+  // Policy and control responses have no new video frame.
+  s.renderMs ??= state?.renderMs;
+  const resetPath = !state || s.episode !== state.episode;
+  const latentChanged = state && (s.mode !== state.mode || s.z.some((v, i) => state?.z[i] !== v));
+  const initialChanged =
+    !s.step && state?.q?.reduce((a, b) => Math.max(a, b)) !== s.q?.reduce((a, b) => Math.max(a, b));
   state = s;
+  if (resetPath) moves = [];
+  if (resetPath || initialChanged || (review && (latentChanged || s.move))) {
+    review = undefined;
+    replacePlot();
+  }
   if (s.move) {
     moves.push(s.move);
-    if (s.done && s.retained) updateRate(0);
-    review = undefined;
-    dirty = true;
+    graph!.append(s.move);
+    if (s.done && !field("auto-reset").checked) {
+      held.delete("enter");
+      setMode("paused");
+    }
   }
   if (s.review) {
     review = reevaluate(moves, s.review, s.version, s.z);
-    dirty = true;
+    replacePlot();
   }
   text("version", "Policy v" + s.version);
   if (s.device) devices.value = s.device;
@@ -541,14 +514,14 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
   schedule();
 }
 
-function clearInput() {
+function clearInput(pausePlayback = true) {
   held.clear();
   binding = null;
   tap = null;
-  pending.length = 0;
+  if (pausePlayback) pending.length = 0;
   if (state) {
     actions();
-    updateRate(0);
+    if (pausePlayback || mode === "hold") setMode("paused");
   }
 }
 
@@ -583,16 +556,16 @@ function connect() {
 }
 
 function toggle() {
-  updateRate(rate === 0 ? savedRate : 0);
+  setMode(mode === "paused" ? "play" : "paused");
 }
 function turbo() {
-  updateRate(rate === Infinity ? savedRate : Infinity);
+  setMode(mode === "turbo" ? "play" : "turbo");
 }
 el("connect").onclick = connect;
 el("play").onclick = toggle;
 el("turbo").onclick = turbo;
 el("single").onclick = () => {
-  updateRate(0);
+  setMode("paused");
   send(step(override()));
 };
 el("reset").onclick = () => {
@@ -602,17 +575,46 @@ el("reset").onclick = () => {
 el("review").onclick = () => {
   if (review) {
     review = undefined;
-    dirty = true;
+    replacePlot();
     metrics();
     controls();
   } else if (state?.retained) send({ op: "review" });
 };
 el("preview").onchange = () => send({ op: "poll" });
 el("record").onchange = controls;
-field("fps").onchange = () => {
-  if (field("fps").checkValidity()) updateRate(field("fps").valueAsNumber);
+fps.oninput = showSpeed;
+fps.ondblclick = resetSpeed;
+fps.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Home") return;
+    e.preventDefault();
+    e.stopPropagation();
+    resetSpeed();
+  },
+  { capture: true },
+);
+field("vsync").onchange = () => schedule();
+field("auto-reset").onchange = () => {
+  if (state?.done) setMode("paused");
   else controls();
 };
+policy.onchange = () => {
+  el("seconds").hidden = policy.value !== "timed";
+  schedulePolicy(performance.now());
+  policy.blur();
+  send({ op: policy.value === "timed" ? "refresh" : "poll" });
+};
+interval.onchange = () => {
+  if (!interval.checkValidity() || !(0 < interval.valueAsNumber)) {
+    interval.value = interval.defaultValue;
+    return;
+  }
+  interval.defaultValue = interval.value;
+  schedulePolicy(performance.now());
+  schedule();
+};
+el("refresh").onclick = () => send({ op: "refresh" });
 limit.onchange = () => {
   if (!limit.checkValidity()) {
     limit.reportValidity();
@@ -637,8 +639,15 @@ el("player").addEventListener("click", (e) => {
   if (e.detail && e.target instanceof Element) e.target.closest("button")?.blur();
 });
 window.addEventListener("keydown", (e) => {
-  if (!active() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey || e.repeat) return;
+  if (!active() || e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
   const key = e.key.toLowerCase();
+  if (e.repeat) {
+    if (key === "enter" && held.has(key)) {
+      e.preventDefault();
+      if (mode === "paused") setMode("hold");
+    }
+    return;
+  }
   if (binding !== null) {
     e.preventDefault();
     if (key !== "escape" && ![" ", "enter", "f1", "f2", "f3", "f4", "+"].includes(key)) {
@@ -664,8 +673,12 @@ window.addEventListener("keydown", (e) => {
   )
     return;
   if (key === " ") toggle();
-  else if (key === "enter") send(step(override()));
-  else if (key === "f3") {
+  else if (key === "enter") {
+    if (mode === "paused" && !field("single").disabled) {
+      held.add(key);
+      send(step(override()));
+    }
+  } else if (key === "f3") {
     if (info.devices && !devices.disabled)
       send({ op: "device", device: info.devices[(devices.selectedIndex + 1) % info.devices.length] });
   } else if (key === "f4") turbo();
@@ -677,17 +690,19 @@ window.addEventListener("keydown", (e) => {
     held.add(key);
     const action = override();
     actions();
-    if (rate !== 0) tap = action;
-    else if (action !== null) send(step(action));
+    if (mode !== "paused") tap = action;
+    else if (action !== null && !held.has("enter") && !field("single").disabled) send(step(action));
   } else return;
   e.preventDefault();
 });
 window.addEventListener("keyup", (e) => {
-  if (held.delete(e.key.toLowerCase())) actions();
+  const key = e.key.toLowerCase();
+  if (held.delete(key)) actions();
+  if (key === "enter" && mode === "hold") setMode("paused");
 });
-window.addEventListener("blur", clearInput);
+window.addEventListener("blur", () => clearInput(field("pause-blur").checked));
 document.addEventListener("visibilitychange", () => {
-  if (document.hidden) clearInput();
+  if (document.hidden) clearInput(field("pause-blur").checked);
   else schedule();
 });
 window.addEventListener("pagehide", () => socket?.close());
@@ -698,7 +713,6 @@ export function showPlayer(visible: boolean) {
   }
   if (!socket) connect();
   else if (state) {
-    dirty = true;
     schedule();
   }
 }

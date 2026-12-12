@@ -227,7 +227,9 @@ The trainer does not depend on the collector remaining connected.
 
     curl http://127.0.0.1:8080/policy -o actor.npz
 
-Start the dashboard player with a policy that refreshes once per second.
+Start the dashboard player. Policy refresh defaults to once per second.
+Adjust the interval with `--refresh-seconds` or choose timed, per-step,
+per-reset or manual refresh in the dashboard.
 
     uv run --extra cuda --extra human python -m scripts.play --latent-mode step
 
@@ -244,7 +246,7 @@ Box leaves, and rgb_array rendering.
 Default action bindings are available for the bundled classic-control,
 LunarLander and CarRacing environments. Override them with, for example,
 `--keys '{"a": 1, "d": 2, "w": 3, "s": 4}'` (native integer actions).
-Separate chord keys with `+`. Start paused with `--fps 0`. Recording defaults
+Separate chord keys with `+`. Start paused with `--render-mode paused`. Recording defaults
 to off. Use `--recording overrides` or `--recording all` to enable it at startup.
 
 Policy downloads and experience streaming are independent background workers.

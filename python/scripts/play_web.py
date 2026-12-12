@@ -7,7 +7,6 @@ drawing this one, so stalled or background clients cannot queue stale video.
 import json
 from dataclasses import asdict
 from io import BytesIO
-from math import inf
 from time import perf_counter
 from typing import Annotated, Literal
 
@@ -30,6 +29,7 @@ from zoorkhaneh.config import LatentMode
 class Command(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
     preview: bool
+    policy: Literal["hold", "live", "prefetch", "refresh"] = "hold"
 
 
 class Step(Command):
@@ -95,7 +95,6 @@ def run(ws, player, source, args, env_id, keys, devices):
     if any(count <= a for a in keys.values()):
         raise ValueError("key binding outside action space")
     fps = player.env.metadata.get("render_fps") or 30
-    rate = args.fps if args.fps is not None else fps
     ws.send(
         json.dumps(
             {
@@ -107,7 +106,10 @@ def run(ws, player, source, args, env_id, keys, devices):
                 "actions": count,
                 "gamma": actor.snapshot.snapshot.gamma,
                 "fps": fps,
-                "rate": "inf" if rate == inf else rate,
+                "rate": args.fps if args.fps is not None else fps,
+                "renderMode": args.render_mode,
+                "vsync": args.vsync,
+                "refreshSeconds": args.refresh_seconds,
                 "recording": args.recording,
                 "observationBytes": player.codec.nbytes,
             }
@@ -116,6 +118,8 @@ def run(ws, player, source, args, env_id, keys, devices):
     observations = None
     done = False
     first = True
+    pending = None
+    policy_error = None
     for message in ws:
         cmd = commands.validate_json(message)
         state = {}
@@ -162,8 +166,22 @@ def run(ws, player, source, args, env_id, keys, devices):
             if observations is None:
                 raise ValueError("start an episode with review enabled first")
             state["review"] = actor.review(observations).tolist()
+        elif cmd.policy == "hold":
+            pending = None
         else:
-            state["error"] = player.refresh(source)
+            # Close the displayed decision before switching evaluators.
+            # Timed playback never waits for I/O. Explicit refreshes and
+            # episode boundaries can request a particular snapshot now.
+            if cmd.policy == "refresh":
+                pending = source.request()
+            if pending is not None and (pending.done() or cmd.policy == "refresh"):
+                snapshot, policy_error = pending.result()
+                pending = None
+                if snapshot is not actor.snapshot:
+                    actor.load(snapshot)
+            if cmd.policy == "prefetch" and pending is None:
+                pending = source.request()
+        state["error"] = policy_error
         q, ms = actor.prediction if cmd.preview and not done else (None, None)
         recorder = player.recorder
         state.update(
