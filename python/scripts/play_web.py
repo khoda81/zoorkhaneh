@@ -17,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     NonNegativeInt,
+    PositiveInt,
     TypeAdapter,
     ValidationError,
 )
@@ -47,6 +48,11 @@ class SetDevice(Command):
     device: str
 
 
+class SetLimit(Command):
+    op: Literal["limit"]
+    steps: PositiveInt | None
+
+
 class Pin(Command):
     op: Literal["pin"]
     index: NonNegativeInt
@@ -64,7 +70,8 @@ class Inspect(Command):
 
 commands = TypeAdapter(
     Annotated[
-        Step | Mode | SetDevice | Pin | Reset | Inspect, Field(discriminator="op")
+        Step | Mode | SetDevice | SetLimit | Pin | Reset | Inspect,
+        Field(discriminator="op"),
     ]
 )
 
@@ -94,6 +101,8 @@ def run(ws, player, source, args, env_id, keys, devices):
             {
                 "env": env_id,
                 "devices": list(devices),
+                "defaultLimit": player.default_limit,
+                "limitCeiling": player.limit_ceiling,
                 "keys": keys,
                 "actions": count,
                 "gamma": actor.snapshot.snapshot.gamma,
@@ -134,6 +143,8 @@ def run(ws, player, source, args, env_id, keys, devices):
             if cmd.device not in devices:
                 raise ValueError("unavailable inference device")
             actor.move(devices[cmd.device])
+        elif isinstance(cmd, SetLimit):
+            player.set_limit(cmd.steps)
         elif isinstance(cmd, Reset):
             player.reset()
             done = False
@@ -165,6 +176,7 @@ def run(ws, player, source, args, env_id, keys, devices):
             score=player.score,
             episode=player.episode,
             step=player.steps,
+            limit=player.limit,
             done=done,
             recorder=recorder.status,
             dropped=recorder.dropped + recorder.failed,

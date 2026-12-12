@@ -146,6 +146,13 @@ image. Training, recording and re-evaluation use the original observations.
 - <kbd>Space</kbd> toggles playback. <kbd>Enter</kbd> advances one step.
   Set a fractional FPS, zero to pause, or use <kbd>F4</kbd> for uncapped
   playback (`--fps inf`). The default is the environment's render rate.
+- The bar above the episode statistics shows progress toward the step limit.
+  Edit the number after the slash under **Step** and press <kbd>Enter</kbd>.
+  Clear it to restore the environment default. With no known limit, the bar
+  stays hidden until you set one. The limit applies to this tab across resets.
+  If the current step already meets the new limit, the next step truncates the
+  episode. The environment can still end it earlier. Training and other tabs
+  keep their own settings.
 - Press an action key to override, including while paused. Click a binding
   and press a new key, <kbd>Backspace</kbd> to unbind or <kbd>Esc</kbd> to
   cancel. Set initial bindings with `--keys '{"a":0,"d":1,"a+d":2}'`.

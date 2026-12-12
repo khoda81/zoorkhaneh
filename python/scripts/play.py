@@ -137,13 +137,37 @@ class Player:
     """One owner for Gym, its actor, and the ordered recording stream."""
 
     def __init__(self, env, actor, codec, recorder):
-        self.env = env
+        from gymnasium.wrappers import TimeLimit
+
+        # Replace only the outer Gymnasium timeout. Inner task wrappers and
+        # their termination rules still own any earlier end to the episode.
+        self.default_limit = env.spec.max_episode_steps if env.spec else None
+        self.env = env.env if isinstance(env, TimeLimit) else env
+        self.limit_ceiling = self.env.spec.max_episode_steps if self.env.spec else None
+        if self.limit_ceiling is not None and (
+            self.default_limit is None or self.limit_ceiling < self.default_limit
+        ):
+            self.default_limit = self.limit_ceiling
+        self.set_limit(None)
         self.actor = actor
         self.codec = codec
         self.recorder = recorder
         self.episode = 1
         self.steps = 0
         self.score = 0.0
+
+    @property
+    def limit(self):
+        return self._limit
+
+    def set_limit(self, steps: int | None):
+        if steps is None:
+            steps = self.default_limit
+        if steps is not None and (
+            steps < 1 or (self.limit_ceiling is not None and self.limit_ceiling < steps)
+        ):
+            raise ValueError("step limit outside the environment's range")
+        self._limit = steps
 
     def reset(self):
         # Break recording linkage even for a manual reset halfway through a run.
@@ -164,6 +188,8 @@ class Player:
         capture = recording.includes(override is not None)
         previous = self.codec.copy(actor.observation) if capture else None
         raw, r, terminal, truncated, _ = self.env.step(action)
+        if self.limit is not None and self.limit <= self.steps + 1:
+            truncated = True
         reward = float(r)
         successor = self.prepare(raw)
         if capture:

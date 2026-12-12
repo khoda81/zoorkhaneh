@@ -12,6 +12,8 @@ defineQDial();
 interface Welcome {
   env: string;
   devices?: string[];
+  defaultLimit: number | null;
+  limitCeiling: number | null;
   gamma: number;
   fps: number;
   rate: number | "inf";
@@ -24,6 +26,7 @@ interface State {
   device?: string;
   version: number;
   step: number;
+  limit: number | null;
   episode: number;
   score: number;
   done: boolean;
@@ -44,6 +47,7 @@ type Command =
   | { op: "step"; override: number | null; recording: string }
   | { op: "reset"; remember: boolean }
   | { op: "device"; device: string }
+  | { op: "limit"; steps: number | null }
   | { op: "mode"; mode: string }
   | { op: "pin"; index: number; value: number }
   | { op: "review" | "poll" };
@@ -80,6 +84,8 @@ function format(n: number | null) {
   return label.length <= 10 ? label : n.toExponential(4);
 }
 
+const limit = field("limit");
+const progress = el("episode-progress") as HTMLProgressElement;
 const devices = el("device") as HTMLSelectElement;
 const dial = el("gap") as QDialElement;
 // Signed gap Q - max Q increases to the right. At p = 1/2 it equals
@@ -161,9 +167,6 @@ function latents(s: State) {
   if (area.childElementCount !== s.z.length) {
     area.replaceChildren();
     s.z.forEach((_, index) => {
-      const row = document.createElement("div");
-      row.className = "coordinate";
-      const output = document.createElement("output");
       const slider = document.createElement("q-slider") as QSliderElement;
       slider.setAttribute("aria-label", "Latent " + (index + 1));
       slider.orientation = "horizontal";
@@ -173,14 +176,12 @@ function latents(s: State) {
         if (slider.value !== undefined && Number.isFinite(slider.value))
           send({ op: "pin", index, value: slider.value });
       };
-      row.append(output, slider);
-      area.append(row);
+      area.append(slider);
     });
   }
   area.querySelectorAll<QSliderElement>("q-slider").forEach((slider, i) => {
     const z = s.z[i];
-    slider.previousElementSibling!.textContent =
-      (s.z.length === 1 ? "z" : "z" + (i + 1)) + " " + z.toFixed(4);
+    slider.title = "z" + (s.z.length === 1 ? "" : i + 1) + " · " + z.toFixed(4);
     if (!pending.some((c) => c.op === "pin" && c.index === i) && slider.value !== z) slider.value = z;
   });
   document
@@ -206,7 +207,6 @@ function actions() {
     }
   }
   const mid = -dial.value!;
-  text("scale", "½ · " + format(mid));
   const dots = el("dots");
   const width = dots.clientWidth;
   const pins: { x: number; node: HTMLElement }[] = [];
@@ -424,6 +424,10 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
       devices.hidden = false;
       devices.disabled = info.devices.length === 1;
     }
+    limit.max = String(info.limitCeiling ?? Number.MAX_SAFE_INTEGER);
+    limit.title =
+      "Truncate on the next step at or beyond this limit. Clear to restore " +
+      (info.defaultLimit == null ? "no limit" : info.defaultLimit + " steps");
     savedRate = info.fps;
     rate = el("player").hidden || document.hidden ? 0 : info.rate === "inf" ? Infinity : info.rate;
     if (0 < rate && rate !== Infinity) savedRate = rate;
@@ -451,9 +455,10 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
       bitmap.close();
       return;
     }
-    if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+    if (!state || canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
       canvas.width = bitmap.width;
       canvas.height = bitmap.height;
+      el("session").style.setProperty("--frame-ratio", String(bitmap.width / bitmap.height));
     }
     context.drawImage(bitmap, 0, 0);
     bitmap.close();
@@ -494,9 +499,17 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
   if (s.device) devices.value = s.device;
   text("episode", String(s.episode));
   text("step", String(s.step));
+  el("limit-edit").hidden = s.limit === undefined;
+  if (document.activeElement !== limit && limit.value !== String(s.limit ?? ""))
+    limit.value = String(s.limit ?? "");
+  progress.hidden = s.limit == null;
+  if (s.limit != null) {
+    progress.max = s.limit;
+    progress.value = s.step;
+  }
   text("score", format(s.score));
   el("score").title = String(s.score);
-  text("delivery", s.dropped ? s.dropped + " dropped" : "");
+  text("delivery", s.dropped ? s.dropped + " recording steps dropped" : "");
   text("player-error", s.error ?? (s.recorder.startsWith("error:") ? s.recorder : ""));
   el("session").hidden = false;
   el("offline").hidden = true;
@@ -583,6 +596,14 @@ field("fps").onchange = () => {
   if (field("fps").checkValidity()) updateRate(field("fps").valueAsNumber);
   else controls();
 };
+limit.onchange = () => {
+  if (!limit.checkValidity()) {
+    limit.reportValidity();
+    limit.value = String(state?.limit ?? "");
+    return;
+  }
+  send({ op: "limit", steps: limit.value === "" ? null : limit.valueAsNumber });
+};
 devices.onchange = () => {
   send({ op: "device", device: devices.value });
   devices.blur();
@@ -615,6 +636,7 @@ window.addEventListener("keydown", (e) => {
     (e.target instanceof HTMLInputElement && e.target.type === "number") ||
     e.target instanceof HTMLSelectElement
   ) {
+    if (key === "escape" && e.target === limit) limit.value = String(state?.limit ?? "");
     if (key === "enter" || key === "escape") e.target.blur();
     return;
   }

@@ -64,11 +64,16 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
 <button id="single" aria-label="Step" title="Step · Enter"></button>
 <button id="turbo" aria-label="Uncapped" title="Uncapped · F4"></button>
 <label>FPS <input id="fps" min="0" step="any" type="number" required></label>
+<label>Record <select id="record"><option value="off">Off</option><option value="all">All</option><option value="overrides">Overrides</option></select></label>
 <button id="reset" aria-label="Reset" title="Reset episode"></button>
 </div>
 <div class="metrics rule">
+<progress id="episode-progress" aria-label="Episode progress" hidden></progress>
 <div class="metric"><span class="label">Episode</span><output id="episode"></output></div>
-<div class="metric"><span class="label">Step</span><output id="step"></output></div>
+<div class="metric"><span class="label">Step</span>
+<div class="steps"><output id="step"></output>
+<label id="limit-edit" hidden>/ <input id="limit" type="number" min="1" step="1" aria-label="Episode step limit" placeholder="∞"></label></div>
+</div>
 <div class="metric"><span class="label">Return</span><output id="score"></output></div>
 </div>
 </section>
@@ -79,8 +84,7 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
 <div id="latents"></div>
 </div>
 <div class="rule">
-<div class="spread"><div class="flex"><h2>Actions</h2><div class="flex" id="picks"></div></div>
-<output id="scale" class="meta" title="Gap in return units at the center needle. Drag the axis to adjust."></output></div>
+<div class="flex"><h2>Actions</h2><div class="flex" id="picks"></div></div>
 <div class="spectrum">
 <q-dial id="gap" orientation="horizontal" aria-label="Action gap at the center" title="Drag to rescale action gaps"></q-dial>
 <div id="dots"></div>
@@ -96,7 +100,6 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
 </div>
 <div class="spread options">
 <div class="flex">
-<label>Record <select id="record"><option value="off">Off</option><option value="all">All</option><option value="overrides">Overrides</option></select></label>
 <span id="delivery" class="meta" role="status"></span>
 <label title="Disable live Q to skip inference during human steps"><input type="checkbox" id="preview" checked>Live Q</label>
 </div>

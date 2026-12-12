@@ -43,6 +43,7 @@ def player():
     env = SimpleNamespace(
         step=step,
         metadata={},
+        spec=None,
         render=lambda: np.zeros((4, 4, 3), np.uint8),
         reset=lambda: (np.zeros(4, np.float32), {}),
     )
@@ -90,6 +91,46 @@ def test_review_does_not_change_live_decision(player):
     assert z == actor.z and before is actor.prediction
 
 
+def test_limit_replaces_outer_timeout_and_preserves_bootstrap(player):
+    import gymnasium as gym
+
+    with gym.make("CartPole-v1", max_episode_steps=2) as env:
+        player = Player(env, player.actor, player.codec, player.recorder)
+        player.actor.select(LatentMode.CONSTANT)
+        player.reset()
+        assert player.default_limit == player.limit == 2
+        player.set_limit(3)
+        for action in (0, 1, 0):
+            estimate, _, terminal, truncated = player.advance(action, Recording.ALL)
+            assert not terminal and truncated == (player.steps == 3)
+        assert estimate.bootstrap == float(player.actor.prediction[0].max())
+        last = player.recorder.saved[-1]
+        assert last.truncated and not last.terminated and last.link is None
+        np.testing.assert_array_equal(last.next_observation, player.actor.observation)
+        player.reset()
+        assert player.limit == 3
+        player.advance(0, Recording.OFF)
+        player.set_limit(None)
+        assert player.steps == 1 and player.limit == 2
+        assert player.advance(1, Recording.OFF)[3]
+
+
+def test_nested_limit_is_preserved(player):
+    import gymnasium as gym
+
+    with gym.make("CartPole-v1", max_episode_steps=2) as env:
+        wrapped = gym.wrappers.TransformObservation(
+            env, lambda x: x, env.observation_space
+        )
+        player = Player(wrapped, player.actor, player.codec, player.recorder)
+        assert player.limit == player.limit_ceiling == 2
+        with pytest.raises(ValueError):
+            player.set_limit(3)
+        player.set_limit(1)
+        player.reset()
+        assert player.advance(0, Recording.OFF)[3]
+
+
 def test_dashboard_frames_and_paused_edits(player):
     pytest.importorskip("websockets")
     pytest.importorskip("PIL")
@@ -109,6 +150,7 @@ def test_dashboard_frames_and_paused_edits(player):
                 {"op": "reset", "remember": True},
                 {"op": "pin", "index": 0, "value": 0.5},
                 {"op": "device", "device": str(cpu)},
+                {"op": "limit", "steps": 1},
                 {"op": "step", "override": 0, "recording": "off", "preview": False},
                 {"op": "review"},
             ]:
@@ -122,12 +164,15 @@ def test_dashboard_frames_and_paused_edits(player):
     assert json.loads(hello)["gamma"] == 0.9
     states = []
     for packet, has_image in zip(
-        packets, [True, False, False, True, False], strict=True
+        packets, [True, False, False, False, True, False], strict=True
     ):
         end = 4 + int.from_bytes(packet[:4], "little")
         assert packet[end:].startswith(b"\xff\xd8") is has_image
         states.append(json.loads(packet[4:end]))
-    initial, pin, switched, step, review = states
+    initial, pin, switched, limited, step, review = states
+    assert initial["limit"] is None
+    assert limited["limit"] == 1 and limited["step"] == 0
+    assert step["done"] and step["move"]["truncated"] and not step["move"]["terminated"]
     assert switched["device"] == str(cpu) and switched["step"] == 0
     assert switched["z"] == pin["z"] and switched["q"] == pin["q"]
     assert pin["step"] == 0 and pin["q"] != initial["q"] and pin["mode"] == "constant"
