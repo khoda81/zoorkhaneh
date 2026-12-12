@@ -25,7 +25,7 @@ This is a fully observed variant, not the default partially observed benchmark.
 
 ```sh
 env PYTHONPATH="$PWD" uv run --with minigrid --extra human --extra cuda \
-  python -m scripts.play --sample \
+  python -m scripts.play --latent-mode step \
   --keys '{"a":0,"d":1,"w":2,"q":3,"s":4,"e":5,"x":6}'
 ```
 

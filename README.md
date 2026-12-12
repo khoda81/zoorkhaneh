@@ -116,17 +116,40 @@ As with module-based models, only use trusted actor snapshots.
 
     uv run --extra human python -m scripts.play --actor-path actor.npz
 
-By default the player samples one Gaussian latent per episode
-(`--latent-per-episode`). Use `--sample` for a fresh latent each step.
-The player starts on CPU by default
-and hot-reloads complete snapshots on a background thread.
+Choose `--latent-mode episode` (default), `step`, or `constant`. Episode draws
+a standard normal $z$ at reset. Step draws for each decision, including human
+overrides. Constant starts at zero or freezes the current draw when selected
+in the player. Switching to a sampling mode draws immediately. Use the buttons
+or <kbd>F5</kbd> to change mode.
 
-Mapped keys override the policy without inference. Space toggles simulation
-pause; while paused, an action key advances one human-controlled step and
-Enter advances a step (hold to run, with human overrides still active). F1
-toggles recording all experience, F2 toggles recording only human overrides,
-F3 cycles CPU/GPU devices, F4 toggles uncapped speed, and Esc exits. Recording defaults to off. The player owns its Pygame window and HUD
-using the environment’s rgb_array rendering. See the control README for details.
+Drag the slider to pin a value. Position is the Gaussian percentile $p$,
+so $z = \Phi^{-1}(p)$ and the center is zero. <kbd>F6</kbd> and <kbd>F7</kbd>
+adjust by 0.1 percentile point. Custom action bindings take priority over
+these three shortcuts. For vector latents, click the coordinate counter to
+choose which component to edit. Pinning freezes the entire vector.
+
+**Action returns** shows the current observation's $Q(s,a,z)$ and gap
+$g_a = \max_b Q(s,b,z) - Q(s,a,z)$. Each marker sits at $m/(m+g_a)$, with the
+best action on the right. The midpoint $m$ starts at the median positive gap
+on the first frame with any separation. It stays fixed until you halve or
+double it with the minus or plus button. Scroll for additional actions.
+
+**Last move** uses the actual action, its original weights and latent, and
+the real successor before any reset. The bootstrap is zero at termination
+and the successor maximum otherwise, including at truncation. Pass the
+training discount with `--gamma` to see the sampled TD residual
+$r + \gamma \, \mathrm{bootstrap} - Q(s,a,z)$. Snapshots omit the discount.
+The first decision has no previous transition. After a reset, the last move
+is labeled terminal or truncated. Step mode needs a second evaluation of
+nonterminal successors for the next draw.
+
+The player starts on CPU and refreshes snapshots in the background. Mapped
+keys override the policy while keeping the Q display live. <kbd>Space</kbd>
+pauses or resumes. While paused, press an action key for a human step or
+<kbd>Enter</kbd> for a policy step. Hold <kbd>Enter</kbd> to run with overrides.
+<kbd>F1</kbd> records all experience and <kbd>F2</kbd> records only overrides.
+Press the active recording key to stop. Recording starts off. <kbd>F3</kbd>
+cycles devices, <kbd>F4</kbd> toggles turbo and <kbd>Esc</kbd> exits.
 
 The native runtime currently supports actor-only snapshots (weights-only warm
 starts). Replay persistence is not implemented. Full learner checkpoints, optimizer-state

@@ -225,10 +225,12 @@ The trainer does not depend on the collector remaining connected.
 
 Watch the current live policy directly (refreshes once per second):
 
-    uv run --extra cuda --extra human python -m scripts.play --sample
+    uv run --extra cuda --extra human python -m scripts.play --latent-mode step
 
 Use --actor-path actor.npz to watch a local snapshot instead, or --policy-url
-for a nondefault trainer. Omit --sample to draw one latent per episode.
+for a nondefault trainer. The default is `--latent-mode episode`.
+See [player controls](../../README.md#interactive-player-and-persistence) for
+constant latents, the action return plot and the optional `--gamma` readout.
 
 The player replaces view.py and record.py. It requires a policy (live or local),
 a zero-based discrete action space, Box or nested Dict/Tuple observations with
