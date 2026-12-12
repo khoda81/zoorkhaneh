@@ -261,11 +261,11 @@ def main():
                 actor.load(snapshot)
             advance, override = controls.step()
             if advance:
-                capture = recording.includes(override is not None)
+                choice = actor.choose(override)
+                capture = recording.includes(choice.override is not None)
                 # Own the pre-step observation even if the environment reuses its arrays.
                 previous = codec.copy(obs) if capture else None
-                action = actor.choose(override)
-                raw, reward, terminated, truncated, _ = env.step(action)
+                raw, reward, terminated, truncated, _ = env.step(choice.action)
                 obs = prepare(raw)
                 reward = float(reward)
                 score += reward
@@ -275,15 +275,13 @@ def main():
                             index,
                             previous,
                             codec.copy(obs),
-                            action,
+                            choice.action,
                             reward,
                             bool(terminated),
                             bool(truncated),
                         )
                     )
-                last_move = actor.finish(
-                    action, override is not None, reward, obs, terminated, truncated
-                )
+                last_move = actor.finish(choice, reward, obs, terminated, truncated)
                 index += 1
                 if terminated or truncated:
                     last_return = score

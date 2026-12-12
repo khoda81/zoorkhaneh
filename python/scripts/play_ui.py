@@ -5,6 +5,7 @@ from math import isfinite
 from statistics import NormalDist, median
 
 import pygame as pg
+from zoorkhaneh.collectors.decision import Choice
 from zoorkhaneh.collectors.player import Recording
 from zoorkhaneh.config import LatentMode
 
@@ -16,6 +17,7 @@ TEXT = "#f4f6fb"
 MINT = "#60e6bc"
 VIOLET = "#b5a4ff"
 AMBER = "#ffca78"
+YELLOW = "#ffdb69"
 RED = "#ff848c"
 NORMAL = NormalDist()
 
@@ -52,6 +54,14 @@ def load_icon(path):
 def quantile(pixel, width):
     # The outermost pixel centers are finite, even when dragging past an end.
     return NORMAL.inv_cdf(min(width - 0.5, max(0.5, pixel)) / width)
+
+
+def action_color(choice: Choice, action: int):
+    if action == choice.override:
+        return MINT
+    if action == choice.agent:
+        return YELLOW
+    return None
 
 
 def number(value):
@@ -358,33 +368,54 @@ class HUD:
         pg.draw.circle(self.canvas, VIOLET, (thumb, y), 9)
         pg.draw.circle(self.canvas, BG, (thumb, y), 4)
 
-    def actions(self, values, mapping, x, width, divider, bottom):
-        best = int(values.argmax())
-        gaps = float(values[best]) - values.astype(float)
+    def picks(self, choice, x, y):
+        color = action_color(choice, choice.agent)
+        self.icon("actor", x, y, color)
+        self.text(x + 15, y, str(choice.agent), color, self.mono)
+        if choice.override is not None:
+            self.icon("human", x + 47, y, MINT)
+            self.text(x + 61, y, str(choice.override), MINT, self.mono)
+
+    def actions(self, values, choice, mapping, x, width, divider, bottom):
+        gaps = float(values[choice.agent]) - values.astype(float)
         if self.scale is None and gaps.any():
             self.scale = float(median(gaps[gaps != 0]))
         scale = self.scale or 1
         right = x + width
+        key_left, q_right = x + 81, right - 120
         y = divider + 31
-        self.icon("actions", x + 10, y, MINT)
+        self.icon("actions", x + 10, y)
         self.text(x + 30, y, "Actions", font=self.title)
-        self.text(right - 132, y, "Q", MUTED, self.body, "right")
+        self.text(q_right, y, "Q", MUTED, self.body, "right")
         self.text(right, y, "Gap", MUTED, self.body, "right")
         top = y + 20
         available = bottom - top - 65
         count = min(len(values), available // 31)
         self.offset = min(self.offset, len(values) - count)
+        if count < len(values):
+            self.picks(choice, x + 125, y)
+            self.text(
+                x,
+                bottom - 53,
+                f"{self.offset + 1}–{self.offset + count} / {len(values)}",
+                MUTED,
+                self.small,
+            )
         height = min(72, available // count)
         for row in range(count):
             i = row + self.offset
             line = top + row * height
             y = line + height // 3
-            color = MINT if i == best else TEXT
-            if i == best:
+            color = action_color(choice, i)
+            if color:
                 pg.draw.rect(
-                    self.canvas, MINT, (x - 4, y - 10, 26, 20), border_radius=4
+                    self.canvas, color, (x - 4, y - 10, 26, 20), border_radius=4
                 )
-            self.text(x + 9, y, str(i), BG if i == best else TEXT, self.mono, "centerx")
+            self.text(x + 9, y, str(i), BG if color else TEXT, self.mono, "centerx")
+            if i == choice.agent:
+                self.icon("actor", x + 40, y, color)
+            if i == choice.override:
+                self.icon("human", x + 64, y, color)
             key = next(
                 (
                     "+".join(sorted(keys)).upper()
@@ -393,19 +424,21 @@ class HUD:
                 ),
                 "",
             )
+            q = str(values[i])
             if key:
-                key_width = min(62, max(26, self.small.size(key)[0] + 14))
-                rect = pg.Rect(x + 32, y - 10, key_width, 20)
+                space = q_right - self.mono.size(q)[0] - 9 - key_left
+                key_width = min(space, 62, max(26, self.small.size(key)[0] + 14))
+                rect = pg.Rect(key_left, y - 10, key_width, 20)
                 pg.draw.rect(self.canvas, LINE, rect, border_radius=4)
                 self.text(*rect.center, key, TEXT, self.small, "centerx", key_width - 6)
             # NumPy's shortest round-trip spelling keeps small latent-driven
             # changes visible even when both actions shift by the same amount.
-            self.text(right - 132, y, str(values[i]), color, self.mono, "right")
+            self.text(q_right, y, q, color or TEXT, self.mono, "right")
             self.text(
                 right,
                 y,
                 f"{gaps[i]:.7g}",
-                MINT if i == best else MUTED,
+                color or MUTED,
                 self.mono,
                 "right",
             )
@@ -417,21 +450,13 @@ class HUD:
             pg.draw.line(self.canvas, LINE, (x, track), (right, track), 4)
             pg.draw.line(
                 self.canvas,
-                MINT if i == best else "#8095b4",
+                color or "#8095b4",
                 (x, track),
                 (pos, track),
                 4,
             )
             pg.draw.line(self.canvas, BG, (mid, track - 3), (mid, track + 3), 2)
-            pg.draw.circle(self.canvas, color, (pos, track), 5)
-        if count < len(values):
-            self.text(
-                x,
-                bottom - 53,
-                f"{self.offset + 1}–{self.offset + count} / {len(values)}    ·    Best {best}",
-                MUTED,
-                self.small,
-            )
+            pg.draw.circle(self.canvas, color or TEXT, (pos, track), 5)
         self.midpoint(x, right, bottom)
 
     def midpoint(self, x, right, bottom):
@@ -507,7 +532,8 @@ class HUD:
         divider = self.latent(actor, side + 20, 362, bottom, move)
         pg.draw.line(c, LINE, (side + 18, divider), (w - 38, divider))
         values, latency_ms = actor.prediction
-        self.actions(values, controls.mapping, side + 20, 362, divider, bottom)
+        choice = actor.choose(controls.override)
+        self.actions(values, choice, controls.mapping, side + 20, 362, divider, bottom)
 
         for i, bar in enumerate((10, 17, 24)):
             pg.draw.rect(c, MINT, (21 + 8 * i, 46 - bar, 5, bar), border_radius=2)
@@ -565,13 +591,7 @@ class HUD:
             elif move.truncated:
                 label = "Truncated"
             self.text(39, bottom - 50, label, MUTED, self.small)
-            self.icon(
-                "human" if move.human else "actor",
-                49,
-                bottom - 25,
-                AMBER if move.human else TEXT,
-            )
-            self.text(68, bottom - 25, str(move.action), font=self.mono)
+            self.picks(move.choice, 49, bottom - 25)
             fields = [
                 ("Q taken", number(move.q)),
                 ("Reward", number(move.reward)),

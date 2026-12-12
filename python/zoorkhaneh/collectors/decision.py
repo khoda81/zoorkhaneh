@@ -10,9 +10,18 @@ from ..config import LatentMode
 
 
 @dataclass(frozen=True)
+class Choice:
+    agent: int
+    override: int | None
+
+    @property
+    def action(self) -> int:
+        return self.agent if self.override is None else self.override
+
+
+@dataclass(frozen=True)
 class LastMove:
-    action: int
-    human: bool
+    choice: Choice
     z: tuple[float, ...]
     q: float
     reward: float
@@ -83,24 +92,22 @@ class Actor:
             self._prediction = values, latency_ms
         return self._prediction
 
-    def choose(self, override):
+    def choose(self, override: int | None) -> Choice:
         # Even with an override, evaluate before Gym can reuse the observation.
         values, _ = self.prediction
-        return int(values.argmax()) if override is None else override
+        return Choice(int(values.argmax()), override)
 
-    def finish(self, action, human, reward, successor, terminated, truncated):
+    def finish(self, choice: Choice, reward, successor, terminated, truncated):
         """Close the old decision before resampling, refreshing, or resetting."""
         z = self.z
         values, _ = self.prediction
-        q = float(values[action])
+        q = float(values[choice.action])
         self._obs = successor
         self._prediction = None
         continuation = 0.0 if terminated else float(self.prediction[0].max())
         if self.mode == LatentMode.STEP and not (terminated or truncated):
             self.select(LatentMode.STEP)
-        return LastMove(
-            action, human, z, q, reward, continuation, terminated, truncated
-        )
+        return LastMove(choice, z, q, reward, continuation, terminated, truncated)
 
     def reset(self, obs):
         self._obs = obs

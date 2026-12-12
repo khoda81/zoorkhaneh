@@ -23,12 +23,6 @@ class Recording(StrEnum):
         return self == Recording.ALL or (self == Recording.OVERRIDES and override)
 
 
-def override_action(mapping, held):
-    """Prefer the most specific matching chord; ties use mapping order."""
-    match = max((keys for keys in mapping if keys <= held), key=len, default=None)
-    return None if match is None else mapping[match]
-
-
 class Input:
     """All state belongs to the window thread. No OS key repeat required."""
     def __init__(self, mapping, paused=False):
@@ -38,6 +32,13 @@ class Input:
         self.manual_tap = None
         self.actor_tap = False
 
+    @property
+    def override(self) -> int | None:
+        """Prefer the most specific held chord, breaking ties in mapping order."""
+        matches = (keys for keys in self.mapping if keys <= self.held)
+        match = max(matches, key=len, default=None)
+        return None if match is None else self.mapping[match]
+
     def key_down(self, key):
         if key in self.held:
             return
@@ -45,7 +46,7 @@ class Input:
         if key == "return":
             self.actor_tap = True
         elif any(key in chord for chord in self.mapping):
-            action = override_action(self.mapping, self.held)
+            action = self.override
             if action is not None:
                 self.manual_tap = action
 
@@ -65,9 +66,9 @@ class Input:
             if tap is not None:
                 return True, tap
             if actor_tap or "return" in self.held:
-                return True, override_action(self.mapping, self.held)
+                return True, self.override
             return False, None
-        action = override_action(self.mapping, self.held)
+        action = self.override
         return True, action if action is not None else tap
 
 

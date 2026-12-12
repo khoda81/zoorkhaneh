@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from scripts.play import PlayConfig
 from zoorkhaneh.actor_io import ActorFile
-from zoorkhaneh.collectors.decision import Actor
+from zoorkhaneh.collectors.decision import Actor, Choice
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.config import LatentMode, parse_config
 from zoorkhaneh.model import ModelSpec
@@ -22,11 +22,11 @@ def test_sampling_boundaries_and_pinning(snapshot):
     x = np.zeros(4, np.float32)
     actor = Actor(snapshot, cpu, 1, x, LatentMode.EPISODE)
     initial = actor.z
-    actor.finish(0, False, 1.0, x, False, False)
+    actor.finish(actor.choose(None), 1.0, x, False, False)
     actor.move(cpu)
     actor.load(snapshot)
     assert actor.z == initial
-    actor.finish(0, False, 1.0, x, True, False)
+    actor.finish(actor.choose(None), 1.0, x, True, False)
     actor.reset(x)
     assert actor.z != initial
     frozen = actor.z
@@ -53,7 +53,8 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
     x, y = np.zeros(4, np.float32), np.ones(4, np.float32)
     actor = Actor(snapshot, jax.devices("cpu")[0], 1, x, LatentMode.STEP)
     old = actor.z
-    action = int(actor.prediction[0].argmin())
+    agent = int(actor.prediction[0].argmax())
+    action = 1 - agent
     expected = snapshot.model.build().residual(
         snapshot.snapshot.actor,
         x,
@@ -64,11 +65,12 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
         np.array(old, np.float32),
         0.9,
     )
-    move = actor.finish(action, True, -1.0, y, terminated, truncated)
+    move = actor.finish(actor.choose(action), -1.0, y, terminated, truncated)
     if terminated or truncated:
         actor.reset(x)
     assert actor.z != old
-    assert move.human and move.action == action and move.z == old
+    assert move.choice == Choice(agent, action)
+    assert move.choice.action == action and move.z == old
     assert move.residual(0.9) == pytest.approx(float(expected), abs=1e-6)
 
 
@@ -81,11 +83,13 @@ def test_player_latent_mode(snapshot):
     x = np.zeros(4, np.float32)
     actor = Actor(snapshot, jax.devices("cpu")[0], 3, x, LatentMode.CONSTANT)
     assert actor.z == (0.0,)
-    assert actor.choose(None) == int(actor.prediction[0].argmax())
-    assert actor.choose(0) == 0
+    agent = int(actor.prediction[0].argmax())
+    assert actor.choose(None).action == agent
+    assert actor.choose(agent) == Choice(agent, agent)
+    assert actor.choose(0).action == 0
     actor.select(LatentMode.STEP)
     actor.pin(0, 0.25)
-    actor.finish(0, True, 1.0, x, False, False)
+    actor.finish(actor.choose(0), 1.0, x, False, False)
     assert actor.mode is LatentMode.CONSTANT and actor.z == (0.25,)
 
 
@@ -103,12 +107,77 @@ def window(monkeypatch):
         pg.display.quit()
 
 
+def draw_paused(hud, actor, controls):
+    from types import SimpleNamespace
+
+    from zoorkhaneh.collectors.player import Recording
+
+    recorder = SimpleNamespace(status="idle", dropped=0, failed=0)
+    frame = np.zeros((4, 4, 3), np.uint8)
+    hud.draw(
+        frame,
+        actor,
+        controls,
+        1,
+        0,
+        0,
+        None,
+        None,
+        30,
+        False,
+        Recording.OFF,
+        recorder,
+        None,
+    )
+
+
+def test_live_action_markers_follow_held_keys(window, snapshot, monkeypatch):
+    from scripts.play_ui import HUD, MINT, YELLOW
+    from zoorkhaneh.collectors.player import Input
+
+    actor = Actor(
+        snapshot, jax.devices("cpu")[0], 5, np.zeros(4, np.float32), LatentMode.CONSTANT
+    )
+    agent = int(actor.prediction[0].argmax())
+    controls = Input({frozenset("a"): agent, frozenset("ad"): 1 - agent}, paused=True)
+    hud = HUD("test", None)
+    markers = {}
+
+    def icon(name, x, y, color=None):
+        # The recording button on the left also uses the human icon.
+        if hud.canvas.get_width() // 2 < x and name in ("actor", "human"):
+            markers[name] = (y, color)
+
+    monkeypatch.setattr(hud, "icon", icon)
+
+    def render():
+        markers.clear()
+        draw_paused(hud, actor, controls)
+
+    render()
+    row, color = markers["actor"]
+    assert color == YELLOW and "human" not in markers
+    controls.key_down("a")
+    render()
+    assert markers == {"actor": (row, MINT), "human": (row, MINT)}
+    controls.key_down("d")
+    render()
+    assert markers["actor"] == (row, YELLOW)
+    other, color = markers["human"]
+    assert other != row and color == MINT
+    controls.key_up("a")
+    controls.key_up("d")
+    render()
+    assert markers == {"actor": (row, YELLOW)}
+    assert controls.step() == (True, 1 - agent)
+
+
 def test_paused_vector_slider_updates_visible_returns(window):
     from types import SimpleNamespace
 
     from scripts.play_ui import HUD
     from zoorkhaneh.algorithms.discrete import DiscretePolicy, Parameters
-    from zoorkhaneh.collectors.player import Input, Recording
+    from zoorkhaneh.collectors.player import Input
     from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
 
     pg = window
@@ -127,24 +196,9 @@ def test_paused_vector_slider_updates_visible_returns(window):
     actor = Actor(snapshot, jax.devices("cpu")[0], 5, obs, LatentMode.EPISODE)
     hud = HUD("test", None)
     controls = Input({}, paused=True)
-    recorder = SimpleNamespace(status="idle", dropped=0, failed=0)
 
     def render():
-        hud.draw(
-            np.zeros((4, 4, 3), np.uint8),
-            actor,
-            controls,
-            1,
-            0,
-            0,
-            None,
-            None,
-            30,
-            False,
-            Recording.OFF,
-            recorder,
-            None,
-        )
+        draw_paused(hud, actor, controls)
         assert controls.step() == (False, None)
         expected = policy.action_values(params, obs, np.asarray(actor.z, np.float32))
         np.testing.assert_allclose(actor.prediction[0], expected, atol=1e-6)

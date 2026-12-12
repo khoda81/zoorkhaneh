@@ -133,6 +133,8 @@ point, or the first visible slider if none is hovered.
 $g_a = \max_b Q(s,b,z) - Q(s,a,z)$, including while paused. Each marker sits
 at $m/(m+g_a)$, with the best action on the right. If all Q values change by
 the same amount, the markers stay put. Scroll over the rows for more actions.
+The yellow robot marks the agent's pick. Hold an action key to see your
+override in green. When you agree, both icons share one green row.
 
 **Midpoint gap** $m$ starts at the median positive gap on the first frame
 with any separation. Click the field or press <kbd>Tab</kbd> to set it in
@@ -141,8 +143,9 @@ return units. Enter a positive finite number such as `0.05` or `5e-2`.
 action bindings take priority over <kbd>Tab</kbd> and <kbd>F5</kbd> through
 <kbd>F7</kbd> outside the field.
 
-**Last action** uses the actual action, its original weights and latent, and
-the real successor before any reset. The bootstrap is zero at termination
+**Last action** keeps both picks from the previous step, even after you
+release the key. Its metrics use the action taken, the original weights and
+latent, and the real successor before any reset. The bootstrap is zero at termination
 and the successor maximum otherwise, including at truncation. Pass the
 training discount with `--gamma` to see the sampled TD residual
 $r + \gamma \, \mathrm{bootstrap} - Q(s,a,z)$. Snapshots omit the discount.
