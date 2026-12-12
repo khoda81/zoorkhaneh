@@ -122,19 +122,26 @@ overrides. Constant starts at zero or freezes the current draw when selected
 in the player. Switching to a sampling mode draws immediately. Use the buttons
 or <kbd>F5</kbd> to change mode.
 
-Drag the slider to pin a value. Position is the Gaussian percentile $p$,
-so $z = \Phi^{-1}(p)$ and the center is zero. <kbd>F6</kbd> and <kbd>F7</kbd>
-adjust by 0.1 percentile point. Custom action bindings take priority over
-these three shortcuts. For vector latents, click the coordinate counter to
-choose which component to edit. Pinning freezes the entire vector.
+Each latent coordinate has its own slider. Position is the Gaussian
+percentile $p$, so $z = \Phi^{-1}(p)$ and the center is zero. Dragging one
+slider freezes the vector and changes only that coordinate. Amber markers
+show the previous action's latent. Scroll over the sliders for more coordinates.
+<kbd>F6</kbd> and <kbd>F7</kbd> adjust the hovered slider by 0.1 percentile
+point, or the first visible slider if none is hovered.
 
-**Action returns** shows the current observation's $Q(s,a,z)$ and gap
-$g_a = \max_b Q(s,b,z) - Q(s,a,z)$. Each marker sits at $m/(m+g_a)$, with the
-best action on the right. The midpoint $m$ starts at the median positive gap
-on the first frame with any separation. It stays fixed until you halve or
-double it with the minus or plus button. Scroll for additional actions.
+**Actions** shows the current observation's $Q(s,a,z)$ and gap
+$g_a = \max_b Q(s,b,z) - Q(s,a,z)$, including while paused. Each marker sits
+at $m/(m+g_a)$, with the best action on the right. If all Q values change by
+the same amount, the markers stay put. Scroll over the rows for more actions.
 
-**Last move** uses the actual action, its original weights and latent, and
+**Midpoint gap** $m$ starts at the median positive gap on the first frame
+with any separation. Click the field or press <kbd>Tab</kbd> to set it in
+return units. Enter a positive finite number such as `0.05` or `5e-2`.
+<kbd>Enter</kbd> applies the edit and <kbd>Esc</kbd> cancels it. Custom
+action bindings take priority over <kbd>Tab</kbd> and <kbd>F5</kbd> through
+<kbd>F7</kbd> outside the field.
+
+**Last action** uses the actual action, its original weights and latent, and
 the real successor before any reset. The bootstrap is zero at termination
 and the successor maximum otherwise, including at truncation. Pass the
 training discount with `--gamma` to see the sampled TD residual
@@ -143,7 +150,8 @@ The first decision has no previous transition. After a reset, the last move
 is labeled terminal or truncated. Step mode needs a second evaluation of
 nonterminal successors for the next draw.
 
-The player starts on CPU and refreshes snapshots in the background. Mapped
+Hover over a control for its shortcut. The player starts on CPU and
+refreshes snapshots in the background. Mapped
 keys override the policy while keeping the Q display live. <kbd>Space</kbd>
 pauses or resumes. While paused, press an action key for a human step or
 <kbd>Enter</kbd> for a policy step. Hold <kbd>Enter</kbd> to run with overrides.

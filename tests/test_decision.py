@@ -89,35 +89,126 @@ def test_player_latent_mode(snapshot):
     assert actor.mode is LatentMode.CONSTANT and actor.z == (0.25,)
 
 
-def test_slider_pins_gaussian_quantiles_without_stepping(snapshot, monkeypatch):
+@pytest.fixture
+def window(monkeypatch):
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     pg = pytest.importorskip("pygame")
-    from scripts.play_ui import HUD
-
+    pg.display.init()
     pg.font.init()
+    pg.display.set_mode((1120, 700))
     try:
-        hud = HUD(snapshot.env, None)
-        actor = Actor(
-            snapshot,
-            jax.devices("cpu")[0],
-            5,
-            np.zeros(4, np.float32),
-            LatentMode.EPISODE,
-        )
-        hud.canvas = pg.Surface((420, 260))
-        hud.pointer = (0, 0)
-        hud.latent(actor, 20, 362)
-        slider = hud.slider
-        hud.handle(
-            pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=slider.center), actor
-        )
-        assert actor.mode is LatentMode.CONSTANT and actor.z == (0.0,)
-        pos = (slider.left + 3 * slider.width // 4, slider.centery)
-        hud.handle(pg.event.Event(pg.MOUSEMOTION, pos=pos), actor)
-        assert actor.z[0] == pytest.approx(0.67448975)
-        hud.handle(
-            pg.event.Event(pg.MOUSEBUTTONUP, pos=slider.topright, button=1), actor
-        )
-        assert np.isfinite(actor.z[0]) and 2 < actor.z[0]
+        yield pg
     finally:
         pg.font.quit()
+        pg.display.quit()
+
+
+def test_paused_vector_slider_updates_visible_returns(window):
+    from types import SimpleNamespace
+
+    from scripts.play_ui import HUD
+    from zoorkhaneh.algorithms.discrete import DiscretePolicy, Parameters
+    from zoorkhaneh.collectors.player import Input, Recording
+    from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
+
+    pg = window
+    policy = DiscretePolicy.create(
+        2, IdentityEncoder((4,)), lambda e, z, a: DenseDecoder(e, z, a, ()), 4
+    )
+    # Both Qs move together by less than the old label precision. The gap
+    # stays exactly one, so only the live Q labels can change the panel.
+    weights = np.zeros((8, 2), np.float32)
+    weights[5] = 0.001
+    params = Parameters((), ((weights, np.array([102, 101], np.float32)),))
+    snapshot = SimpleNamespace(
+        model=SimpleNamespace(build=lambda: policy), snapshot=ActorSnapshot(2, params)
+    )
+    obs = np.zeros(4, np.float32)
+    actor = Actor(snapshot, jax.devices("cpu")[0], 5, obs, LatentMode.EPISODE)
+    hud = HUD("test", None)
+    controls = Input({}, paused=True)
+    recorder = SimpleNamespace(status="idle", dropped=0, failed=0)
+
+    def render():
+        hud.draw(
+            np.zeros((4, 4, 3), np.uint8),
+            actor,
+            controls,
+            1,
+            0,
+            0,
+            None,
+            None,
+            30,
+            False,
+            Recording.OFF,
+            recorder,
+            None,
+        )
+        assert controls.step() == (False, None)
+        expected = policy.action_values(params, obs, np.asarray(actor.z, np.float32))
+        np.testing.assert_allclose(actor.prediction[0], expected, atol=1e-6)
+        # Compare only the action rows. The slider and timings also change.
+        rows = pg.display.get_surface().subsurface((715, 385, 375, 155))
+        return pg.image.tobytes(rows, "RGB")
+
+    original = actor.z
+    before = render()
+    assert 1 in hud.sliders and 3 not in hud.sliders
+    slider = hud.sliders[1]
+    hud.handle(
+        pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=slider.center), actor, controls
+    )
+    assert actor.mode is LatentMode.CONSTANT
+    assert actor.z == (original[0], 0, *original[2:])
+    middle = render()
+    assert middle != before
+    pos = (slider.left + 3 * slider.width // 4, slider.centery)
+    hud.handle(pg.event.Event(pg.MOUSEMOTION, pos=pos), actor, controls)
+    assert actor.z[1] == pytest.approx(0.67448975)
+    assert render() != middle
+    hud.handle(
+        pg.event.Event(pg.MOUSEBUTTONUP, pos=slider.topright, button=1), actor, controls
+    )
+    assert np.isfinite(actor.z[1]) and 2 < actor.z[1]
+    hud.pointer = slider.center
+    hud.handle(pg.event.Event(pg.MOUSEWHEEL, y=-1), actor, controls)
+    render()
+    slider = hud.sliders[3]
+    assert actor.z[3] == original[3]
+    hud.handle(
+        pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=slider.center), actor, controls
+    )
+    assert actor.z[3] == 0
+
+
+def test_midpoint_input_owns_keystrokes_and_rejects_invalid_values(window, snapshot):
+    from scripts.play_ui import HUD
+    from zoorkhaneh.collectors.player import Input
+
+    pg = window
+    hud = HUD("test", None)
+    controls = Input({frozenset("e"): 1}, paused=True)
+    actor = Actor(
+        snapshot, jax.devices("cpu")[0], 5, np.zeros(4, np.float32), LatentMode.EPISODE
+    )
+
+    def key(name):
+        code = pg.key.key_code(name)
+        event = pg.event.Event(
+            pg.KEYDOWN, key=code, unicode=name if len(name) == 1 else "", mod=0
+        )
+        return hud.handle(event, actor, controls)
+
+    key("tab")
+    for char in "2e-3":
+        key(char)
+    assert key("return") is None
+    assert hud.scale == 0.002
+    assert controls.step() == (False, None)
+    key("tab")
+    key("0")
+    assert key("return") is None
+    assert hud.scale == 0.002
+    assert key("escape") is None
+    assert key("escape") == "escape"

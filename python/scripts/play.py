@@ -239,22 +239,8 @@ def main():
         running = True
         while running:
             for event in pygame.event.get():
-                name = hud.handle(event, actor)
-                if event.type == pygame.QUIT:
-                    running = False
-                elif event.type == pygame.WINDOWFOCUSLOST:
-                    controls.clear()
-                elif event.type == pygame.KEYUP:
-                    controls.key_up(pygame.key.name(event.key))
-                elif event.type == pygame.KEYDOWN:
-                    name = pygame.key.name(event.key)
-                    if name in controls.held:
-                        continue
-                    controls.key_down(name)
-                elif name == "return":
-                    controls.actor_tap = True
-
-                if name == "escape":
+                name = hud.handle(event, actor, controls)
+                if event.type == pygame.QUIT or name == "escape":
                     running = False
                 elif name == "space":
                     controls.paused = not controls.paused
@@ -268,10 +254,6 @@ def main():
                     )
                 elif name == "f4":
                     turbo = not turbo
-                elif name in ("f5", "f6", "f7") and not any(
-                    name in chord for chord in controls.mapping
-                ):
-                    hud.adjust(name, actor)
             if not running:
                 break
             snapshot, refresh_error = source.latest()
