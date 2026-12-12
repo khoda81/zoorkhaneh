@@ -4,7 +4,7 @@ import { defineQDial, defineQSlider, type QDialElement, type QSliderElement } fr
 import { Bot, User, FastForward, Play, Pause, StepForward, RotateCcw, createElement } from "lucide";
 import Plotly from "plotly.js-basic-dist-min";
 import { normalQuantile } from "./normal";
-import { forecast, maximum, reevaluate, residual, type Move } from "./trajectory";
+import { forecast, forecastGeometry, maximum, reevaluate, residual, type Move } from "./trajectory";
 
 defineQSlider();
 defineQDial();
@@ -290,6 +290,7 @@ async function plot() {
   const initial = state.q?.length ? Math.max(...state.q) : null;
   const { values, expected, surprise, revaluation, overrides } = forecast(path, info.gamma, initial);
   const x = values.map((_, i) => i);
+  const { positive, negative, range } = forecastGeometry(values, expected);
   const labels = [
     "Reset",
     ...path.map(
@@ -326,27 +327,35 @@ async function plot() {
     await Plotly.react(
       "graph",
       [
-        {
-          x,
-          y: surprise,
-          base: expected,
-          width: 0.62,
-          type: "bar",
-          name: "Surprise",
-          marker: { color: surprise.map((d) => (d ?? 0) >= 0 ? mint : red) },
+        ...([{ data: positive, color: mint }, { data: negative, color: red }]).map(({ data, color }) => ({
+          ...data,
+          type: "scatter",
+          mode: "lines",
+          connectgaps: false,
+          fill: "toself",
+          fillcolor: color,
+          line: { width: 0 },
           opacity: 0.65,
-          hovertemplate: "Surprise %{y:.6~g}<extra></extra>",
-        },
+          hoverinfo: "skip",
+        })),
         {
           x,
           y: values,
           type: "scatter",
-          mode: "lines+markers",
+          mode: "lines",
           marker: { size: 4, color: muted },
           name: "Forecast",
           line: { color: muted, width: 2.5 },
           customdata: labels,
           hovertemplate: "Forecast %{y:.6~g}<br>%{customdata}<extra></extra>",
+        },
+        {
+          x,
+          y: values.map((v, i) => (values[i - 1] == null && values[i + 1] == null) ? v : null),
+          type: "scatter",
+          mode: "markers",
+          marker: { size: 4, color: muted },
+          hoverinfo: "skip",
         },
         {
           x: overrides,
@@ -359,7 +368,6 @@ async function plot() {
       ],
       {
         showlegend: false,
-        barmode: "overlay",
         hovermode: "x unified",
         hoverlabel: { bgcolor: "#242d3c", font: { color: "#f4f6fb" } },
         margin: { l: 65, r: 24, b: 46, t: 22 },
@@ -374,7 +382,7 @@ async function plot() {
           dtick: path.length < 10 ? 1 : undefined,
           range: path.length ? undefined : [0, 1],
         },
-        yaxis: { ...axis, title: { text: "Forecasted return", standoff: 5 } },
+        yaxis: { ...axis, title: { text: "Forecasted return", standoff: 5 }, rangemode: "normal", range, autorange: !range },
       },
       { responsive: true, displayModeBar: false, displaylogo: false },
     );

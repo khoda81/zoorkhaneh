@@ -54,6 +54,34 @@ export function forecast(moves: Move[], gamma: number, initial: number | null = 
   return { values, expected, surprise, revaluation, overrides };
 }
 
+// Batch the rectangles by sign rather than rendering one SVG bar per step.
+// Coordinates are in data units, so candle area remains proportional to TD.
+export function forecastGeometry(values: (number | null)[], expected: (number | null)[]) {
+  const positive = { x: [] as (number | null)[], y: [] as (number | null)[] };
+  const negative = { x: [] as (number | null)[], y: [] as (number | null)[] };
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const after = values[i];
+    const before = expected[i];
+    if (after !== null) {
+      min = Math.min(min, after);
+      max = Math.max(max, after);
+    }
+    if (before === null || after === null) continue;
+    min = Math.min(min, before);
+    max = Math.max(max, before);
+    if (before === after) continue;
+    const candle = after > before ? positive : negative;
+    candle.x.push(i - 0.31, i + 0.31, i + 0.31, i - 0.31, null);
+    candle.y.push(before, before, after, after, null);
+  }
+  const span = max - min;
+  const pad = span > 0 ? 0.05 * span : Math.max(1e-6, Math.abs(min) * 0.01);
+  const range = min <= max ? [min - pad, max + pad] : undefined;
+  return { positive, negative, range };
+}
+
 export function reevaluate(moves: Move[], values: number[][], version: number, z: number[]): Move[] {
   if (values.length !== moves.length + 1) throw Error("Incomplete trajectory");
   return moves.map((move, t) => {

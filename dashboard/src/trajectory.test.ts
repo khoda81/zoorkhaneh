@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { forecast, reevaluate, type Move } from "./trajectory";
+import { forecast, forecastGeometry, reevaluate, type Move } from "./trajectory";
 
 const move = {
   reward: 1,
@@ -89,4 +89,21 @@ test("review keeps the actual actions and uses the real truncation successor", (
     reevaluate([{ ...move, terminated: true }], values.slice(0, 2), 10, [1])[0].estimate?.bootstrap,
   ).toBe(0);
   expect(() => reevaluate(path, [], 10, [1])).toThrow();
+});
+
+test("forecast geometry uses only actual endpoints and groups candles by sign", () => {
+  const g = forecastGeometry([100, 105, 97, null, 96], [null, 102, 110, null, 96]);
+  expect(g.range).toEqual([95.3, 110.7]);
+  expect(g.positive).toEqual({
+    x: [1 - 0.31, 1 + 0.31, 1 + 0.31, 1 - 0.31, null],
+    y: [102, 102, 105, 105, null],
+  });
+  expect(g.negative.y).toEqual([110, 110, 97, 97, null]);
+});
+
+test("forecast geometry handles empty, flat, and negative paths without forcing zero", () => {
+  expect(forecastGeometry([null], [null]).range).toBeUndefined();
+  expect(forecastGeometry([100], [null]).range).toEqual([99, 101]);
+  expect(forecastGeometry([-100, -90], [null, -95]).range).toEqual([-100.5, -89.5]);
+  expect(forecastGeometry([0], [null]).range).toEqual([-1e-6, 1e-6]);
 });
