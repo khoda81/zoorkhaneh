@@ -3,21 +3,24 @@
 import os
 from contextlib import ExitStack
 from time import monotonic
+from typing import Annotated
 
-from pydantic import PositiveInt
+from pydantic import Field, PositiveInt
 from pydantic.dataclasses import dataclass
-from zoorkhaneh.config import CONFIG, PositiveFinite, Probability, Seed, parse_config
+from zoorkhaneh.config import CONFIG, Probability, Seed, parse_config
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
 class CollectConfig:
     env: str | None = None
     policy_url: str = "http://127.0.0.1:8080/policy"
+    # TODO: Should we have these two on two different ports? Why not merge them under a single listener and use paths?
     address: str = "127.0.0.1:8081"
     gamma: Probability | None = None  # Required only for older policies.
     envs: PositiveInt = 1
     steps: PositiveInt | None = None
-    refresh_seconds: PositiveFinite = 1.0
+    # Zero polls before each subsequent inference batch.
+    refresh_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 1.0
     seed: Seed | None = None
 
 
@@ -88,11 +91,13 @@ def main():
     spec = current.model
     env_id = actor_environment(current.env, args.env)
     codec = ObservationCodec(spec.storage_spec())
-    deadline = monotonic() + args.refresh_seconds
+    deadline = None
 
     def get_actor():
         nonlocal current, deadline
-        if monotonic() >= deadline:
+        if deadline is None:
+            deadline = monotonic() + args.refresh_seconds
+        elif deadline <= monotonic():
             new = download(args.policy_url, cpu, legacy_gamma=args.gamma)
             if (args.env is None and new.env != current.env) or not spec.compatible(new.model):
                 raise ValueError("trainer changed environment or model; restart collector")
