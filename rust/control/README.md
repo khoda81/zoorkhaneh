@@ -188,8 +188,12 @@ The first message must be unlink. Terminal observations can be the reset
 observation; a truncation is a bootstrappable message followed by unlink.
 A disconnect ends the chain, including on malformed or partial messages.
 No client-specified tensor sizes or executable serialization are accepted.
-Bounds: at most min(32, replay capacity - 1) concurrent connections, 1 MiB per observation, approximately
-8 MiB queued payloads (at most 256 events). The trainer coalesces up to
+The experience listener admits up to `replay capacity - 1` concurrent connections.
+Each collector environment and each connected player reserves one slot.
+Replay needs one spare cell to relocate a displaced head. Each connection
+uses a worker thread and socket descriptors, so host resources can limit
+concurrency earlier. Observations are limited to 1 MiB and queued payloads
+to approximately 8 MiB (at most 256 events). The trainer coalesces up to
 256 events at a scheduling boundary. TCP backpressure applies when full.
 The server does not acknowledge individual writes; connection closure is
 not proof that every accepted message has been processed.

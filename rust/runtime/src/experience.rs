@@ -9,7 +9,6 @@ use std::thread;
 use crate::{Server, Wake};
 
 const MAGIC: &[u8] = b"ZKEX\x02";
-const MAX_CONNECTIONS: usize = 32;
 const MAX_OBSERVATION_BYTES: usize = 1024 * 1024;
 const QUEUE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -192,8 +191,7 @@ fn serve(mut stream: TcpStream, id: u64, schema: &Schema, tx: &SyncSender<Event>
 }
 
 pub fn listen(address: SocketAddr, schema: Schema, head_limit: usize, wake: Arc<Wake>) -> io::Result<Server<Event>> {
-    let max_connections = MAX_CONNECTIONS.min(head_limit);
-    assert!(max_connections > 0);
+    assert!(0 < head_limit);
     let listener = TcpListener::bind(address)?;
     eprintln!("experience listener: {}", listener.local_addr()?);
     if !address.ip().is_loopback() {
@@ -211,17 +209,24 @@ pub fn listen(address: SocketAddr, schema: Schema, head_limit: usize, wake: Arc<
             let Ok(stream) = stream else { continue };
             let Some(next) = id.checked_add(1) else { break };
             id = next;
-            if !state.register(id, &stream, max_connections) { continue; }
-            let (tx, schema, state, wake) = (tx.clone(), schema.clone(), state.clone(), wake.clone());
-            thread::spawn(move || {
-                if let Err(e) = serve(stream, id, &schema, &tx, &wake) {
-                    if !state.stopped() { eprintln!("experience stream {id}: {e}"); }
+            if !state.register(id, &stream, head_limit) { continue; }
+            let (tx, schema, wake) = (tx.clone(), schema.clone(), wake.clone());
+            let worker_state = state.clone();
+            if let Err(error) = thread::Builder::new().spawn(move || {
+                if let Err(e) = serve(stream, id, &schema, &tx, &wake)
+                    && !worker_state.stopped()
+                {
+                    eprintln!("experience stream {id}: {e}");
                 }
                 // A close follows all accepted messages on this connection.
                 let _ = tx.send(Event::Closed(id));
                 wake.notify();
+                worker_state.release(id);
+            }) {
+                // No worker started, so this connection never created a replay head.
                 state.release(id);
-            });
+                eprintln!("cannot start experience stream {id}: {error}");
+            }
         }
     });
     Ok(server)
@@ -270,28 +275,44 @@ mod tests {
     }
 
     #[test]
-    fn real_tcp_connection_and_close() {
+    fn experience_connections_follow_the_replay_head_limit() {
+        use std::time::Duration;
+
         let schema = Schema::new(&[0, 8, 1, 1, 0, 0, 0], 2).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let (tx, rx) = mpsc::sync_channel(2);
         let expected = schema.header.clone();
         let (_reader, wake) = Wake::pair().unwrap();
-        let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            serve(stream, 1, &schema, &tx, &wake).unwrap();
-            tx.send(Event::Closed(1)).unwrap();
-        });
-        let mut client = TcpStream::connect(address).unwrap();
-        let mut header = vec![0; expected.len()];
-        client.read_exact(&mut header).unwrap();
-        assert_eq!(header, expected);
-        client.write_all(&[1]).unwrap();
-        client.write_all(&1f32.to_le_bytes()).unwrap();
-        client.write_all(&[0]).unwrap();
-        drop(client);
-        assert!(matches!(rx.recv().unwrap(), Event::Message(1, _)));
-        assert!(matches!(rx.recv().unwrap(), Event::Closed(1)));
-        server.join().unwrap();
+        let server = listen("127.0.0.1:0".parse().unwrap(), schema, 33, wake).unwrap();
+        let timeout = Duration::from_secs(5);
+        let connect = || {
+            let client = TcpStream::connect(server.address()).unwrap();
+            client.set_read_timeout(Some(timeout)).unwrap();
+            client
+        };
+
+        // Keep 32 collector streams open while the player sends a transition.
+        let mut clients = Vec::new();
+        for _ in 0..33 {
+            let mut client = connect();
+            let mut header = vec![0; expected.len()];
+            client.read_exact(&mut header).unwrap();
+            assert_eq!(header, expected);
+            client.write_all(&[1]).unwrap();
+            clients.push(client);
+        }
+        assert_eq!(connect().read(&mut [0]).unwrap(), 0);
+
+        let mut player = clients.pop().unwrap();
+        player.write_all(&1f32.to_le_bytes()).unwrap();
+        player.write_all(&[0]).unwrap();
+        player.write_all(&2f32.to_le_bytes()).unwrap();
+        player.write_all(&[3]).unwrap();
+        player.write_all(&1i32.to_le_bytes()).unwrap();
+        player.write_all(&(-1f32).to_le_bytes()).unwrap();
+        drop(player);
+
+        let next = || server.receiver.recv_timeout(timeout).unwrap();
+        assert!(matches!(next(), Event::Message(33, Frame { edge: 0, .. })));
+        assert!(matches!(next(), Event::Message(33, Frame { edge: 3, action: 1, .. })));
+        assert!(matches!(next(), Event::Closed(33)));
     }
 }
