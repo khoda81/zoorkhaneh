@@ -440,7 +440,7 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
     el("policy-controls").hidden = !info.renderMode;
     policy.value = "timed";
     interval.value = defaultInterval();
-    interval.hidden = false;
+    interval.hidden = !info.renderMode;
     schedulePolicy(performance.now());
     showSpeed();
     bindings = new Map(Object.entries(info.keys).map(([k, a]) => [k.toLowerCase().replaceAll(" ", ""), a]));

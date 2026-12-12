@@ -141,31 +141,31 @@ nav a[aria-current]{background:#293344;color:var(--ink)}
         </div>
       </section>
       <section class="agent pad" aria-label="Agent">
-        <div>
-          <div class="spread policy">
+        <div class="policy">
+          <div class="policy-head">
             <div class="flex">
               <h2>Policy</h2>
               <span id="version" class="meta"></span>
-              <span class="meta" id="discount"></span>
             </div>
+            <div id="policy-controls" class="flex">
+              <select id="policy" aria-label="Policy refresh" title="Policy refresh">
+                <option value="timed">Timed</option>
+                <option value="step">Each step</option>
+                <option value="episode">Each reset</option>
+                <option value="manual">Manual</option>
+              </select>
+              <button id="refresh" aria-label="Refresh policy" title="Refresh policy now"></button>
+            </div>
+            <span class="meta" id="discount"></span>
             <select aria-label="Inference device" title="Inference device · F3" id="device" hidden></select>
           </div>
-          <div id="policy-controls">
-            <select id="policy" aria-label="Policy refresh" title="Policy refresh">
-              <option value="timed">Timed</option>
-              <option value="step">Each step</option>
-              <option value="episode">Each reset</option>
-              <option value="manual">Manual</option>
-            </select>
-            <q-dial
-              id="interval"
-              orientation="horizontal"
-              aria-label="Policy refresh interval"
-              aria-keyshortcuts="Home"
-              title="Refresh interval · Double-click or Home to reset"
-            ></q-dial>
-            <button id="refresh" aria-label="Refresh policy" title="Refresh policy now"></button>
-          </div>
+          <q-dial
+            id="interval"
+            orientation="horizontal"
+            aria-label="Policy refresh interval"
+            aria-keyshortcuts="Home"
+            title="Refresh interval · Double-click or Home to reset"
+          ></q-dial>
         </div>
         <div class="rule">
           <div class="spread">
