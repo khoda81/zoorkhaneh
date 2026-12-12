@@ -37,8 +37,9 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
         np.testing.assert_allclose(a, b, rtol=1e-4, atol=1e-6)
     actions = jax.jit(policy.sample_batch)(params, obs, key)
     np.testing.assert_array_equal(actions, jax.vmap(policy.act, in_axes=(None, 0, 0))(params, obs, latents))
-    evaluation = policy.evaluation_action_values(params, obs[0])
-    np.testing.assert_array_equal(policy.greedy(params, obs[0]), evaluation.mean(0).argmax())
+    z = policy.sample_latents(key, (), jnp.float32)
+    np.testing.assert_array_equal(policy.sample(params, obs[0], key),
+                                  policy.action_values(params, obs[0], z).argmax())
 
 
 @pytest.mark.parametrize("num_actions,obs_shape,latent_dim", [(0, (4,), 1), (2, (0,), 1), (2, (4,), 0)])

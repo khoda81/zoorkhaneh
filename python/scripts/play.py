@@ -31,6 +31,8 @@ class PlayConfig:
     def __post_init__(self):
         if self.actor_path is not None and self.policy_url is not None:
             raise ValueError("choose either --actor-path or --policy-url")
+        if self.sample and self.latent_per_episode:
+            raise ValueError("choose either --sample or --latent-per-episode")
         if self.keys is not None:
             mapping = json.loads(self.keys)
             if not isinstance(mapping, dict) or any(
@@ -117,7 +119,6 @@ class Actor:
     def __init__(self, jax, snapshot, device, seed, args):
         self.jax = jax
         policy = snapshot.model.build()
-        self._greedy = jax.jit(policy.greedy)
         self._sample = jax.jit(policy.sample)
         self.args = args
         self.device = device
@@ -132,7 +133,7 @@ class Actor:
         self.snapshot = snapshot
 
     def reset(self):
-        if self.args.latent_per_episode:
+        if not self.args.sample:
             self.key, self.episode_key = self.jax.random.split(self.key)
 
     def move(self, device):
@@ -142,12 +143,10 @@ class Actor:
 
     def act(self, obs):
         x = self.jax.device_put(obs, self.device)
-        if self.args.latent_per_episode:
+        if not self.args.sample:
             return int(self._sample(self.params, x, self.episode_key))
-        if self.args.sample:
-            self.key, key = self.jax.random.split(self.key)
-            return int(self._sample(self.params, x, key))
-        return int(self._greedy(self.params, x))
+        self.key, key = self.jax.random.split(self.key)
+        return int(self._sample(self.params, x, key))
 
 
 def draw(pygame, frame, font, lines):

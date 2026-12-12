@@ -53,12 +53,15 @@ def test_discrete_metadata_replay_and_loss(nested):
     params = policy.init(jax.random.key(2))
     loss, grads = jax.jit(jax.value_and_grad(policy.loss))(params, batch, jax.random.key(3), 1.)
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grads))
-    assert int(jax.jit(policy.greedy)(params, x)) in (0, 1)
+    assert int(jax.jit(policy.sample)(params, x, jax.random.key(4))) in (0, 1)
     cpu = jax.devices('cpu')[0]
     snapshot = actor_io.loads(actor_io.dumps('example-v0', spec, ActorSnapshot(1, params)), cpu)
     assert snapshot.model == spec
-    np.testing.assert_array_equal(snapshot.model.build().greedy(snapshot.snapshot.actor, x),
-                                  policy.greedy(params, x))
+    z = np.array([0.75], np.float32)
+    np.testing.assert_array_equal(
+        snapshot.model.build().action_values(snapshot.snapshot.actor, x, z),
+        policy.action_values(jax.device_put(params, cpu), x, z),
+    )
 
 
 def test_embedding_indexes_nonzero_start_and_safe_invalid_slots():

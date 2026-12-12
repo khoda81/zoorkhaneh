@@ -80,27 +80,6 @@ class DiscretePolicy:
         latents = self.sample_latents(rng_key, (jax.tree.leaves(obs)[0].shape[0],), jnp.float32)
         return jax.vmap(self.act, in_axes=(None, 0, 0))(params, obs, latents)
 
-    def evaluation_latents(self, dtype) -> jax.Array:
-        # Preserve the old deterministic approximation for greedy evaluation.
-        if self.latent_dim == 0:
-            return jnp.empty((1, 0), dtype)
-        if self.latent_dim == 1:
-            from jax.scipy.special import ndtri
-
-            return ndtri((jnp.arange(16, dtype=dtype) + .5) / 16)[:, None]
-        latents = random.normal(random.key(0), (8, self.latent_dim), dtype=dtype)
-        return jnp.concatenate((latents, -latents), axis=0)
-
-    def evaluation_action_values(self, params: Parameters, obs: Any) -> jax.Array:
-        # Encode once, reuse the embedding across every latent.
-        embedding = self.encoder.apply(params.encoder, obs)
-        return jax.vmap(self.decoder.apply, in_axes=(None, None, 0))(
-            params.decoder, embedding, self.evaluation_latents(jnp.float32)
-        )
-
-    def greedy(self, params: Parameters, obs: Any) -> jax.Array:
-        return self.evaluation_action_values(params, obs).mean(0).argmax(-1).astype(jnp.int32)
-
     def residual(
         self, params: Parameters, obs: Any, action: jax.Array,
         reward: jax.Array, bootstrap: jax.Array, next_obs: Any,

@@ -116,9 +116,9 @@ As with module-based models, only use trusted actor snapshots.
 
     uv run --extra human python -m scripts.play --actor-path actor.npz
 
-Add --sample to sample a latent each step, or --latent-per-episode to
-hold one latent for an entire episode. Greedy evaluation averages action
-values across deterministic latent samples. The player starts on CPU by default
+By default the player samples one Gaussian latent per episode
+(`--latent-per-episode`). Use `--sample` for a fresh latent each step.
+The player starts on CPU by default
 and hot-reloads complete snapshots on a background thread.
 
 Mapped keys override the policy without inference. Space toggles simulation

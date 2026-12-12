@@ -46,8 +46,11 @@ def test_direct_file_roundtrip_and_hash_even_with_cached_layout(tmp_path, monkey
     assert restored.model == spec
     assert type(restored.model.build().encoder).__name__ == 'Encoder'
     x = np.zeros(4, np.float32)
-    np.testing.assert_array_equal(restored.model.build().greedy(restored.snapshot.actor, x),
-                                  policy.greedy(params, x))
+    z = np.array([0.75], np.float32)
+    np.testing.assert_array_equal(
+        restored.model.build().action_values(restored.snapshot.actor, x, z),
+        policy.action_values(jax.device_put(params, cpu), x, z),
+    )
     # Even same-shape architectural edits must be detected on refresh.
     path.write_text(SOURCE.replace('latent_dim=1', 'latent_dim=1 + 0'))
     with pytest.raises(ValueError, match='source hash mismatch'):

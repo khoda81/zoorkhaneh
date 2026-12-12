@@ -157,7 +157,11 @@ def test_structured_actor_metadata_and_environment_override():
         assert loaded.model.observation_space() == space
         codec = ObservationCodec(spec.storage_spec())
         obs = codec.normalize(space.sample())
-        assert int(policy.greedy(params, obs)) == int(loaded.model.build().greedy(loaded.snapshot.actor, obs))
+        z = np.array([0.75], np.float32)
+        np.testing.assert_array_equal(
+            loaded.model.build().action_values(loaded.snapshot.actor, obs, z),
+            policy.action_values(params, obs, z),
+        )
         with pytest.warns(UserWarning, match="overriding actor environment"):
             assert actor_environment(loaded.env, "new-v0") == "new-v0"
         spec.validate_environment(SimpleNamespace(observation_space=space, action_space=gym.spaces.Discrete(2)))

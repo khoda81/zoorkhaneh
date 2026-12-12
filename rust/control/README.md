@@ -228,7 +228,7 @@ Watch the current live policy directly (refreshes once per second):
     uv run --extra cuda --extra human python -m scripts.play --sample
 
 Use --actor-path actor.npz to watch a local snapshot instead, or --policy-url
-for a nondefault trainer. Omit --sample for greedy evaluation.
+for a nondefault trainer. Omit --sample to draw one latent per episode.
 
 The player replaces view.py and record.py. It requires a policy (live or local),
 a zero-based discrete action space, Box or nested Dict/Tuple observations with
