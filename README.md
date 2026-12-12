@@ -202,6 +202,8 @@ ends on the line at $G_{t+1} + \gamma^{t+1}V(s_{t+1})$. The signed difference
 is the discounted TD surprise. Both endpoints use the same policy and latent.
 Termination sets the bootstrap to zero. Truncation keeps the actual successor.
 Changes of evaluator and overrides can move the line independently of surprise.
+Gold shading and an underline on the time axis mark consecutive overridden steps,
+including actions taken with **Live Q** off.
 
 Hover for the step, forecast and surprise. Drag horizontally to zoom and
 double-click to reset. Chart.js draws the player history on an offscreen canvas

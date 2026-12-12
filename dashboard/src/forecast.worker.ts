@@ -45,21 +45,20 @@ function create(canvas: OffscreenCanvas) {
   // Chart.js selects BasicPlatform for OffscreenCanvas but omits it from ChartItem.
   return new Chart<"line" | "bar">(canvas as unknown as HTMLCanvasElement, {
     type: "line",
-    plugins: [{ id: "pointer", beforeDraw: updateHover }],
+    plugins: [{ id: "episode", beforeDraw: updateHover, beforeDatasetsDraw: drawOverrides }],
     data: {
       labels: [],
       datasets: [
-        { type: "line", data: [], borderColor: muted, borderWidth: 2, pointRadius: 0, pointHoverRadius: 0 },
-        { type: "bar", data: [], backgroundColor: [] },
         {
           type: "line",
+          order: 1,
           data: [],
-          showLine: false,
-          pointRadius: 5,
-          pointStyle: "rectRot",
-          backgroundColor: gold,
-          borderWidth: 0,
+          borderColor: muted,
+          borderWidth: 2,
+          pointRadius: 0,
+          pointHoverRadius: 0,
         },
+        { type: "bar", order: 0, data: [], backgroundColor: [] },
       ],
     },
     options: {
@@ -98,6 +97,23 @@ function create(canvas: OffscreenCanvas) {
   });
 }
 
+function drawOverrides({ ctx, chartArea, scales: { x } }: Chart<"line" | "bar">) {
+  if (!series) return;
+  ctx.save();
+  for (const { first, last } of series.overrides) {
+    if (last < x.min) continue;
+    if (x.max < first) break;
+    // Each completed step is centered in its category, including at the zoom edges.
+    const left = x.getPixelForValue(Math.max(first, x.min) - 0.5);
+    const right = x.getPixelForValue(Math.min(last, x.max) + 0.5);
+    ctx.fillStyle = gold + "18";
+    ctx.fillRect(left, chartArea.top, right - left, chartArea.height);
+    ctx.fillStyle = gold;
+    ctx.fillRect(left, chartArea.bottom, right - left, 2);
+  }
+  ctx.restore();
+}
+
 function updateHover() {
   if (!series) return;
   const { x, y } = chart.scales;
@@ -115,7 +131,7 @@ function paint() {
   if (!series || !chart.width) return;
   if (dirty) {
     dirty = false;
-    const { values, expected, overrides } = series;
+    const { values, expected } = series;
     const label = series.surprise.includes(null, 1)
       ? "Live · missing estimates"
       : series.revaluation.some(Boolean)
@@ -125,7 +141,7 @@ function paint() {
       status = label;
       self.postMessage(label);
     }
-    const [line, bars, human] = chart.data.datasets;
+    const [line, bars] = chart.data.datasets;
     chart.data.labels = values.map((_, i) => i);
     line.data = values;
     if (line.type === "line")
@@ -135,10 +151,8 @@ function paint() {
       return v === null || q === null || q === v ? null : [q, v];
     });
     bars.backgroundColor = series.surprise.map((delta) =>
-      delta !== null && delta < 0 ? "#f87171aa" : "#60e6bcaa",
+      delta !== null && delta < 0 ? "#f87171" : "#60e6bc",
     );
-    human.data = Array(values.length).fill(null);
-    for (const i of overrides) human.data[i] = values[i];
     chart.update("none");
   } else chart.draw();
 }

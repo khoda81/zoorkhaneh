@@ -30,8 +30,19 @@ test("an anticipated override lowers the forecast without surprise", () => {
     expected: [null, 4, 4],
     surprise: [null, 0, -2.5],
     revaluation: [null, 0, 0],
-    overrides: [1],
+    overrides: [{ first: 1, last: 1 }],
   });
+});
+
+test("override spans include skipped estimates and split on agent steps", () => {
+  const path = [move, { ...move, estimate: null }, { ...move, override: null }, { ...move, override: 1 }];
+  const spans = [
+    { first: 1, last: 2 },
+    { first: 4, last: 4 },
+  ];
+  expect(forecast(path, 0.5).overrides).toEqual(spans);
+  const review = reevaluate(path, Array(path.length + 1).fill([4, 6]), 8, [-1]);
+  expect(forecast(review, 0.5).overrides).toEqual(spans);
 });
 
 test("positive surprise can coexist with a falling forecast", () => {

@@ -30,7 +30,7 @@ export class Forecast {
   readonly expected: (number | null)[] = [null];
   readonly surprise: (number | null)[] = [null];
   readonly revaluation: (number | null)[] = [null];
-  readonly overrides: number[] = [];
+  readonly overrides: { first: number; last: number }[] = [];
   private earned = 0;
   private weight = 1;
 
@@ -56,7 +56,12 @@ export class Forecast {
         : e === null
           ? null
           : this.earned + nextWeight * e.bootstrap;
-    if (move.override !== null && after !== null) this.overrides.push(this.values.length);
+    if (move.override !== null) {
+      const step = this.values.length;
+      const run = this.overrides.at(-1);
+      if (run && run.last + 1 === step) run.last = step;
+      else this.overrides.push({ first: step, last: step });
+    }
     this.values.push(after);
     this.expected.push(chosen);
     this.surprise.push(e === null ? null : this.weight * residual(move, this.gamma)!);
