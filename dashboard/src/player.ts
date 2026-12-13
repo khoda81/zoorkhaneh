@@ -23,6 +23,8 @@ defineQDial();
 
 type RenderMode = "paused" | "play" | "turbo";
 
+// TODO: We should store these in localStorage and persist them
+// TODO: These values should be client controlled not server, eventually migrate out of --vsync flag and --fps and others
 interface Welcome {
   env: string;
   devices?: string[];
@@ -391,6 +393,7 @@ function schedule(frameTime?: number) {
   if (c.op !== "review") {
     if (
       c.op === "refresh" ||
+      // TODO: episode should be a toggle independent of the periodic reload.
       (c.op === "reset" && ["episode", "step"].includes(policy.value)) ||
       (c.op === "step" && policy.value === "step")
     )
@@ -481,11 +484,11 @@ async function receive(ws: WebSocket, data: ArrayBuffer | string) {
     text(
       "player-timing",
       format(s.inferMs === null ? null : +s.inferMs.toFixed(2)) +
-        " ms inference · " +
-        (painted - sent).toFixed(1) +
-        " ms round trip · " +
-        Math.ceil(data.byteLength / 1024) +
-        " KiB",
+      " ms inference · " +
+      (painted - sent).toFixed(1) +
+      " ms round trip · " +
+      Math.ceil(data.byteLength / 1024) +
+      " KiB",
     );
   }
   // Policy and control responses have no new video frame.
