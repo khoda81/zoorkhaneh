@@ -91,7 +91,7 @@ class Trainer:
         Optimizer-inclusive snapshots require the same optimizer definition;
         its callable and hyperparameters are not serialized by this API.
         """
-        if not self.policy.spec.compatible(snapshot.spec):
+        if self.policy.spec != snapshot.spec:
             raise ValueError("policy snapshot model mismatch")
 
         def compatible(current, incoming):

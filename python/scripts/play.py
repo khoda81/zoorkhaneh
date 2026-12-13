@@ -20,7 +20,6 @@ from zoorkhaneh.config import (
     Device,
     LatentMode,
     PositiveFinite,
-    Probability,
     Seed,
     parse_config,
 )
@@ -57,8 +56,6 @@ class PlayConfig:
     recording: Literal["off", "all", "overrides"] = "off"
     # When to draw z. Constant starts at zero and can be set with the slider.
     latent_mode: tyro.conf.EnumChoicesFromValues[LatentMode] = LatentMode.EPISODE
-    # Training discount for legacy snapshots that omit it.
-    gamma: Probability | None = None
 
     seed: Seed | None = None
 
@@ -104,7 +101,7 @@ class PolicySource:
         try:
             new = self._load()
             if new is not None:
-                if not new.model.compatible(self._latest.model):
+                if new.model != self._latest.model:
                     raise ValueError("policy architecture changed, restart player")
                 if new.env != self._latest.env:
                     if self._env_override is None:
@@ -249,11 +246,11 @@ def main():
     def load():
         nonlocal stamp
         if path is None:
-            return actor_io.download(url, cpu, legacy_gamma=args.gamma)
+            return actor_io.download(url, cpu)
         new_stamp = path.stat().st_mtime_ns
         if new_stamp == stamp:
             return None
-        snapshot = actor_io.load(path, cpu, legacy_gamma=args.gamma)
+        snapshot = actor_io.load(path, cpu)
         stamp = new_stamp
         return snapshot
 

@@ -26,9 +26,9 @@ def test_discrete_metadata_replay_and_loss(nested):
     spec = ModelSpec.from_space('zoorkhaneh.models.mlp', space, 2)
     restored = ModelSpec.from_dict(json.loads(json.dumps(asdict(spec))))
     assert spec == restored and spec.observation_space() == space
-    assert not spec.compatible(ModelSpec.from_space(spec.module,
+    assert spec != ModelSpec.from_space(spec.module,
         gym.spaces.Dict({'direction': gym.spaces.Discrete(5, start=7),
-                         'image': space['image']}) if nested else gym.spaces.Discrete(5, start=7), 2))
+                         'image': space['image']}) if nested else gym.spaces.Discrete(5, start=7), 2)
     codec = ObservationCodec(spec.storage_spec())
 
     def obs(category):

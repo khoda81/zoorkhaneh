@@ -237,8 +237,7 @@ Use --actor-path actor.npz to watch a local snapshot instead, or --policy-url
 for a nondefault trainer. The default is `--latent-mode episode`.
 Open [Player](http://localhost:8090/#player) in the running dashboard.
 See [player controls](../../README.md#dashboard-player) for setup, inference
-devices, action gaps and trajectory review. Supply `--gamma` for older
-snapshots without a training discount.
+devices, action gaps and trajectory review.
 
 The player replaces view.py and record.py. It requires a policy (live or local),
 a zero-based discrete action space, Box or nested Dict/Tuple observations with

@@ -28,59 +28,13 @@ def test_atomic_actor_snapshot_roundtrip(tmp_path, module, obs_dim):
     assert list(tmp_path.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("module,obs_dim,architecture,hidden", [
-    ("mlp", 4, "silu", (64, 64)),
-    ("carracing", 1024, "cnn", (256, 256)),
-])
-def test_legacy_latent_snapshot_matches_original_forward(tmp_path, module, obs_dim, architecture, hidden):
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, "zoorkhaneh/2"])
+def test_rejects_all_other_formats(tmp_path, version):
     import json
-
-    import jax.numpy as jnp
-
-    cpu = jax.devices("cpu")[0]
-    spec = ModelSpec("zoorkhaneh.models." + module, (obs_dim,), 5)
-    with jax.default_device(cpu):
-        policy = spec.build()
-        params = policy.init(jax.random.key(1))
-        # The old latent actor held one Weights object: convolutional layers
-        # followed by dense layers, with an empty normalization tuple.
-        affine = (*params.encoder, *params.decoder)
-        metadata = {
-            "format": 1, "env": "example-v0", "version": 7,
-            "model": {"obs_dim": obs_dim, "action_dim": 5, "discrete": True,
-                       "architecture": architecture, "hidden": hidden,
-                       "initializer": "native", "critic": "latent", "latent_dim": 1},
-            "layout": [(len(affine), 0)],
-        }
-        path = tmp_path / "legacy.npz"
-        np.savez(path, *(np.asarray(x) for pair in affine for x in pair),
-                 metadata=np.asarray(json.dumps(metadata)))
-        with pytest.raises(ValueError, match="--gamma"):
-            actor_io.load(path, cpu)
-        loaded = actor_io.load(path, cpu, legacy_gamma=0.95)
-        assert loaded.snapshot.gamma == 0.95
-        assert loaded.model == spec
-        obs = jax.random.normal(jax.random.key(2), (3, obs_dim))
-        latent = jax.random.normal(jax.random.key(3), (3, 1))
-        x = obs
-        if architecture == "cnn":
-            side = int(obs_dim**.5)
-            x = x.reshape(3, side, side, 1)
-            for w, b in affine[:3]:
-                x = jax.nn.silu(jax.lax.conv_general_dilated(
-                    x, w, (2, 2), "SAME", dimension_numbers=("NHWC", "HWIO", "NHWC")
-                ) + b)
-            x = x.reshape(3, -1)
-            affine = affine[3:]
-        x = jnp.concatenate((x, latent), -1)
-        for w, b in affine[:-1]:
-            x = jax.nn.silu(x @ w + b)
-        w, b = affine[-1]
-        expected = x @ w + b
-        actual = jax.vmap(policy.action_values, in_axes=(None, 0, 0))(
-            loaded.snapshot.actor, obs, latent
-        )
-        np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
+    path = tmp_path / "unsupported.npz"
+    np.savez(path, metadata=json.dumps({"format": version}))
+    with pytest.raises(ValueError, match="unsupported archive format"):
+        actor_io.load(path, jax.devices("cpu")[0])
 
 
 def test_box_metadata_roundtrip():
@@ -100,7 +54,7 @@ def test_box_metadata_roundtrip():
     integer = gym.spaces.Box(0, 255, (2, 2), dtype=np.uint8)
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", integer, 2)
     assert spec.observation_space() == integer
-    assert spec.obs_low == (0,) and spec.obs_high == (255,)
+    assert spec.obs_tree.low == (0,) and spec.obs_tree.high == (255,)
 
 
 def test_model_factory_receives_observation_space(monkeypatch):
@@ -124,7 +78,7 @@ def test_download_uses_existing_snapshot_format(monkeypatch):
     from urllib import request
 
     cpu = jax.devices("cpu")[0]
-    spec = ModelSpec("zoorkhaneh.models.mlp", (4,), 2)
+    spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
     with jax.default_device(cpu):
         params = spec.build().init(jax.random.key(42))
     payload = actor_io.dumps("CartPole-v1", spec, collector.ActorSnapshot(17, params, 0.99))
@@ -172,3 +126,35 @@ def test_structured_actor_metadata_and_environment_override():
         spec.validate_environment(SimpleNamespace(observation_space=space, action_space=gym.spaces.Discrete(2)))
         with pytest.raises(ValueError, match="spaces do not match"):
             spec.validate_environment(SimpleNamespace(observation_space=space, action_space=gym.spaces.Discrete(3)))
+
+
+def test_reject_incomplete_or_incompatible_archives(tmp_path):
+    import json
+
+    cpu = jax.devices("cpu")[0]
+    spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
+    params = spec.build().init(jax.random.key(42))
+    path = tmp_path / "policy.npz"
+    actor_io.save(path, "example", spec, collector.ActorSnapshot(0, params, 0.99))
+    with np.load(path, allow_pickle=False) as archive:
+        values = dict(archive)
+    meta = json.loads(values["metadata"].item())
+    for bad in [
+        {k: v for k, v in meta.items() if k != "gamma"},
+        meta | {"version": -1},
+        meta | {"model": meta["model"] | {"extra": "unexpected"}},
+        meta | {"kind": "checkpoint"},
+        meta | {"trees": {}},
+    ]:
+        np.savez(path, **(values | {"metadata": json.dumps(bad)}))
+        with pytest.raises(ValueError):
+            actor_io.load(path, cpu)
+    for bad in [
+        values | {"policy.0": values["policy.0"].astype(np.float64)},
+        values | {"policy.0": values["policy.0"][:0]},
+        values | {"other": 1},
+        {k: v for k, v in values.items() if k != "policy.0"},
+    ]:
+        np.savez(path, **bad)
+        with pytest.raises(ValueError):
+            actor_io.load(path, cpu)

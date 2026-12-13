@@ -188,7 +188,6 @@
     <h2>Start a local player</h2>
     <p>Run this from the repository, then connect.</p>
     <code>uv run --extra human python -m scripts.play --render-mode paused</code>
-    <p>For older policies, add <code>--gamma</code> with the training discount.</p>
   </div>
   <div id="session" hidden={!snapshot} style:--frame-ratio={frame?.ratio}>
     <div class="layout">

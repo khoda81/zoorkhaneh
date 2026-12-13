@@ -4,6 +4,7 @@ import json
 from concurrent.futures import Future
 from types import SimpleNamespace
 
+import gymnasium as gym
 import jax
 import numpy as np
 import pytest
@@ -42,7 +43,7 @@ def test_play_arguments():
 @pytest.fixture
 def player():
     obs = np.zeros(4, np.float32)
-    spec = ModelSpec("zoorkhaneh.models.mlp", (4,), 2)
+    spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
     snapshot = ActorFile(
         "CartPole-v1",
         spec,
@@ -106,8 +107,6 @@ def test_review_does_not_change_live_decision(player):
 
 
 def test_limit_replaces_outer_timeout_and_preserves_bootstrap(player):
-    import gymnasium as gym
-
     with gym.make("CartPole-v1", max_episode_steps=2) as env:
         player = Player(env, player.actor, player.codec, player.recorder)
         player.actor.select(LatentMode.CONSTANT)
@@ -130,8 +129,6 @@ def test_limit_replaces_outer_timeout_and_preserves_bootstrap(player):
 
 
 def test_nested_limit_is_preserved(player):
-    import gymnasium as gym
-
     with gym.make("CartPole-v1", max_episode_steps=2) as env:
         wrapped = gym.wrappers.TransformObservation(
             env, lambda x: x, env.observation_space

@@ -130,8 +130,7 @@ uv run --extra human python -m scripts.play --render-mode paused
 
 Open [Player](http://localhost:8090/#player). The default source is the local
 trainer. Use `--actor-path actor.npz` for a file or `--policy-url URL` for a
-different trusted policy service. If a legacy snapshot lacks a discount, supply
-its training value with `--gamma`. Set `--device gpu` with the CUDA extra for
+different trusted policy service. Set `--device gpu` with the CUDA extra for
 GPU inference at startup. The device selector or <kbd>F3</kbd> switches between
 available devices without resetting the episode or latent. The first prediction
 on each device may take longer while JAX compiles. The browser never loads model code.
@@ -212,18 +211,13 @@ in `dashboard/` to rebuild it. The dev and production scripts do this at startup
 
 ### Persistence
 
-The native runtime currently supports actor-only snapshots (weights-only warm
-starts). Replay persistence is not implemented. Full learner checkpoints, optimizer-state
-resume, built-in evaluation and W&B reporting are not implemented in the native
-runtime; the former Python-only implementation is available in Git history.
-
-New snapshots use format 5 for every model. They store the training discount,
-observation metadata and any direct model file reference with its source hash.
-Older formats 2–5 remain readable with a supplied discount when needed. Known native
-latent-q MLP (64,64) and CNN (256,256), both with latent_dim=1, have
-a version-1 compatibility path. Other legacy layouts require the old
-branch or explicit conversion. Only load trusted snapshots
-because model module names identify executable Python code.
+Policy downloads and actor files use the same `zoorkhaneh/1` NPZ format.
+A typed JSON header identifies the artifact, environment, observation tree,
+model source, discount and update count. Readers require the exact schema,
+tree layout, array names, shapes and dtypes. Old formats 1–5 are rejected.
+Keep the original runtime for older experiments or export a new policy from
+a current trainer. Only load trusted files because model references identify
+executable Python code.
 
 Each live experience stream owns a head and advances independently in one
 flat ring. Rewards are stored directly on their outgoing edges, alongside

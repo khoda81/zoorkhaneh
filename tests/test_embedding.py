@@ -110,7 +110,7 @@ def test_fresh_actor_without_file(tmp_path, trainer_args):
     assert env_id == "CartPole-v1"
     assert engine.replay.size == 0
     assert engine.policy.spec.num_actions == 2
-    assert engine.policy.spec.obs_shape == (4,)
+    assert engine.policy.spec.obs_tree.shape == (4,)
     again, _, _ = create_trainer(fresh)
     for a, b in zip(jax.tree.leaves(engine.policy.params),
                     jax.tree.leaves(again.policy.params)):
@@ -214,7 +214,7 @@ def test_native_io_policy_and_experience(trainer_args):
         snapshot = actor_io.download(policy_url, jax.devices("cpu")[0])
         assert snapshot.snapshot.version == 0
         with ExperienceStream(address, codec, spec.num_actions) as source:
-            obs = np.zeros(spec.obs_shape, np.float32)
+            obs = np.zeros(spec.obs_tree.shape, np.float32)
             source.send(Message(obs))
             source.send(Message(obs, Transition(1, 2.5, False)))
         frames = []

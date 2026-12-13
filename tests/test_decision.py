@@ -1,3 +1,4 @@
+import gymnasium as gym
 import jax
 import numpy as np
 import pytest
@@ -11,7 +12,7 @@ from zoorkhaneh.model import ModelSpec
 
 @pytest.fixture
 def snapshot():
-    spec = ModelSpec("zoorkhaneh.models.mlp", (4,), 2)
+    spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
     return ActorFile(
         "CartPole-v1",
         spec,

@@ -1,5 +1,6 @@
 """Resolve an experiment's Python model definition."""
 
+import json
 import sys
 import warnings
 from dataclasses import dataclass
@@ -8,19 +9,23 @@ from hashlib import sha256
 from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from typing import Literal
 
 import gymnasium as gym
 import jax
 import numpy as np
+from pydantic import PositiveInt, TypeAdapter
 
 from .algorithms.discrete import DiscretePolicy
+from .config import CONFIG
 
 
 @dataclass(frozen=True)
 class ObservationTree:
     """Immutable Gym space metadata; the learner only receives its layout."""
 
-    kind: str
+    __pydantic_config__ = CONFIG
+    kind: Literal["box", "dict", "tuple", "discrete"]
     shape: tuple[int, ...] = ()
     dtype: str = "float32"
     low: tuple | None = None
@@ -57,14 +62,6 @@ class ObservationTree:
         if isinstance(space, gym.spaces.Tuple) and space.spaces:
             return cls("tuple", children=tuple(cls.from_space(child) for child in space.spaces))
         raise ValueError(f"unsupported observation space: {type(space).__name__}; expected Box or Discrete leaves")
-
-    @classmethod
-    def from_dict(cls, data):
-        return cls(data["kind"], tuple(data["shape"]), data["dtype"],
-                   None if data["low"] is None else tuple(data["low"]),
-                   None if data["high"] is None else tuple(data["high"]),
-                   tuple(data["keys"]), tuple(cls.from_dict(child) for child in data["children"]),
-                   data.get("n", 0), data.get("start", 0))
 
     def map(self, leaf):
         if self.kind in ("box", "discrete"):
@@ -119,13 +116,13 @@ class ObservationTree:
 
 
 def _box(shape, dtype, low, high):
-    def bound(values, fallback):
+    def bound(values):
         if values is None:
-            return fallback
+            raise ValueError("missing Box bounds")
         if len(values) == 1:
             return np.asarray(values[0], dtype=dtype).item()
         return np.asarray(values, dtype=dtype).reshape(shape)
-    return gym.spaces.Box(low=bound(low, -np.inf), high=bound(high, np.inf),
+    return gym.spaces.Box(low=bound(low), high=bound(high),
                           shape=shape, dtype=np.dtype(dtype))
 
 
@@ -154,58 +151,38 @@ def _load_file(path, digest, source):
 
 @dataclass(frozen=True)
 class ModelSpec:
+    __pydantic_config__ = CONFIG
     module: str
-    obs_shape: tuple[int, ...] | None
-    num_actions: int
-
-    # Immutable description for hashing and JSON snapshot metadata. Missing
-    # bounds are reserved for old snapshots which recorded only a shape.
-    obs_dtype: str = "float32"
-    obs_low: tuple[int | float | str, ...] | None = None
-    obs_high: tuple[int | float | str, ...] | None = None
-    obs_tree: ObservationTree | None = None
+    obs_tree: ObservationTree
+    num_actions: PositiveInt
     source_sha256: str | None = None
 
     @classmethod
     def from_space(cls, module: str, space: gym.Space, num_actions: int) -> "ModelSpec":
         module, digest = _file_reference(module)
-        tree = ObservationTree.from_space(space)
-        if tree.kind == "box":
-            return cls(module, tree.shape, num_actions, tree.dtype, tree.low, tree.high,
-                       source_sha256=digest)
-        return cls(module, None, num_actions, obs_tree=tree, source_sha256=digest)
+        return cls(module, ObservationTree.from_space(space), num_actions, digest)
 
     @classmethod
     def from_dict(cls, spec: dict) -> "ModelSpec":
-        return cls(
-            spec["module"], None if spec["obs_shape"] is None else tuple(spec["obs_shape"]), spec["num_actions"],
-            spec.get("obs_dtype", "float32"),
-            None if spec.get("obs_low") is None else tuple(spec["obs_low"]),
-            None if spec.get("obs_high") is None else tuple(spec["obs_high"]),
-            None if spec.get("obs_tree") is None else ObservationTree.from_dict(spec["obs_tree"]),
-            spec.get("source_sha256"),
-        )
+        return TypeAdapter(cls).validate_json(json.dumps(spec, allow_nan=False))
 
     def observation_space(self) -> gym.Space:
-        if self.obs_tree is not None:
-            return self.obs_tree.space()
-        return _box(self.obs_shape, self.obs_dtype, self.obs_low, self.obs_high)
+        space = self.obs_tree.space()
+        if ObservationTree.from_space(space) != self.obs_tree:
+            raise ValueError("invalid observation metadata")
+        return space
 
     def storage_spec(self):
-        if self.obs_tree is not None:
-            return self.obs_tree.storage_spec()
-        return jax.ShapeDtypeStruct(self.obs_shape, np.dtype(self.obs_dtype))
+        return self.obs_tree.storage_spec()
 
     def prepare_observation(self, observation):
-        if self.obs_tree is not None:
-            return self.obs_tree.prepare(observation)
-        return observation
+        return self.obs_tree.prepare(observation)
 
     def verify_source(self):
         """Recheck direct files even when the parameter layout is cached."""
+        if not self.module or self.module.endswith(".py") != (self.source_sha256 is not None):
+            raise ValueError("invalid model reference or missing source hash")
         if self.source_sha256 is None:
-            if self.module.endswith(".py"):
-                raise ValueError("direct model file requires a source hash")
             return None
         try:
             source = Path(self.module).read_bytes()
@@ -217,25 +194,9 @@ class ModelSpec:
 
     def validate_environment(self, env):
         if (not isinstance(env.action_space, gym.spaces.Discrete) or env.action_space.start != 0
-                or not self.compatible(ModelSpec.from_space(
-                    self.module, env.observation_space, int(env.action_space.n)))):
+                or self != ModelSpec.from_space(
+                    self.module, env.observation_space, int(env.action_space.n))):
             raise ValueError("environment and policy spaces do not match")
-
-    def compatible(self, other: "ModelSpec") -> bool:
-        if self == other:
-            return True
-        # The old bundled models only used shape, so legacy snapshots may
-        # be reloaded into those models without inventing their old bounds.
-        return (
-            self.obs_tree is None and other.obs_tree is None
-            and self.source_sha256 == other.source_sha256
-            and self.obs_dtype == other.obs_dtype
-            and self.module == other.module
-            and self.module in ("zoorkhaneh.models.mlp", "zoorkhaneh.models.carracing")
-            and self.obs_shape == other.obs_shape
-            and self.num_actions == other.num_actions
-            and (self.obs_low is None or other.obs_low is None)
-        )
 
     def build(self, observation_space: gym.Space | None = None) -> DiscretePolicy:
         if observation_space is None:
@@ -253,16 +214,3 @@ def actor_environment(actor_env, override):
     if override is not None and override != actor_env:
         warnings.warn(f"overriding actor environment {actor_env!r} with {override!r}", stacklevel=2)
     return actor_env if override is None else override
-
-
-def legacy_module(spec: dict) -> str:
-    """Only migrate the two known native latent model layouts."""
-    if spec.get("critic") != "latent" or spec.get("initializer") != "native" or spec.get("latent_dim") != 1:
-        raise ValueError("legacy snapshot requires the latent-q branch or explicit conversion")
-    architecture = spec["architecture"]
-    hidden = tuple(spec["hidden"])
-    if architecture == "silu" and hidden == (64, 64):
-        return "zoorkhaneh.models.mlp"
-    if architecture == "cnn" and hidden == (256, 256):
-        return "zoorkhaneh.models.carracing"
-    raise ValueError("legacy model layout has no built-in migration; use latent-q")

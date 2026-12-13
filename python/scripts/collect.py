@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import Field, PositiveInt
 from pydantic.dataclasses import dataclass
-from zoorkhaneh.config import CONFIG, Probability, Seed, parse_config
+from zoorkhaneh.config import CONFIG, Seed, parse_config
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
@@ -16,7 +16,6 @@ class CollectConfig:
     policy_url: str = "http://127.0.0.1:8080/policy"
     # TODO: Should we have these two on two different ports? Why not merge them under a single listener and use paths?
     address: str = "127.0.0.1:8081"
-    gamma: Probability | None = None  # Required only for older policies.
     envs: PositiveInt = 1
     steps: PositiveInt | None = None
     # Zero polls before each subsequent inference batch.
@@ -87,7 +86,7 @@ def main():
     cpu = jax.devices("cpu")[0]
     seed = resolve_seed(args.seed)
     key_seed, *seeds = spawn_seeds(seed, args.envs + 1)
-    current = download(args.policy_url, cpu, legacy_gamma=args.gamma)
+    current = download(args.policy_url, cpu)
     spec = current.model
     env_id = actor_environment(current.env, args.env)
     codec = ObservationCodec(spec.storage_spec())
@@ -98,8 +97,8 @@ def main():
         if deadline is None:
             deadline = monotonic() + args.refresh_seconds
         elif deadline <= monotonic():
-            new = download(args.policy_url, cpu, legacy_gamma=args.gamma)
-            if (args.env is None and new.env != current.env) or not spec.compatible(new.model):
+            new = download(args.policy_url, cpu)
+            if (args.env is None and new.env != current.env) or spec != new.model:
                 raise ValueError("trainer changed environment or model; restart collector")
             if args.env is not None and new.env != current.env:
                 actor_environment(new.env, args.env)

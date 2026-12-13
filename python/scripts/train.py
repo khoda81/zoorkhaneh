@@ -84,7 +84,7 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     device = jax.devices(args.device)[0]
     initialization = args.initialization
     if isinstance(initialization, LoadActor):
-        source = actor_io.load(initialization.path, cpu, legacy_gamma=args.gamma)
+        source = actor_io.load(initialization.path, cpu)
         env_id, spec = actor_environment(source.env, initialization.env), source.model
         if initialization.env is not None:
             env = gym.make(env_id)
