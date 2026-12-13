@@ -38,13 +38,20 @@ class HeadReplay:
 
     def __init__(
         self, storage: replay.FlatReplay, *, seed: int,
-        mutable: bool = False,
+        mutable: bool = False, rng_state: dict | None = None,
     ):
         self._device = storage.edge.device
         self.observation_spec = jax.tree.map(
             lambda x: jax.ShapeDtypeStruct(x.shape[1:], x.dtype), storage.storage.obs)
         self._mutable = mutable
         self._rng = np.random.default_rng(seed)
+        if rng_state is not None:
+            try:
+                self._rng.bit_generator.state = rng_state
+            except (TypeError, KeyError, ValueError, OverflowError) as exc:
+                raise ValueError("invalid replay RNG state") from exc
+            if self._rng.bit_generator.state != rng_state:
+                raise ValueError("noncanonical replay RNG state")
         self._heads: dict[int, _Head] = {}
         self._owners: dict[int, int] = {}
         self._edges = np.array(storage.edge, dtype=np.uint8, copy=True)
@@ -229,6 +236,11 @@ class HeadReplay:
         if self._mutable:
             return replay.snapshot_refs(self.storage)
         return jax.tree.map(lambda x: x.copy(), self.storage)
+
+    def export(self) -> tuple[replay.FlatReplay, dict]:
+        """Include staged writes. Transport stream IDs and open heads die on restart."""
+        self.commit_staged()
+        return self.snapshot(), self._rng.bit_generator.state
 
     def synchronize(self) -> None:
         if self._mutable:

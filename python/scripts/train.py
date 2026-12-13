@@ -42,8 +42,14 @@ class CreateActor:
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
+class Resume:
+    """Resume policy, optimizer, random streams, counters and replay together."""
+    path: Path
+
+
+@dataclass(frozen=True, kw_only=True, config=CONFIG)
 class TrainerConfig:
-    initialization: LoadActor | CreateActor
+    initialization: LoadActor | CreateActor | Resume
     capacity: Capacity
     batch_size: PositiveInt
     temporal_size: PositiveInt = 1
@@ -53,6 +59,11 @@ class TrainerConfig:
     seed: Seed | None = None
     device: Device | None = None
     mutable_replay: bool = False
+    load_replay: Path | None = None
+
+    def __post_init__(self):
+        if self.load_replay is not None and isinstance(self.initialization, Resume):
+            raise ValueError("a checkpoint already includes replay")
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
@@ -62,6 +73,21 @@ class DaemonConfig(TrainerConfig):
     experience_addr: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_EXPERIENCE_ADDR", "127.0.0.1:8081"))
     policy_addr: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_POLICY_ADDR", "127.0.0.1:8080"))
     update_chunk: PositiveInt = 1
+    # Write at a safe update boundary on Ctrl+C.
+    checkpoint: Path | None = None
+    save_replay: Path | None = None
+
+    def __post_init__(self):
+        super().__post_init__()
+        outputs = [p.resolve() for p in (self.checkpoint, self.save_replay) if p is not None]
+        if len(set(outputs)) != len(outputs):
+            raise ValueError("checkpoint and replay require distinct output paths")
+        if isinstance(self.initialization, LoadActor) and self.initialization.path.resolve() in outputs:
+            raise ValueError("cannot overwrite an input actor with a different artifact")
+        if isinstance(self.initialization, Resume) and self.save_replay and self.initialization.path.resolve() == self.save_replay.resolve():
+            raise ValueError("cannot overwrite an input checkpoint with replay")
+        if self.load_replay and self.checkpoint and self.load_replay.resolve() == self.checkpoint.resolve():
+            raise ValueError("cannot overwrite input replay with a checkpoint")
 
 
 def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
@@ -70,7 +96,7 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     import jax
     import numpy as np
     import optax
-    from zoorkhaneh import actor_io
+    from zoorkhaneh import actor_io, checkpoint
     from zoorkhaneh.engine import replay
     from zoorkhaneh.engine.replay_runtime import HeadReplay
     from zoorkhaneh.engine.trainer import Policy, Trainer
@@ -82,7 +108,11 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     print(f"seed={args.seed}", flush=True)
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
+    optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
     initialization = args.initialization
+    if isinstance(initialization, Resume):
+        trainer, env_id = checkpoint.load(initialization.path, args, optimizer, device)
+        return trainer, env_id, args
     if isinstance(initialization, LoadActor):
         source = actor_io.load(initialization.path, cpu)
         env_id, spec = actor_environment(source.env, initialization.env), source.model
@@ -112,13 +142,15 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     observation_spec = spec.storage_spec()
     # Reject unsupported wire dtypes/shapes before opening the server.
     ObservationCodec(observation_spec).header(spec.num_actions)
-    optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
     with jax.default_device(device):
-        storage = replay.flat_init(args.capacity, observation_spec, (), np.int32)
+        if args.load_replay is None:
+            storage = replay.flat_init(args.capacity, observation_spec, (), np.int32)
+            memory = HeadReplay(storage, seed=args.seed, mutable=args.mutable_replay)
+        else:
+            memory = checkpoint.load_replay(args.load_replay, env_id, spec, args, device)
         trainer = Trainer(
             Policy(spec, definition, params), optimizer, optimizer.init(params),
-            HeadReplay(storage,
-                       seed=args.seed, mutable=args.mutable_replay), jax.random.key(args.seed),
+            memory, jax.random.key(args.seed),
             gamma=args.gamma, batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
     return trainer, env_id, args
@@ -129,7 +161,7 @@ def main() -> None:
     configure_xla()
     native = load_native()
     trainer, env_id, config = create_trainer(config)
-    from zoorkhaneh import actor_io
+    from zoorkhaneh import actor_io, checkpoint
     from zoorkhaneh.collectors.gymnasium import ActorSnapshot
     from zoorkhaneh.engine.scheduler import run
     from zoorkhaneh.observation import ObservationCodec
@@ -142,12 +174,22 @@ def main() -> None:
         run(trainer, io, config,
             lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, config.gamma)),
             native.PolicyBytes)
+        # The scheduler only returns after a requested, orderly shutdown.
+        io.close()
+        io = None
+        if config.checkpoint:
+            checkpoint.save(config.checkpoint, trainer, env_id, config)
+            print(f"saved checkpoint {config.checkpoint}", flush=True)
+        if config.save_replay:
+            checkpoint.save_replay(config.save_replay, trainer, env_id)
+            print(f"saved replay {config.save_replay}", flush=True)
     except KeyboardInterrupt:
-        print("interrupted", file=sys.stderr)
-        raise SystemExit(130) from None
+        pass
     finally:
         if io is not None:
             io.close()
+    print("interrupted", file=sys.stderr)
+    raise SystemExit(130)
 
 
 if __name__ == "__main__":

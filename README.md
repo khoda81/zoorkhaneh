@@ -219,6 +219,27 @@ Keep the original runtime for older experiments or export a new policy from
 a current trainer. Only load trusted files because model references identify
 executable Python code.
 
+The trainer can write two kinds of archive on an orderly <kbd>Ctrl</kbd>+<kbd>C</kbd>.
+Add the following options before the initialization subcommand.
+
+- `--checkpoint run.npz` saves the policy, optimizer moments, learner key,
+  submitted update count, replay and its placement RNG together. The owner
+  finishes the current dispatch and includes staged replay patches before
+  atomically replacing the destination. Resume with
+  `initialization:resume --initialization.path run.npz` and the same optimizer,
+  learning rate, discount, batch size, temporal size and capacity.
+  The device and mutable replay setting may change. The database target
+  remains an absolute update count.
+- `--save-replay experience.npz` exports just the ring and placement RNG.
+  Use `--load-replay experience.npz` with a fresh or weights-only initialization.
+  Environment, spaces and capacity must match. A replay export can be used
+  with a different model. Live TCP stream IDs and open heads are never restored.
+  Unread network data is outside the checkpoint boundary.
+
+Use `zoorkhaneh.checkpoint.save` and `save_replay` from the owner thread
+for explicit snapshots during an embedded run. The HTTP policy endpoint
+continues to serve inference weights only.
+
 Each live experience stream owns a head and advances independently in one
 flat ring. Rewards are stored directly on their outgoing edges, alongside
 actions and topology; no cumulative reward reconstruction is needed.

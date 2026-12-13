@@ -19,11 +19,13 @@ def test_scheduler_dispatches_ahead_and_hits_exact_target(monkeypatch):
     )
 
     class Trainer:
+        updates = 0
         gamma = .99
         batch_size = 8
         temporal_size = 1
 
         def update(self, count):
+            self.updates += count
             trace.append(("dispatch", count))
             return SimpleNamespace(params=len(trace)), {"loss": .1}
 
@@ -71,7 +73,7 @@ def test_idle_staged_upload_is_flushed_before_waiting(monkeypatch):
             pass
 
     replay = Replay()
-    trainer = SimpleNamespace(replay=replay, gamma=.99, batch_size=8, temporal_size=1)
+    trainer = SimpleNamespace(replay=replay, updates=0, gamma=.99, batch_size=8, temporal_size=1)
     io = SimpleNamespace(clear_wake=lambda: None, target=lambda: 0,
                          drain_experience=list, report_state=lambda *args: None)
     config = SimpleNamespace(update_chunk=2, lr=.003, optimizer="adam")

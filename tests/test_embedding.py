@@ -155,11 +155,12 @@ def test_idle_daemon_exits_on_sigint(trainer_args, tmp_path):
     # Ephemeral ports avoid collisions with unrelated services.
     env = dict(os.environ, ZOORKHANEH_EXPERIENCE_ADDR="127.0.0.1:0",
                ZOORKHANEH_POLICY_ADDR="127.0.0.1:0")
+    checkpoint = tmp_path / "shutdown.npz"
     log = tmp_path / "daemon.log"
     with log.open("wb") as out:
         proc = subprocess.Popen(
             [sys.executable, "-m", "scripts.train",
-             "--uri", "http://127.0.0.1:1", "--database", "test", "--update-chunk", "2", *trainer_args],
+             "--uri", "http://127.0.0.1:1", "--database", "test", "--update-chunk", "2", "--checkpoint", str(checkpoint), *trainer_args],
             stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True,
         )
         try:
@@ -174,6 +175,9 @@ def test_idle_daemon_exits_on_sigint(trainer_args, tmp_path):
             while b"interrupted" not in log.read_bytes() and time.monotonic() < deadline:
                 time.sleep(.05)
             assert b"interrupted" in log.read_bytes(), log.read_text(errors="replace")
+            resumed, _, _ = create_trainer([*trainer_args[:-3], "initialization:resume",
+                                            "--initialization.path", str(checkpoint)])
+            assert resumed.updates == 0 and not resumed.replay.size
         finally:
             # Even a failed test must not leave the trainer listening.
             try:

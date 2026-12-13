@@ -22,6 +22,7 @@ class Policy:
 class OptimizationSnapshot(NamedTuple):
     state: optax.OptState
     key: jax.Array
+    updates: int
 
 
 class PolicySnapshot(NamedTuple):
@@ -40,7 +41,7 @@ class Trainer:
     def __init__(
         self, policy: Policy, optimizer: optax.GradientTransformation,
         optimizer_state: optax.OptState, replay: HeadReplay,
-        key: jax.Array, *, gamma: float, batch_size: int, temporal_size: int = 1,
+        key: jax.Array, *, gamma: float, batch_size: int, temporal_size: int = 1, updates: int = 0,
     ):
         self.policy = policy
         self.optimizer = optimizer
@@ -50,6 +51,7 @@ class Trainer:
         self.gamma = gamma
         self.batch_size = batch_size
         self.temporal_size = temporal_size
+        self.updates = updates
         self._compiled = {}
 
     @property
@@ -75,12 +77,13 @@ class Trainer:
             )
         state, metrics = self._compiled[signature](self.state, self.replay.storage)
         self.policy.params, self.optimizer_state, self._key = state
+        self.updates += count
         return state, metrics
 
     def policy_snapshot(self, include_optimizer: bool = False) -> PolicySnapshot:
         """Immutable arrays from one submitted update boundary; no device wait."""
         optimization = (
-            OptimizationSnapshot(self.optimizer_state, self._key)
+            OptimizationSnapshot(self.optimizer_state, self._key, self.updates)
             if include_optimizer else None
         )
         return PolicySnapshot(self.policy.spec, self.policy.params, optimization)
@@ -108,8 +111,10 @@ class Trainer:
         if snapshot.optimization is None:
             opt = self.optimizer.init(params)
             key = self._key
+            self.updates = 0
         else:
             if not compatible(self.optimizer_state, snapshot.optimization.state):
                 raise ValueError("policy snapshot optimizer state mismatch")
-            opt, key = jax.device_put(snapshot.optimization, device)
+            opt, key = jax.device_put((snapshot.optimization.state, snapshot.optimization.key), device)
+            self.updates = snapshot.optimization.updates
         self.policy.params, self.optimizer_state, self._key = params, opt, key

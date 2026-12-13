@@ -1,9 +1,11 @@
 """Single-owner learner scheduling; native I/O workers never mutate the trainer."""
 
 import logging
+import signal
 from dataclasses import dataclass
 from math import isfinite
 from selectors import EVENT_READ, DefaultSelector
+from socket import socketpair
 from threading import Condition, Event, Lock, Thread
 from time import monotonic_ns
 from typing import Any
@@ -27,12 +29,6 @@ def stage_experience(replay, frames: list[tuple[int, bytes | None, int, int, flo
                  None if edge == 0 else Transition(np.int32(action), np.float32(reward), edge == 2)))
         for stream, obs, edge, action, reward in frames
     )
-
-
-@dataclass(frozen=True, slots=True)
-class Scan:
-    count: int
-    result: Any
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,14 +121,13 @@ def telemetry_worker(io, mailbox):
             logging.exception("telemetry delivery failed")
 
 
-def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
+def schedule(trainer, io, config, offer_policy, offer_telemetry, wait, stopping=lambda: False):
     """Dispatch one scan ahead of retirement; sleep only when no work remains.
 
     Replay ownership stays on this thread. Counts are host-observed, and
-    submitted is derived from completed plus the outstanding scan.
+    the trainer owns the submitted update count.
     """
     replay = trainer.replay
-    completed = 0
     in_flight = None
     metrics = None
     last_target = None
@@ -140,7 +135,7 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
     started = monotonic_ns()
     codec = None
 
-    while True:
+    while not stopping():
         # Clear the wakeup socket before examining ingress. Any later
         # producer notification remains readable until the next iteration.
         io.clear_wake()
@@ -153,7 +148,7 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
             stage_experience(replay, frames, codec)
             committed |= replay.commit_ready()
 
-        submitted = completed + (in_flight.count if in_flight is not None else 0)
+        submitted = trainer.updates
         count = min(config.update_chunk, max(0, target - submitted))
 
         # With no learning work to overlap, flush staged experience instead
@@ -165,11 +160,10 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
             if committed:
                 replay.synchronize()
 
-        next_scan = Scan(count, trainer.update(count)) if count and replay.size else None
+        next_scan = trainer.update(count) if count and replay.size else None
         if in_flight is not None:
-            state, metrics = jax.block_until_ready(in_flight.result)
-            completed += in_flight.count
-            offer_policy(completed, state.params)
+            state, metrics = jax.block_until_ready(in_flight)
+            offer_policy(submitted, state.params)
         in_flight = next_scan
 
         target_changed = target != last_target
@@ -178,8 +172,7 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
                             trainer.temporal_size, config.optimizer, config.update_chunk,
                             replay.capacity)
             last_target = target
-        counters = (completed + (in_flight.count if in_flight is not None else 0),
-                    completed, replay.size)
+        counters = (trainer.updates, submitted, replay.size)
         if target_changed or counters != last_counters:
             offer_telemetry(Report(*counters, (monotonic_ns() - started) // 1000, metrics))
             last_counters = counters
@@ -192,7 +185,7 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait):
 
 def run(trainer, io, config, serialize, wrap_bytes):
     policy = PolicyWorker(
-        io, (0, trainer.policy.params),
+        io, (trainer.updates, trainer.policy.params),
         serialize,
         wrap_bytes,
     )
@@ -202,9 +195,26 @@ def run(trainer, io, config, serialize, wrap_bytes):
     policy.start()
     telemetry.start()
     try:
-        with DefaultSelector() as selector:
+        # SIGINT must not interrupt a replay patch or split a parameter/optimizer
+        # update. Wake an idle selector and exit between scheduler iterations.
+        reader, writer = socketpair()
+        with reader, writer, DefaultSelector() as selector:
             selector.register(io, EVENT_READ)
-            schedule(trainer, io, config, policy.offer, mailbox.offer, selector.select)
+            selector.register(reader, EVENT_READ)
+            stopping = False
+
+            def request_stop(*_):
+                nonlocal stopping
+                if not stopping:
+                    stopping = True
+                    writer.send(b"x")
+
+            previous = signal.signal(signal.SIGINT, request_stop)
+            try:
+                schedule(trainer, io, config, policy.offer, mailbox.offer, selector.select,
+                         lambda: stopping)
+            finally:
+                signal.signal(signal.SIGINT, previous)
     finally:
         mailbox.close()
         policy.close()
