@@ -4,21 +4,24 @@
   "type": "module",
   "scripts": {
     "dev": "bun run worker && bun --hot --port 8090 ./index.html",
-    "build": "bun run worker && bun build ./index.html --outdir=dist --minify",
+    "build": "bun run worker && NODE_ENV=production bun ./build.ts",
     "generate": "uv run --no-sync --project .. python -m scripts.control_bindings",
-    "check": "tsc --noEmit",
+    "check": "bun --bun svelte-check --tsconfig ./tsconfig.json",
     "test": "bun test",
-    "worker": "bun build ./src/forecast.worker.ts --minify --outfile=dist/forecast.worker.js"
+    "worker": "bun build ./src/forecast.worker.ts --minify --outfile=dist/forecast.worker.txt"
   },
   "dependencies": {
+    "@lucide/svelte": "1.58.0",
     "@qbar/qbar": "0.4.1",
     "chart.js": "4.6.3",
-    "lucide": "1.24.0",
     "plotly.js-basic-dist-min": "4.1.2",
-    "spacetimedb": "2.17.0"
+    "spacetimedb": "2.17.0",
+    "svelte": "5.57.3"
   },
   "devDependencies": {
     "@types/bun": "^1.3.0",
+    "bun-plugin-svelte": "0.0.6",
+    "svelte-check": "4.7.8",
     "typescript": "^5.9.3"
   }
 }

@@ -1,4 +1,5 @@
-import workerCode from "../dist/forecast.worker.js" with { type: "text" };
+// Bun's dev server chooses the loader by extension when a rebuilt worker changes.
+import workerCode from "../dist/forecast.worker.txt";
 import type { PlotMessage } from "./forecast.worker";
 import type { Move } from "./trajectory";
 
@@ -10,10 +11,11 @@ export function episodeChart(canvas: HTMLCanvasElement, onStatus: (status: strin
   const surface = canvas.transferControlToOffscreen();
   worker.postMessage({ canvas: surface }, [surface]);
   const send = (data: PlotMessage) => worker.postMessage(data);
-  new ResizeObserver(([entry]) => {
+  const observer = new ResizeObserver(([entry]) => {
     const { width, height } = entry.contentRect;
     if (width && height) send({ width, height, ratio: window.devicePixelRatio });
-  }).observe(canvas);
+  });
+  observer.observe(canvas);
 
   let start: number | undefined;
   canvas.onpointermove = (e) => send({ hover: e.offsetX });
@@ -32,6 +34,10 @@ export function episodeChart(canvas: HTMLCanvasElement, onStatus: (status: strin
   canvas.ondblclick = () => send({ zoom: null });
 
   return {
+    destroy() {
+      observer.disconnect();
+      worker.terminate();
+    },
     replace: (gamma: number, initial: number | null, moves: Move[]) => send({ gamma, initial, moves }),
     append: (move: Move) => send({ move }),
   };
