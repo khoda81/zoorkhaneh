@@ -2,11 +2,10 @@ import gymnasium as gym
 import jax
 import numpy as np
 import pytest
-from scripts.play import PlayConfig
 from zoorkhaneh.actor_io import ActorFile
 from zoorkhaneh.collectors.decision import Actor, Choice
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
-from zoorkhaneh.config import LatentMode, parse_config
+from zoorkhaneh.config import LatentMode
 from zoorkhaneh.model import ModelSpec
 
 
@@ -81,11 +80,6 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
 
 
 def test_player_latent_mode(snapshot):
-    assert parse_config(PlayConfig, []).latent_mode is LatentMode.EPISODE
-    for mode in LatentMode:
-        assert (
-            parse_config(PlayConfig, ["--latent-mode", mode.value]).latent_mode is mode
-        )
     x = np.zeros(4, np.float32)
     actor = Actor(snapshot, jax.devices("cpu")[0], 3, x, LatentMode.CONSTANT)
     assert actor.z == (0.0,)

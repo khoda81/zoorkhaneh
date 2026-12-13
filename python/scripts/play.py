@@ -1,32 +1,18 @@
 """Interactive autonomous play, human overrides, and live experience capture."""
 
-import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import field
 from http.client import HTTPException
+from itertools import count
 from pathlib import Path
 from threading import Lock
 from time import sleep
-from typing import Annotated, Literal
-from zipfile import BadZipFile
+from typing import Annotated
 
-import tyro
-from pydantic import BeforeValidator, NonNegativeInt
+from pydantic import Field
 from pydantic.dataclasses import dataclass
-from zoorkhaneh.config import (
-    CONFIG,
-    Device,
-    LatentMode,
-    PositiveFinite,
-    Seed,
-    parse_config,
-)
-
-
-def parse_keys(value):
-    return json.loads(value) if isinstance(value, str) else value
+from zoorkhaneh.config import CONFIG, LatentMode, Seed, parse_config
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
@@ -37,43 +23,14 @@ class PlayConfig:
     # Optional override; checked against the actor's spaces.
     env: str | None = None
 
-    # JSON object mapping keys or chords to action indices. Empty uses the environment defaults.
-    keys: Annotated[
-        dict[str, NonNegativeInt],
-        BeforeValidator(parse_keys),
-        tyro.conf.arg(constructor=str),
-    ] = field(default_factory=dict)
-    # Frame rate for paced playback. Defaults to the environment's render rate.
-    fps: PositiveFinite | None = None
-    render_mode: Literal["paused", "play", "turbo"] = "play"
-    # Synchronize automatic steps to browser animation frames.
-    vsync: bool = False
-    # Interval for timed policy updates. Defaults to one second.
-    refresh_seconds: PositiveFinite = 1.0
-    # Initial inference device. Switch devices in the dashboard with F3.
-    device: Device = "cpu"
-    # Which transitions to send to replay at startup.
-    recording: Literal["off", "all", "overrides"] = "off"
-    # When to draw z. Constant starts at zero and can be set with the slider.
-    latent_mode: tyro.conf.EnumChoicesFromValues[LatentMode] = LatentMode.EPISODE
-
+    port: Annotated[int, Field(ge=1, le=65535)] = 8082
+    # Exact additional dashboard origin when using a trusted reverse proxy.
+    origin: str | None = None
     seed: Seed | None = None
 
     def __post_init__(self):
         if self.actor_path is not None and self.policy_url is not None:
             raise ValueError("choose either --actor-path or --policy-url")
-        if any(not chord.strip() for chord in self.keys):
-            raise ValueError("key bindings must have nonempty chords")
-
-
-DEFAULT_KEYS = {
-    "CartPole-v1": {"a": 0, "d": 1},
-    "MountainCar-v0": {"a": 0, "s": 1, "d": 2},
-    "Acrobot-v1": {"a": 0, "s": 1, "d": 2},
-    "LunarLander-v3": {"s": 0, "a": 1, "w": 2, "d": 3},
-    "CarRacing-v3": {"s": 4, "a": 1, "d": 2, "w": 3, "q": 0},
-    "CarRacingCNN-v3": {"s": 4, "a": 1, "d": 2, "w": 3, "q": 0},
-}
 
 
 class PolicySource:
@@ -117,7 +74,6 @@ class PolicySource:
             OSError,
             HTTPException,
             EOFError,
-            BadZipFile,
             ValueError,
             ImportError,
             KeyError,
@@ -228,17 +184,12 @@ def main():
 
     seed = resolve_seed(args.seed)
     print(f"seed={seed}", flush=True)
-    env_seed, actor_seed = spawn_seeds(seed, 2)
     devices = list(jax.devices("cpu"))
     cpu = devices[0]
     try:
         devices.extend(jax.devices("gpu"))
     except RuntimeError:
         pass
-    device = next((d for d in devices if d.platform == args.device), None)
-    if device is None:
-        raise ValueError(f"requested inference device is unavailable: {args.device}")
-
     path = Path(args.actor_path) if args.actor_path is not None else None
     url = args.policy_url or "http://127.0.0.1:8080/policy"
     stamp = None
@@ -256,14 +207,16 @@ def main():
 
     if path is not None:
         while not path.exists():
-            sleep(args.refresh_seconds)
+            sleep(1)
     initial = load()
     env_id = actor_environment(initial.env, args.env)
 
     source = PolicySource(load, initial, args.env)
+    sessions = count()
 
     @contextmanager
     def session():
+        env_seed, actor_seed = spawn_seeds(seed, 2, offset=next(sessions))
         env = gym.make(env_id, render_mode="rgb_array")
         try:
             current, error = source.request().result()
@@ -274,7 +227,7 @@ def main():
             obs = codec.normalize(
                 current.model.prepare_observation(env.reset(seed=env_seed)[0])
             )
-            actor = Actor(current, device, actor_seed, obs, args.latent_mode)
+            actor = Actor(current, cpu, actor_seed, obs, LatentMode.EPISODE)
             recorder = Recorder(
                 lambda: ExperienceStream(
                     args.address, codec, current.model.num_actions, timeout=2
@@ -294,7 +247,6 @@ def main():
             source,
             args,
             env_id,
-            args.keys or DEFAULT_KEYS.get(env_id.split(":")[-1], {}),
             {str(d): d for d in devices},
         )
     except KeyboardInterrupt:

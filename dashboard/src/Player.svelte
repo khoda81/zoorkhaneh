@@ -3,20 +3,25 @@
   import Agent from "./Agent.svelte";
   import Transport from "./Transport.svelte";
   import { episodeChart } from "./episode-chart";
-  import { Playback, format, type State } from "./playback.svelte";
+  import { Playback, format, sessionKey, type State } from "./playback.svelte";
+  import { offer } from "./video";
   import { reevaluate, type Move } from "./trajectory";
 
   let { visible }: { visible: boolean } = $props();
 
-  const options = $state({ pauseBlur: false, autoReset: true, preview: true });
+  const endpoint = new URLSearchParams(location.search).get("player") ?? "ws://127.0.0.1:8082";
+  let video: HTMLVideoElement;
+  let peer: RTCPeerConnection | undefined;
   let socket = $state.raw<WebSocket>();
   let player = $state.raw<Playback>();
   let snapshot = $derived(player?.state);
+  let live = $derived(!!snapshot && snapshot.playback !== "paused");
   let name = $state("Player");
   let disconnected = $state("");
   let canvas: HTMLCanvasElement;
   let chart: HTMLCanvasElement;
-  let frame = $state.raw<{ ratio: number; renderMs: number; details: string; timing: string }>();
+  let frame = $state.raw<{ ratio: number; details: string; timing: string }>();
+  let renderMs = $state<number>();
   const decoder = new TextDecoder();
 
   // Keep the trajectory as plain objects for structured cloning to the worker.
@@ -28,7 +33,8 @@
   let status = $derived.by(() => {
     if (!socket) return disconnected;
     if (!snapshot) return "Connecting…";
-    if (!snapshot.done) return "";
+    if (live) return "Live";
+    if (!snapshot.done) return player?.video === "connecting" ? "Connecting video…" : "";
     return last?.terminated ? "Terminal" : "Truncated";
   });
 
@@ -47,7 +53,7 @@
     const latentChanged =
       previous && (state.mode !== previous.mode || state.z.some((v, i) => previous.z[i] !== v));
     const initialChanged = !state.step && initialForecast(previous) !== initialForecast(state);
-    if (reset) moves = [];
+    if (reset) moves = state.history ?? [];
     if (reset || initialChanged || (review && (latentChanged || state.move))) {
       review = undefined;
       replacePlot(session, state);
@@ -70,19 +76,53 @@
     } else player.send({ op: "review" });
   }
 
+  async function streaming(session: Playback, ws: WebSocket) {
+    if (!window.RTCPeerConnection) {
+      session.video = "unavailable";
+      return;
+    }
+    const rtc = new RTCPeerConnection({ iceServers: session.info.iceServers });
+    peer = rtc;
+    rtc.ontrack = (e) => {
+      if (peer === rtc) video.srcObject = new MediaStream([e.track]);
+    };
+    rtc.onconnectionstatechange = () => {
+      if (peer !== rtc) return;
+      if (rtc.connectionState === "connected") session.video = "ready";
+      else if (["closed", "failed", "disconnected"].includes(rtc.connectionState)) {
+        session.video = "unavailable";
+        session.pause();
+      }
+    };
+    await offer(rtc, ws);
+  }
+
   async function receive(ws: WebSocket, data: ArrayBuffer | string) {
     if (socket !== ws) return;
     if (typeof data === "string") {
-      player = new Playback(ws, JSON.parse(data), options, () => visible);
+      const message = JSON.parse(data);
+      if (message.op === "answer") {
+        await peer?.setRemoteDescription({ type: "answer", sdp: message.sdp }).catch((err) => {
+          console.warn("Cannot start video", err);
+          if (player && ws === socket) player.video = "unavailable";
+        });
+        return;
+      }
+      if (message.op !== "welcome") throw Error("Unexpected player message");
+      player = new Playback(ws, message, () => visible);
       name = player.info.env;
+      streaming(player, ws).catch((err) => {
+        console.warn("Cannot start video", err);
+        if (player && ws === socket) player.video = "unavailable";
+      });
       return;
     }
 
     const session = player;
-    if (!session || session.sent === undefined) throw Error("Unexpected player response");
+    if (!session) throw Error("Unexpected player response");
     const length = new DataView(data).getUint32(0, true);
     const state: State = JSON.parse(decoder.decode(new Uint8Array(data, 4, length)));
-    // Policy and control responses have no new video frame.
+    // The WebSocket still and state replace video together after pausing.
     if (length + 4 < data.byteLength) {
       const { renderMs, encodeMs, inferMs } = state;
       if (renderMs === undefined || encodeMs === undefined) throw Error("Missing frame timing");
@@ -99,32 +139,49 @@
       } finally {
         bitmap.close();
       }
-      const elapsed = performance.now() - session.sent;
+      const elapsed = state.ack ? ` · ${(performance.now() - session.sent).toFixed(1)} ms round trip` : "";
       const inference = format(inferMs === null ? null : +inferMs.toFixed(2));
       frame = {
         ratio: canvas.width / canvas.height,
-        renderMs,
         details: `Render ${renderMs.toFixed(2)} ms · JPEG ${encodeMs.toFixed(2)} ms`,
-        timing: `${inference} ms inference · ${elapsed.toFixed(1)} ms round trip · ${Math.ceil(data.byteLength / 1024)} KiB`,
+        timing: `${inference} ms inference${elapsed} · ${Math.ceil(data.byteLength / 1024)} KiB`,
       };
     }
 
+    if (state.renderMs !== undefined) renderMs = state.renderMs;
     updateHistory(session, state);
     session.receive(state);
   }
 
   function connect() {
-    const ws = new WebSocket("ws://127.0.0.1:8082");
+    const ws = new WebSocket(endpoint);
     socket = ws;
     ws.binaryType = "arraybuffer";
-    ws.onmessage = (e) =>
-      receive(ws, e.data).catch((err) => {
-        console.error(err);
-        ws.close(4000, "Unable to render the player response");
-      });
+    ws.onopen = () => {
+      let token = null;
+      try {
+        token = sessionStorage.getItem(sessionKey(ws.url));
+      } catch {
+        // Private browsing may disable storage.
+      }
+      ws.send(JSON.stringify({ op: "attach", token }));
+    };
+    // Preserve wire order across asynchronous JPEG decoding and signaling.
+    let received = Promise.resolve();
+    ws.onmessage = (e) => {
+      received = received
+        .then(() => receive(ws, e.data))
+        .catch((err) => {
+          console.error(err);
+          ws.close(4000, "Unable to render the player response");
+        });
+    };
     ws.onclose = (e) => {
       if (socket !== ws) return;
       player?.cancel();
+      peer?.close();
+      peer = undefined;
+      video.srcObject = null;
       socket = undefined;
       player = undefined;
       disconnected = e.reason || "Disconnected";
@@ -139,7 +196,6 @@
     untrack(() => {
       if (!active) player?.clearInput();
       else if (!socket) connect();
-      else player?.schedule();
     });
   });
 
@@ -148,13 +204,14 @@
     const { signal } = listeners;
     window.addEventListener("keydown", (e) => player?.keydown(e), { signal });
     window.addEventListener("keyup", (e) => player?.keyup(e), { signal });
-    window.addEventListener("blur", () => player?.clearInput(options.pauseBlur), { signal });
+    window.addEventListener("blur", () => player?.clearInput(player.prefs.pauseBlur), { signal });
     window.addEventListener("click", blurButton, { signal });
     window.addEventListener("pagehide", () => socket?.close(), { signal });
     document.addEventListener("visibilitychange", visibility, { signal });
     return () => {
       listeners.abort();
       player?.cancel();
+      peer?.close();
       socket?.close();
       socket = undefined;
       graph?.destroy();
@@ -162,8 +219,7 @@
   });
 
   function visibility() {
-    if (document.hidden) player?.clearInput(options.pauseBlur);
-    else player?.schedule();
+    if (document.hidden) player?.clearInput();
   }
 
   // A mouse click shouldn't arm a button for the next Enter or Space shortcut.
@@ -179,7 +235,18 @@
       <span id="game" title={name}>{name.split(":").at(-1)}</span>
       <span id="status" class="meta" role="status">{status}</span>
     </div>
-    <span class="meta" id="player-timing" title={frame?.details}>{frame?.timing ?? ""}</span>
+    <span
+      class="meta"
+      id="player-timing"
+      title={live ? "Video may lag the latest simulation state" : frame?.details}
+    >
+      {#if live && player && snapshot}
+        {format(snapshot.inferMs === null ? null : +snapshot.inferMs.toFixed(2))} ms inference · WebRTC · {player
+          .prefs.videoFps} FPS target
+      {:else}
+        {frame?.timing ?? ""}
+      {/if}
+    </span>
     <button id="connect" onclick={() => (socket ? socket.close() : connect())}
       >{socket ? "Disconnect" : "Connect"}</button
     >
@@ -187,14 +254,30 @@
   <div id="offline" class="pad" hidden={!!socket}>
     <h2>Start a local player</h2>
     <p>Run this from the repository, then connect.</p>
-    <code>uv run --extra human python -m scripts.play --render-mode paused</code>
+    <code>uv run --extra human python -m scripts.play</code>
   </div>
   <div id="session" hidden={!snapshot} style:--frame-ratio={frame?.ratio}>
     <div class="layout">
       <section class="viewer" aria-label="Episode playback">
-        <canvas aria-label="Live environment" id="frame" width="600" height="400" bind:this={canvas}></canvas>
+        <canvas
+          hidden={live}
+          aria-label="Paused environment"
+          id="frame"
+          width="600"
+          height="400"
+          bind:this={canvas}
+        ></canvas>
+        <video
+          hidden={!live}
+          aria-label="Live environment"
+          id="video"
+          muted
+          autoplay
+          playsinline
+          bind:this={video}
+        ></video>
         {#if player && snapshot}
-          <Transport {player} {snapshot} renderMs={frame?.renderMs} />
+          <Transport {player} {snapshot} {renderMs} />
         {/if}
       </section>
       {#if player && snapshot}
@@ -202,6 +285,9 @@
       {/if}
     </div>
     <div id="player-error" role="alert">
+      {#if player?.video === "unavailable"}
+        Video unavailable. Reconnect for live play, or use Step and hold Enter.
+      {/if}
       {snapshot?.error ?? (snapshot?.recorder.startsWith("error:") ? snapshot.recorder : "")}
     </div>
     <section class="history" aria-label="Episode history">
@@ -221,9 +307,9 @@
             <button
               class="toggle"
               id="remember"
-              aria-pressed={player.remember}
+              aria-pressed={player.prefs.remember}
               title={player.info.observationBytes + " bytes per observation · applies on reset"}
-              onclick={() => (player!.remember = !player!.remember)}>Keep from reset</button
+              onclick={() => player?.change({ remember: !player.prefs.remember })}>Keep from reset</button
             >
             <button
               id="review"

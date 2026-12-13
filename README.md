@@ -125,42 +125,57 @@ bun run dev
 ```
 
 ```sh
-uv run --extra human python -m scripts.play --render-mode paused
+uv run --extra human python -m scripts.play
 ```
 
 Open [Player](http://localhost:8090/#player). The default source is the local
 trainer. Use `--actor-path actor.npz` for a file or `--policy-url URL` for a
-different trusted policy service. Set `--device gpu` with the CUDA extra for
-GPU inference at startup. The device selector or <kbd>F3</kbd> switches between
-available devices without resetting the episode or latent. The first prediction
-on each device may take longer while JAX compiles. The browser never loads model code.
+different trusted policy service. Include `--extra cuda` to make GPU inference
+available. Choose a device in the dashboard or press <kbd>F3</kbd> to switch
+without resetting the episode or latent. JAX compiles the first prediction
+on each device. The browser never loads model code.
 
-Each connected tab has its own Gymnasium environment, latent stream and recorder.
-Switching to Training pauses the player. Turn off **Pause on blur** (the monitor
-icon beside the playback buttons) to keep playing
-in a visible window on another monitor. Hidden tabs suspend playback. Disconnecting
-discards that tab's episode. The Python process listens on loopback port 8082
-and accepts dashboard origins on localhost or 127.0.0.1 port 8090. The browser
-requests one frame at a time. JPEG compression applies only to the rendered
-image. Training, recording and re-evaluation use the original observations.
+Each tab starts paused with its own Gymnasium environment, random streams,
+policy, history and recorder. The browser saves preferences locally per player
+address, environment and action/latent dimensions. New tabs inherit the last
+saved preferences. Changing a setting only affects the current simulation.
+Switching to Training or hiding the tab pauses playback. Enable **Pause on blur**
+to pause even when a visible dashboard loses focus.
 
-- <kbd>Space</kbd> toggles playback. While paused, <kbd>Enter</kbd> takes one
-  step. Hold it until key repeat to play with the current overrides, then release
-  to pause. <kbd>F4</kbd> switches between paced play and turbo.
-- Drag the FPS dial to change the paced rate. Its exponential scale places the
-  selected rate at the median. Double-click or press <kbd>Home</kbd> on the dial
-  to restore the environment default (gold triangle). The purple dot shows the
-  rate implied by the last environment render alone, $1000 / \mathrm{renderMs}$.
-  It excludes inference, encoding and transport. **VSync** schedules
-  automatic steps on browser animation frames, even in turbo. Set these
-  independently at startup with `--fps` (positive and finite),
-  `--render-mode paused|play|turbo` and `--vsync`.
-- **Timed** checks for a policy in the background during playback. Drag the
-  interval dial under **Policy** to adjust the wait. Double-click or press
-  <kbd>Home</kbd> to restore `--refresh-seconds` (default 1).
-  **Each step** and **Each reset** wait for the policy at those boundaries.
-  A step always uses the displayed decision before loading the next policy.
-  **Manual** holds the policy until you click refresh. Refresh works in every mode.
+On WebSocket disconnect, Python finishes any current step, then stops stepping,
+recording new transitions and polling for policies. Accepted recordings can
+still drain. The same tab can reconnect or reload within five minutes to recover
+the paused episode, including history and retained observations. The session
+lives in memory and expires on server restart. If the network silently fails,
+WebSocket heartbeats detect the loss. A fresh session always starts paused.
+
+#### Playback and video
+
+- <kbd>Space</kbd> toggles continuous play. Python advances the simulation at the
+  chosen steps per second. <kbd>F4</kbd> toggles uncapped simulation. **Video FPS**
+  separately limits how often Python renders for the WebRTC video track.
+  Both rates default to the environment's render rate, or 30 when unspecified.
+  Slow encoders can skip frames and the browser schedules presentation. The
+  history and action values can run ahead of the video. Recording still uses
+  the original observations from each selected step.
+- Pausing returns an authoritative JPEG and state for the same completed step
+  over the reliable WebSocket. Press <kbd>Enter</kbd> to take one step. Hold
+  it until key repeat to step continuously with current overrides. The browser
+  draws each still before requesting another, so round trips limit the rate.
+  Single steps, held steps and history also work without WebRTC.
+- Drag **Simulation** to change the paced rate. Double-click or press
+  <kbd>Home</kbd> on the dial to restore the environment default (gold triangle).
+  The purple dot shows the rate implied by the last environment render alone,
+  $1000 / \mathrm{renderMs}$. It excludes inference, encoding and transport.
+- **Timed** checks for a policy while connected, including while paused. Drag
+  the interval dial or press <kbd>Home</kbd> to restore the one-second default.
+  **On reset** and **By step** wait for a policy at reset and every $N$ completed
+  steps respectively. The step count spans episodes. All three triggers work
+  independently in Python. A decision and its bootstrap always use the same
+  weights. Disable all three to refresh manually with the refresh button.
+
+#### Controls and recording
+
 - Turn off **Auto-reset** (the repeat icon) to keep the final frame and history after termination
   or truncation until you press **Reset**.
 - The bar above the episode statistics shows progress toward the step limit.
@@ -172,11 +187,14 @@ image. Training, recording and re-evaluation use the original observations.
   keep their own settings.
 - Press an action key to override, including while paused. Click a binding
   and press a new key, <kbd>Backspace</kbd> to unbind or <kbd>Esc</kbd> to
-  cancel. Set initial bindings with `--keys '{"a":0,"d":1,"a+d":2}'`.
-  <kbd>F1</kbd> toggles recording all steps and <kbd>F2</kbd> toggles overrides.
-- Choose `--latent-mode episode` (default), `step`, or `constant`. Episode draws
-  $z$ on reset, step draws before each decision, and constant starts at zero.
-  Selecting a sampling mode draws immediately. Constant freezes the current vector.
+  cancel. Hold multiple keys together to bind a chord. The longest matching
+  chord wins.
+- **Record** defaults to **Off**. <kbd>F1</kbd> toggles recording all steps
+  and <kbd>F2</kbd> toggles overrides. The recorder sends experience to the
+  trainer at `--address`, independently of the policy URL and video link.
+- Under **Latent z**, **Episode** (default) draws $z$ on reset and **Step**
+  draws before each decision. Selecting a sampling mode draws immediately.
+  **Constant** freezes the current vector.
   Each qbar maps a standard normal latent coordinate to its percentile.
   Dragging any coordinate pins the vector. The yellow robot marks the agent,
   the green person marks an override, and both turn green on agreement.
@@ -208,6 +226,24 @@ Hover for the step, forecast and surprise. Drag horizontally to zoom and
 double-click to reset. Chart.js draws the player history on an offscreen canvas
 in a worker. When editing worker code during development, run `bun run worker`
 in `dashboard/` to rebuild it. The dev and production scripts do this at startup.
+
+#### Connecting remotely
+
+Python listens on loopback port 8082 by default. It accepts dashboard origins
+on localhost or 127.0.0.1 port 8090. To use a remote player, put the WebSocket
+behind a trusted, authenticated reverse proxy with TLS, supply the dashboard's
+exact origin with `--origin https://dashboard.example.org`, and open
+`https://dashboard.example.org/?player=wss://player.example.org/#player`.
+The origin check alone does not authenticate users.
+
+The WebSocket carries commands, history, stills and WebRTC signaling. Live
+media uses a separate ICE path, so forwarding the WebSocket alone may leave
+only stills available. By default the endpoints use local network candidates
+without external discovery services. Set `ZOORKHANEH_ICE_SERVERS` on the Python
+process to a JSON list of ICE servers for both endpoints, for example
+`[{"urls":"stun:stun.example.org:3478"}]`. Use a reachable TURN relay when a
+direct route is unavailable. The dashboard receives these settings, so use
+short-lived relay credentials.
 
 ### Persistence
 

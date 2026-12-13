@@ -88,9 +88,9 @@ def test_new_entrypoint_configs():
     with pytest.raises(ValidationError):
         replace(args, lr=float("inf"))
     play = parse_config(PlayConfig, ["--env", "CartPole-v1"])
-    assert play.address == "127.0.0.1:8081" and play.recording == "off"
+    assert play.address == "127.0.0.1:8081" and play.port == 8082
     with pytest.raises(ValidationError):
-        replace(play, keys='{"a": 0.5}')
+        replace(play, port=0)
 
 def test_daemon_and_trainer_share_one_cli(monkeypatch):
     from scripts.train import DaemonConfig

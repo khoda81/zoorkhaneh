@@ -17,7 +17,7 @@
   );
 
   function position(rate: number) {
-    return -Math.expm1(-Math.LN2 * (rate / player.fps)) * 100 + "%";
+    return -Math.expm1(-Math.LN2 * (rate / player.prefs.rate)) * 100 + "%";
   }
 
   function changeLimit(input: HTMLInputElement) {
@@ -25,7 +25,7 @@
       input.value = String(snapshot.limit ?? "");
       return;
     }
-    player.send({ op: "limit", steps: input.value === "" ? null : input.valueAsNumber });
+    player.change({ limit: input.value === "" ? null : input.valueAsNumber });
   }
 </script>
 
@@ -35,7 +35,7 @@
       id="play"
       aria-label={label}
       title={label + " · Space"}
-      disabled={player.stopped}
+      disabled={player.stopped || (player.mode === "paused" && player.video !== "ready")}
       onclick={() => player.toggle()}
     >
       {#if player.mode === "paused"}<Play />{:else}<Pause />{/if}
@@ -52,7 +52,7 @@
       aria-label="Uncapped"
       title="Uncapped · F4"
       aria-pressed={player.mode === "turbo"}
-      disabled={player.stopped}
+      disabled={player.stopped || player.video !== "ready"}
       onclick={() => player.turbo()}><FastForward /></button
     >
     <button id="reset" aria-label="Reset" title="Reset episode" onclick={() => player.reset()}
@@ -61,31 +61,46 @@
     <button
       class="toggle"
       id="pause-blur"
-      aria-pressed={player.options.pauseBlur}
+      aria-pressed={player.prefs.pauseBlur}
       aria-label="Pause on blur"
       title="Pause on blur"
-      onclick={() => (player.options.pauseBlur = !player.options.pauseBlur)}><MonitorPause /></button
+      onclick={() => player.change({ pauseBlur: !player.prefs.pauseBlur })}><MonitorPause /></button
     >
     <button
       class="toggle"
       id="auto-reset"
-      aria-pressed={player.options.autoReset}
+      aria-pressed={player.prefs.autoReset}
       aria-label="Auto-reset"
       title="Auto-reset after termination or truncation"
-      onclick={() => player.toggleReset()}><Repeat2 /></button
+      onclick={() => player.change({ autoReset: !player.prefs.autoReset })}><Repeat2 /></button
     >
   </div>
   <div class="flex playback-options">
-    <button
-      class="toggle"
-      id="vsync"
-      aria-pressed={player.vsync}
-      title="Pace playback with the display"
-      onclick={() => player.toggleSync()}>VSync</button
-    >
+    <label title="Maximum video frames per second during continuous play">
+      Video FPS
+      <input
+        id="video-fps"
+        type="number"
+        step="any"
+        min="0"
+        required
+        value={player.prefs.videoFps}
+        onchange={(e) => {
+          const field = e.currentTarget;
+          if (field.checkValidity() && 0 < field.valueAsNumber)
+            player.change({ videoFps: field.valueAsNumber });
+          else field.value = String(player.prefs.videoFps);
+        }}
+      />
+    </label>
     <label>
       Record
-      <select id="record" class:active={player.recording !== "off"} bind:value={player.recording}>
+      <select
+        id="record"
+        class:active={player.prefs.recording !== "off"}
+        value={player.prefs.recording}
+        onchange={(e) => player.change({ recording: e.currentTarget.value as "off" | "all" | "overrides" })}
+      >
         <option value="off">Off</option>
         <option value="all">All</option>
         <option value="overrides">Overrides</option>
@@ -96,14 +111,18 @@
 <span id="delivery" role="status"
   >{snapshot.dropped ? snapshot.dropped + " recording steps dropped" : ""}</span
 >
+<div class="rate-label">
+  <span>Simulation</span>
+  <span>{player.mode === "turbo" ? "Uncapped" : format(player.prefs.rate) + " steps/s"}</span>
+</div>
 <div class="speed">
   <PositiveDial
     id="fps"
-    label="Playback FPS"
-    title="FPS · Drag to adjust · Double-click or Home to reset&#10;Gold triangle · Default&#10;Purple dot · Last render only"
-    value={player.fps}
+    label="Simulation steps per second"
+    title="Steps per second · Drag to adjust · Double-click or Home to reset&#10;Gold triangle · Default&#10;Purple dot · Last render only"
+    value={player.prefs.rate}
     reset={player.info.fps}
-    change={(value) => player.setFps(value)}
+    change={(rate) => player.change({ rate })}
   />
   <i id="native-fps" style:left={position(player.info.fps)}></i>
   {#if renderMs !== undefined}<i id="render-fps" style:left={position(1000 / renderMs)}></i>{/if}

@@ -138,6 +138,10 @@
   #limit:invalid {
     outline: 1px solid #ff848c;
   }
+  #video {
+    aspect-ratio: var(--frame-ratio);
+  }
+  #video,
   #frame {
     flex: none;
     display: block;
@@ -250,7 +254,7 @@
       font-size: clamp(12px, 3.5cqw, 15px);
     }
   }
-  @container (max-width: 490px) {
+  @container (max-width: 555px) {
     .playback-options {
       width: 100%;
       justify-content: space-between;
@@ -278,12 +282,12 @@
   .policy {
     /* Keep the agent controls stationary when the interval is hidden. */
     display: grid;
-    grid-template-rows: auto 58px;
+    grid-template-rows: auto auto 54px;
     gap: 6px;
   }
   .policy-head {
     display: grid;
-    grid-template-columns: auto auto 1fr auto;
+    grid-template-columns: 1fr auto auto auto;
     align-items: center;
     gap: 12px;
   }
@@ -303,8 +307,29 @@
       grid-area: 1 / 2;
     }
   }
-  #policy {
+  #policy-controls {
+    gap: 7px;
+  }
+  #step-interval,
+  #video-fps {
+    width: 7ch;
+    padding: 6px;
+    font-variant-numeric: tabular-nums;
+    border: 1px solid var(--line);
+    appearance: textfield;
+  }
+  #step-interval {
+    width: 6ch;
+  }
+  .rate-label {
+    display: flex;
+    justify-content: space-between;
+    padding: 3px 19px 7px;
+    color: var(--grey);
     font-size: 13px;
+  }
+  .rate-label span:last-child {
+    color: var(--mint);
   }
   #interval {
     width: 100%;
@@ -334,7 +359,6 @@
       padding-top: 10px;
       margin-top: 8px;
     }
-    #policy,
     #device {
       padding-inline: 6px;
     }

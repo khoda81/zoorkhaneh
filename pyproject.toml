@@ -25,6 +25,7 @@ dependencies = [
 cuda = ["jax[cuda12]>=0.5,<1"]
 lunar = ["gymnasium[box2d]>=1,<2"]
 human = [
+    "aiortc>=1.14,<2",
     "gymnasium[classic-control]>=1,<2",
     "pillow>=12,<13",
     "websockets>=16,<18",

@@ -1,27 +1,17 @@
-import { SvelteMap, SvelteSet } from "svelte/reactivity";
+import { SvelteSet } from "svelte/reactivity";
+import { preferences, settings, type Preferences, type Welcome } from "./preferences";
 import type { Move } from "./trajectory";
 
-type RenderMode = "paused" | "play" | "turbo";
+type Mode = "paused" | "play" | "turbo" | "hold";
+type Command =
+  | { op: "configure"; settings: ReturnType<typeof settings> }
+  | { op: "step"; action: number | null }
+  | { op: "play" | "turbo" | "pause" | "refresh" | "reset" | "resample" | "review" };
 
-// TODO: We should store these in localStorage and persist them
-// TODO: These values should be client controlled not server, eventually migrate out of --vsync flag and --fps and others
-interface Welcome {
-  env: string;
-  devices?: string[];
-  defaultLimit: number | null;
-  limitCeiling: number | null;
-  gamma: number;
-  fps: number;
-  rate: number;
-  renderMode: RenderMode;
-  vsync: boolean;
-  refreshSeconds: number;
-  actions: number;
-  keys: Record<string, number>;
-  recording: string;
-  observationBytes: number;
-}
 export interface State {
+  ack: Command["op"] | null;
+  playback: "paused" | "play" | "turbo";
+  history?: Move[];
   device: string;
   version: number;
   step: number;
@@ -42,78 +32,70 @@ export interface State {
   renderMs?: number;
   encodeMs?: number;
 }
-type Command =
-  | { op: "step"; override: number | null; recording: string }
-  | { op: "reset"; remember: boolean }
-  | { op: "device"; device: string }
-  | { op: "limit"; steps: number | null }
-  | { op: "mode"; mode: string }
-  | { op: "pin"; index: number; value: number }
-  | { op: "review" | "poll" | "refresh" };
-
 export function format(n: number | null) {
   if (n === null) return "—";
   const label = String(+n.toPrecision(6));
   return label.length <= 10 ? label : n.toExponential(4);
 }
 
-interface Options {
-  preview: boolean;
-  pauseBlur: boolean;
-  autoReset: boolean;
+export function sessionKey(url: string) {
+  return "zoorkhaneh.player.session." + url;
 }
 
-// One connection owns one command queue. Don't advance until the previous
-// response has been decoded and its frame drawn.
 export class Playback {
   state = $state.raw<State>();
-  mode: RenderMode | "hold";
-  fps: number;
-  vsync: boolean;
-  recording: string;
-  remember = $state(false);
-  policy = $state("timed");
-  interval: number;
+  mode = $state<Mode>("paused");
+  prefs: Preferences;
+  video = $state<"connecting" | "ready" | "unavailable">("connecting");
   binding = $state<number | null>(null);
-  readonly bindings = new SvelteMap<string, number>();
+  private chord: string[] = [];
   private readonly held = new SvelteSet<string>();
-  private tap: number | null = null;
+  private readonly key: string;
+  private readonly tab: string;
   private readonly pending: Command[] = [];
-  private nextAt = 0;
-  private nextPolicy = Infinity;
+  private waiting?: Command["op"];
   private timer?: number;
   private animation?: number;
-  sent?: number;
+  private nextHold = 0;
+  sent = 0;
 
   constructor(
     private readonly socket: WebSocket,
     readonly info: Welcome,
-    readonly options: Options,
     private readonly visible: () => boolean,
   ) {
-    this.fps = $state(info.rate);
-    this.vsync = $state(info.vsync);
-    this.mode = $state(visible() && !document.hidden ? (info.renderMode ?? "play") : "paused");
-    this.recording = $state(info.recording);
-    for (const [key, action] of Object.entries(info.keys))
-      this.bindings.set(key.toLowerCase().replaceAll(" ", ""), action);
-    this.interval = $state(this.defaultInterval);
-    this.schedulePolicy(performance.now());
-    this.send({ op: "poll" });
+    this.key = ["zoorkhaneh.player.v1", socket.url, info.env, info.actions, info.latentDim].join("/");
+    this.tab = sessionKey(socket.url);
+    let restored: Partial<Preferences> = {};
+    try {
+      const saved =
+        (info.resumed && sessionStorage.getItem(this.tab + ".prefs")) || localStorage.getItem(this.key);
+      if (saved) restored = JSON.parse(saved) ?? {};
+    } catch (e) {
+      console.warn("Cannot restore player preferences", e);
+    }
+    this.prefs = $state(preferences(info, restored));
+    try {
+      sessionStorage.setItem(this.tab, info.token);
+      sessionStorage.setItem(this.tab + ".prefs", JSON.stringify(this.prefs));
+    } catch (e) {
+      console.warn("Cannot save player session", e);
+    }
+    this.configure();
   }
 
-  get defaultInterval() {
-    return 1000 * (this.info.refreshSeconds ?? 1);
+  get live() {
+    return this.mode === "play" || this.mode === "turbo";
   }
 
   get stopped() {
-    return !!this.state?.done && !this.options.autoReset;
+    return this.state?.playback === "paused" && this.state.done && !this.prefs.autoReset;
   }
 
   override = $derived.by(() => {
     let match: number | null = null,
       length = 0;
-    for (const [chord, action] of this.bindings) {
+    for (const [chord, action] of Object.entries(this.prefs.keys)) {
       const keys = chord.split("+");
       if (length < keys.length && keys.every((k) => this.held.has(k))) {
         length = keys.length;
@@ -123,170 +105,148 @@ export class Playback {
     return match;
   });
 
-  setMode(mode: typeof this.mode) {
-    this.mode = this.stopped ? "paused" : mode;
-    if (this.mode === "paused") this.tap = null;
-    this.nextAt = 0;
-    this.schedule();
+  change(patch: Partial<Preferences>) {
+    Object.assign(this.prefs, patch);
+    try {
+      const json = JSON.stringify(this.prefs);
+      localStorage.setItem(this.key, json);
+      sessionStorage.setItem(this.tab + ".prefs", json);
+    } catch (e) {
+      console.warn("Cannot save player preferences", e);
+    }
+    if (Object.keys(patch).some((k) => !["pauseBlur", "keys", "gap"].includes(k))) this.configure();
+    if (this.stopped) this.pause();
   }
 
-  toggle() {
-    this.setMode(this.mode === "paused" ? "play" : "paused");
+  private configure() {
+    if (this.pending.at(-1)?.op === "configure") this.pending.pop();
+    this.send({ op: "configure", settings: settings(this.prefs) });
   }
 
-  turbo() {
-    this.setMode(this.mode === "turbo" ? "play" : "turbo");
+  chooseLatent(mode: "episode" | "step" | "constant") {
+    if (!this.state) return;
+    if (mode === this.prefs.latent) this.send({ op: "resample" });
+    else this.change({ latent: mode === "constant" ? this.state.z : mode });
   }
 
-  setFps(fps: number) {
-    this.fps = fps;
-    this.nextAt = 0;
-    this.schedule();
-  }
-
-  toggleSync() {
-    this.vsync = !this.vsync;
-    this.schedule();
-  }
-
-  toggleReset() {
-    this.options.autoReset = !this.options.autoReset;
-    if (this.state?.done) this.setMode("paused");
-  }
-
-  togglePreview() {
-    this.options.preview = !this.options.preview;
-    this.send({ op: "poll" });
-  }
-
-  setPolicy(policy: string) {
-    this.policy = policy;
-    this.schedulePolicy(performance.now());
-    this.send({ op: policy === "timed" ? "refresh" : "poll" });
-  }
-
-  setInterval(ms: number) {
-    this.interval = ms;
-    this.schedulePolicy(performance.now());
-    this.schedule();
-  }
-
-  private schedulePolicy(now: number) {
-    this.nextPolicy = this.policy === "timed" ? now + this.interval : Infinity;
-  }
-
-  private step(override: number | null): Command {
-    return { op: "step", override, recording: this.recording };
-  }
-
-  single() {
-    this.setMode("paused");
-    this.send(this.step(this.override));
-  }
-
-  reset() {
-    this.clearInput();
-    this.send({ op: "reset", remember: this.remember });
-  }
-
-  // Keep a dragged thumb ahead of older responses still in flight.
-  latent(index: number, value: number) {
-    const pin = this.pending.find((p) => p.op === "pin" && p.index === index);
-    return pin?.op === "pin" ? pin.value : value;
+  pin(index: number, value: number | undefined) {
+    if (value === undefined || !Number.isFinite(value) || !this.state) return;
+    const latent = [...(Array.isArray(this.prefs.latent) ? this.prefs.latent : this.state.z)];
+    latent[index] = Math.max(-10, Math.min(10, value));
+    this.change({ latent });
   }
 
   send(command: Command) {
-    if (this.socket.readyState !== WebSocket.OPEN) return;
-    if (command.op === "pin") {
-      const old = this.pending.findIndex((p) => p.op === "pin" && p.index === command.index);
-      if (0 <= old) this.pending.splice(old, 1);
-    }
     this.pending.push(command);
-    this.schedule();
+    this.pump();
   }
 
+  // Commands have ordered acknowledgements. Live updates and timed policy
+  // notifications are unsolicited and must never release the next manual step.
   receive(state: State) {
     this.state = state;
-    if (state.move && this.stopped) {
-      this.held.delete("enter");
-      this.setMode("paused");
+    if (state.ack) {
+      if (state.ack !== this.waiting) throw Error("Unexpected player acknowledgement");
+      this.waiting = undefined;
     }
-    this.sent = undefined;
-    this.schedule();
+    if (this.stopped) {
+      this.mode = "paused";
+      this.held.delete("enter");
+    }
+    if (state.ack) this.pump();
   }
 
   cancel() {
     clearTimeout(this.timer);
     if (this.animation !== undefined) cancelAnimationFrame(this.animation);
-    this.animation = undefined;
   }
 
-  schedule(frameTime?: number) {
+  private pump() {
+    if (this.waiting || this.socket.readyState !== WebSocket.OPEN) return;
     this.cancel();
-    if (
-      this.sent !== undefined ||
-      this.socket.readyState !== WebSocket.OPEN ||
-      !this.visible() ||
-      document.hidden
-    )
-      return;
-    const now = performance.now();
-    const due = this.mode !== "paused" && this.nextAt <= (frameTime ?? now);
-    let command = this.pending.shift();
-    if (!command && due && (!this.vsync || frameTime !== undefined))
-      command = this.step(this.override ?? this.tap);
-    if (!command && this.nextPolicy <= now) command = { op: "poll" };
-    if (!command) {
-      if (this.mode !== "paused" && this.vsync)
-        this.animation = requestAnimationFrame((t) => this.schedule(t));
-      else {
-        const wake = Math.min(this.mode === "paused" ? Infinity : this.nextAt, this.nextPolicy);
-        // Browser timeout delays are signed 32-bit milliseconds.
-        if (Number.isFinite(wake))
-          this.timer = window.setTimeout(() => this.schedule(), Math.min(2 ** 31 - 1, Math.ceil(wake - now)));
-      }
-      return;
+    const command = this.pending.shift();
+    if (command) {
+      this.waiting = command.op;
+      this.sent = performance.now();
+      this.socket.send(JSON.stringify(command));
+    } else if (this.mode === "hold") {
+      // Hold-to-play uses the same reliable path as a single step. Wait for
+      // the previous still to be drawn before requesting the next one.
+      this.timer = window.setTimeout(
+        () => {
+          this.animation = requestAnimationFrame(() => {
+            if (this.mode !== "hold" || this.waiting) return;
+            this.nextHold = performance.now() + 1000 / this.prefs.rate;
+            this.send({ op: "step", action: this.override });
+          });
+        },
+        Math.min(2 ** 31 - 1, Math.max(0, this.nextHold - performance.now())),
+      );
     }
-    if (command.op === "step") {
-      this.tap = null;
-      if (this.state?.done) {
-        if (this.stopped) return this.setMode("paused");
-        command = { op: "reset", remember: this.remember };
-      }
-      if (this.mode !== "paused") {
-        const t = frameTime ?? now;
-        this.nextAt = this.mode === "turbo" ? 0 : Math.max(t, (this.nextAt || t) + 1000 / this.fps);
-      }
-    }
-    let update = this.policy === "timed" ? "live" : "hold";
-    if (command.op !== "review") {
-      if (
-        command.op === "refresh" ||
-        // TODO: episode should be a toggle independent of the periodic reload.
-        (command.op === "reset" && ["episode", "step"].includes(this.policy)) ||
-        (command.op === "step" && this.policy === "step")
-      )
-        update = "refresh";
-      else if (this.nextPolicy <= now) update = this.mode === "paused" ? "refresh" : "prefetch";
-      if (update === "prefetch" || update === "refresh") this.schedulePolicy(now);
-    }
-    this.sent = now;
-    this.socket.send(
-      JSON.stringify({
-        ...command,
-        op: command.op === "refresh" ? "poll" : command.op,
-        policy: this.info.renderMode ? update : undefined,
-        preview: this.options.preview,
-      }),
-    );
+  }
+
+  private stream(mode: "play" | "turbo") {
+    if (this.stopped || this.video !== "ready") return;
+    this.mode = mode;
+    this.send({ op: mode });
+    this.transmitOverride();
+  }
+
+  pause() {
+    const live = this.live;
+    this.mode = "paused";
+    this.cancel();
+    for (let i = this.pending.length - 1; 0 <= i; i--)
+      if (["play", "turbo", "step"].includes(this.pending[i].op)) this.pending.splice(i, 1);
+    if (live) this.send({ op: "pause" });
+  }
+
+  toggle() {
+    if (this.mode === "paused") this.stream("play");
+    else this.pause();
+  }
+
+  turbo() {
+    this.stream(this.mode === "turbo" ? "play" : "turbo");
+  }
+
+  single() {
+    if (this.mode !== "paused") this.pause();
+    if (!this.stopped) this.send({ op: "step", action: this.override });
+  }
+
+  reset() {
+    this.clearInput();
+    this.send({ op: "reset" });
+  }
+
+  private transmitOverride() {
+    if (this.live && this.socket.readyState === WebSocket.OPEN)
+      this.socket.send(JSON.stringify({ op: "override", action: this.override }));
   }
 
   clearInput(pausePlayback = true) {
     this.held.clear();
     this.binding = null;
-    this.tap = null;
-    if (pausePlayback) this.pending.length = 0;
-    if (pausePlayback || this.mode === "hold") this.setMode("paused");
+    this.chord = [];
+    if (this.live && this.socket.readyState === WebSocket.OPEN)
+      this.socket.send(JSON.stringify({ op: "clear" }));
+    if (pausePlayback || this.mode === "hold") this.pause();
+  }
+
+  rebind(i: number) {
+    this.clearInput();
+    this.binding = i;
+  }
+
+  private finishBinding(chord?: string) {
+    if (this.binding !== null) {
+      const keys = Object.fromEntries(Object.entries(this.prefs.keys).filter(([, i]) => i !== this.binding));
+      if (chord) keys[chord] = this.binding;
+      this.change({ keys });
+    }
+    this.binding = null;
+    this.chord = [];
   }
 
   keydown(e: KeyboardEvent) {
@@ -304,17 +264,19 @@ export class Playback {
     if (e.repeat) {
       if (key === "enter" && this.held.has(key)) {
         e.preventDefault();
-        if (this.mode === "paused") this.setMode("hold");
+        if (this.mode === "paused" && !this.stopped) {
+          this.mode = "hold";
+          this.nextHold = 0;
+          this.pump();
+        }
       }
       return;
     }
     if (this.binding !== null) {
       e.preventDefault();
-      if (!["escape", " ", "enter", "f1", "f2", "f3", "f4", "+"].includes(key)) {
-        for (const [chord, i] of this.bindings) if (i === this.binding) this.bindings.delete(chord);
-        if (key !== "backspace") this.bindings.set(key, this.binding);
-      }
-      this.binding = null;
+      if (key === "backspace") this.finishBinding();
+      else if (["escape", " ", "enter", "f1", "f2", "f3", "f4", "+"].includes(key)) this.clearInput();
+      else this.chord.push(key);
       return;
     }
     const target = e.target;
@@ -322,8 +284,11 @@ export class Playback {
       (target instanceof HTMLInputElement && target.type === "number") ||
       target instanceof HTMLSelectElement
     ) {
-      if (key === "escape" && target instanceof HTMLInputElement)
-        target.value = String(this.state.limit ?? "");
+      if (key === "escape" && target instanceof HTMLInputElement) {
+        if (target.id === "limit") target.value = String(this.state.limit ?? "");
+        if (target.id === "step-interval") target.value = String(this.prefs.steps);
+        if (target.id === "video-fps") target.value = String(this.prefs.videoFps);
+      }
       if (key === "enter" || key === "escape") target.blur();
       return;
     }
@@ -337,30 +302,28 @@ export class Playback {
     else if (key === "enter") {
       if (this.mode === "paused" && !this.stopped) {
         this.held.add(key);
-        this.send(this.step(this.override));
+        this.single();
       }
     } else if (key === "f3") {
       const devices = this.info.devices;
-      if (devices && 1 < devices.length) {
-        const index = devices.indexOf(this.state.device);
-        this.send({ op: "device", device: devices[(index + 1) % devices.length] });
-      }
+      if (1 < devices.length)
+        this.change({ device: devices[(devices.indexOf(this.prefs.device) + 1) % devices.length] });
     } else if (key === "f4") this.turbo();
     else if (key === "f1" || key === "f2") {
       const recording = key === "f1" ? "all" : "overrides";
-      this.recording = this.recording === recording ? "off" : recording;
-    } else if ([...this.bindings.keys()].some((chord) => chord.split("+").includes(key))) {
+      this.change({ recording: this.prefs.recording === recording ? "off" : recording });
+    } else if (Object.keys(this.prefs.keys).some((chord) => chord.split("+").includes(key))) {
       this.held.add(key);
-      if (this.mode !== "paused") this.tap = this.override;
-      else if (this.override !== null && !this.held.has("enter") && !this.stopped)
-        this.send(this.step(this.override));
+      if (this.live) this.transmitOverride();
+      else if (this.mode === "paused" && this.override !== null && !this.held.has("enter")) this.single();
     } else return;
     e.preventDefault();
   }
 
   keyup(e: KeyboardEvent) {
     const key = e.key.toLowerCase();
-    this.held.delete(key);
-    if (key === "enter" && this.mode === "hold") this.setMode("paused");
+    if (this.binding !== null && this.chord.includes(key)) this.finishBinding(this.chord.sort().join("+"));
+    if (this.held.delete(key)) this.transmitOverride();
+    if (key === "enter" && this.mode === "hold") this.pause();
   }
 }

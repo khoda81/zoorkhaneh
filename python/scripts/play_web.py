@@ -1,83 +1,68 @@
-"""One loopback dashboard connection owns one Gym session.
+"""WebSocket control and reliable stills, with a droppable WebRTC track for live play."""
 
-A request advances at most one step. The browser requests the next one after
-drawing this one, so stalled or background clients cannot queue stale video.
-"""
-
+import asyncio
 import json
-from dataclasses import asdict
+import logging
+import os
+import secrets
+from contextlib import ExitStack, suppress
+from fractions import Fraction
 from io import BytesIO
-from time import perf_counter
-from typing import Annotated, Literal
+from time import monotonic, perf_counter
+from typing import Literal
 
+from aiortc import (
+    RTCConfiguration,
+    RTCIceServer,
+    RTCPeerConnection,
+    RTCSessionDescription,
+    VideoStreamTrack,
+)
+from av import VideoFrame
 from PIL import Image
-from pydantic import (
-    BaseModel,
-    ConfigDict,
-    Field,
-    NonNegativeInt,
-    PositiveInt,
-    TypeAdapter,
-    ValidationError,
-)
+from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
-from websockets.sync.server import serve
-from zoorkhaneh.collectors.player import Recording
-from zoorkhaneh.config import LatentMode
+from websockets.protocol import State
+
+from scripts.play_session import Message, Offer, Session, commands
+
+log = logging.getLogger(__name__)
+# Retain paused simulations briefly for reloads and network interruptions.
+# This is a resource reclamation deadline, never permission to keep stepping.
+RESUME_SECONDS = 300
 
 
-class Command(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-    preview: bool
-    policy: Literal["hold", "live", "prefetch", "refresh"] = "hold"
+class Attach(Message):
+    op: Literal["attach"]
+    token: str | None
 
 
-class Step(Command):
-    op: Literal["step"]
-    override: NonNegativeInt | None
-    recording: Recording
+class Video(VideoStreamTrack):
+    """Keep only the most recent unencoded frame, including when the encoder falls behind."""
 
+    def __init__(self):
+        super().__init__()
+        self.frames = asyncio.Queue(maxsize=1)
+        self.start = monotonic()
 
-class Mode(Command):
-    op: Literal["mode"]
-    mode: LatentMode
+    def clear(self):
+        if not self.frames.empty():
+            self.frames.get_nowait()
 
+    def offer(self, frame):
+        self.clear()
+        self.frames.put_nowait(frame)
 
-class SetDevice(Command):
-    op: Literal["device"]
-    device: str
-
-
-class SetLimit(Command):
-    op: Literal["limit"]
-    steps: PositiveInt | None
-
-
-class Pin(Command):
-    op: Literal["pin"]
-    index: NonNegativeInt
-    value: float = Field(ge=-10, le=10)
-
-
-class Reset(Command):
-    op: Literal["reset"]
-    remember: bool
-
-
-class Inspect(Command):
-    op: Literal["poll", "review"]
-
-
-commands = TypeAdapter(
-    Annotated[
-        Step | Mode | SetDevice | SetLimit | Pin | Reset | Inspect,
-        Field(discriminator="op"),
-    ]
-)
+    async def recv(self):
+        pixels = await self.frames.get()
+        frame = VideoFrame.from_ndarray(pixels, format="rgb24")
+        frame.pts = int((monotonic() - self.start) * 90000)
+        frame.time_base = Fraction(1, 90000)
+        return frame
 
 
 def packet(state, frame=None):
-    """JSON byte count, metadata, then optional JPEG. Only the display is lossy."""
+    """JSON byte count, metadata, then an optional reliable still image."""
     encoded = b""
     if frame is not None:
         start = perf_counter()
@@ -89,145 +74,162 @@ def packet(state, frame=None):
     return len(meta).to_bytes(4, "little") + meta + encoded
 
 
-def run(ws, player, source, args, env_id, keys, devices):
-    actor = player.actor
-    count = actor.snapshot.model.num_actions
-    if any(count <= a for a in keys.values()):
-        raise ValueError("key binding outside action space")
-    fps = player.env.metadata.get("render_fps") or 30
-    ws.send(
-        json.dumps(
-            {
-                "env": env_id,
-                "devices": list(devices),
-                "defaultLimit": player.default_limit,
-                "limitCeiling": player.limit_ceiling,
-                "keys": keys,
-                "actions": count,
-                "gamma": actor.snapshot.snapshot.gamma,
-                "fps": fps,
-                "rate": args.fps if args.fps is not None else fps,
-                "renderMode": args.render_mode,
-                "vsync": args.vsync,
-                "refreshSeconds": args.refresh_seconds,
-                "recording": args.recording,
-                "observationBytes": player.codec.nbytes,
-            }
-        )
-    )
-    observations = None
-    done = False
-    first = True
-    pending = None
-    policy_error = None
-    for message in ws:
-        cmd = commands.validate_json(message)
-        state = {}
-        if isinstance(cmd, Step):
-            if done or (cmd.override is not None and count <= cmd.override):
-                raise ValueError("invalid step")
-            version = actor.snapshot.snapshot.version
-            z = actor.z
-            estimate, reward, terminal, truncated = player.advance(
-                cmd.override, cmd.recording, evaluate=cmd.preview
-            )
-            done = bool(terminal or truncated)
-            if observations is not None:
-                observations.append(player.codec.copy(actor.observation))
-            state["move"] = {
-                "override": cmd.override,
-                "reward": reward,
-                "terminated": bool(terminal),
-                "truncated": bool(truncated),
-                "version": version,
-                "z": z,
-                "estimate": None if estimate is None else asdict(estimate),
-            }
-        elif isinstance(cmd, SetDevice):
-            if cmd.device not in devices:
-                raise ValueError("unavailable inference device")
-            actor.move(devices[cmd.device])
-        elif isinstance(cmd, SetLimit):
-            player.set_limit(cmd.steps)
-        elif isinstance(cmd, Reset):
-            player.reset()
-            done = False
-            observations = (
-                [player.codec.copy(actor.observation)] if cmd.remember else None
-            )
-        elif isinstance(cmd, Pin):
-            if len(actor.z) <= cmd.index:
-                raise ValueError("invalid coordinate")
-            actor.pin(cmd.index, cmd.value)
-        elif isinstance(cmd, Mode):
-            actor.select(cmd.mode)
-        # Re-evaluation uses exactly the policy and z displayed on request.
-        if cmd.op == "review":
-            if observations is None:
-                raise ValueError("start an episode with review enabled first")
-            state["review"] = actor.review(observations).tolist()
-        elif cmd.policy == "hold":
-            pending = None
-        else:
-            # Close the displayed decision before switching evaluators.
-            # Timed playback never waits for I/O. Explicit refreshes and
-            # episode boundaries can request a particular snapshot now.
-            if cmd.policy == "refresh":
-                pending = source.request()
-            if pending is not None and (pending.done() or cmd.policy == "refresh"):
-                snapshot, policy_error = pending.result()
-                pending = None
-                if snapshot is not actor.snapshot:
-                    actor.load(snapshot)
-            if cmd.policy == "prefetch" and pending is None:
-                pending = source.request()
-        state["error"] = policy_error
-        q, ms = actor.prediction if cmd.preview and not done else (None, None)
-        recorder = player.recorder
-        state.update(
-            device=str(actor.device),
-            version=actor.snapshot.snapshot.version,
-            mode=actor.mode,
-            z=actor.z,
-            q=None if q is None else q.tolist(),
-            inferMs=ms,
-            score=player.score,
-            episode=player.episode,
-            step=player.steps,
-            limit=player.limit,
-            done=done,
-            recorder=recorder.status,
-            dropped=recorder.dropped + recorder.failed,
-            retained=observations is not None,
-        )
-        frame = None
-        if first or isinstance(cmd, (Step, Reset)):
-            start = perf_counter()
-            frame = player.env.render()
-            if frame is None:
-                raise ValueError("environment did not return an rgb_array frame")
-            state["renderMs"] = (perf_counter() - start) * 1000
-        first = False
-        ws.send(packet(state, frame))
+def process(session, command):
+    now = monotonic()
+    state = session.advance(command, now)
+    if state is None:
+        return None
+    frame = session.render(state, now)
+    if session.mode == "paused":
+        return packet(state, frame), None
+    return packet(state), frame
 
 
-def serve_player(session, source, args, env_id, keys, devices):
-    def handle(ws):
+async def run(ws, session, ice):
+    peer = RTCPeerConnection(RTCConfiguration(iceServers=ice))
+    video = Video()
+    incoming = asyncio.create_task(ws.recv())
+    pending = loading = None
+    try:
+        while ws.state is State.OPEN:
+            wake = [incoming]
+            if pending is not session.pending:
+                pending = session.pending
+                loading = None if pending is None else asyncio.wrap_future(pending)
+            if loading is not None:
+                wake.append(loading)
+            delay = session.deadline - monotonic()
+            await asyncio.wait(
+                wake,
+                timeout=None if delay == float("inf") else max(0, delay),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if ws.state is not State.OPEN:
+                break
+            command = None
+            if incoming.done():
+                command = commands.validate_json(incoming.result())
+                incoming = asyncio.create_task(ws.recv())
+                if isinstance(command, Offer):
+                    await peer.setRemoteDescription(
+                        RTCSessionDescription(sdp=command.sdp, type="offer")
+                    )
+                    peer.addTrack(video)
+                    await peer.setLocalDescription(await peer.createAnswer())
+                    await ws.send(
+                        json.dumps({"op": "answer", "sdp": peer.localDescription.sdp})
+                    )
+                    continue
+            # At most one outstanding mutation per session. Other sessions,
+            # signaling and media encoding stay responsive during JAX or Gym work.
+            result = await asyncio.to_thread(process, session, command)
+            if result is None:
+                continue
+            payload, frame = result
+            if session.mode == "paused":
+                video.clear()
+            elif frame is not None:
+                video.offer(frame)
+            await ws.send(payload)
+    finally:
+        session.detach()
+        incoming.cancel()
+        with suppress(asyncio.CancelledError, ConnectionClosed):
+            await incoming
+        await peer.close()
+
+
+async def serve_dashboard(factory, source, args, env, devices):
+    servers = json.loads(os.getenv("ZOORKHANEH_ICE_SERVERS", "[]"))
+    ice = [RTCIceServer(**item) for item in servers]
+    origins = ["http://localhost:8090", "http://127.0.0.1:8090"]
+    if args.origin:
+        origins.append(args.origin)
+    active = {}
+    paused = {}
+    loop = asyncio.get_running_loop()
+
+    def create(stack):
+        return Session(stack.enter_context(factory()), source, devices)
+
+    def expire(token):
+        _, stack, _ = paused.pop(token)
+        loop.create_task(asyncio.to_thread(stack.close))
+
+    async def handle(ws):
+        stack = ExitStack()
+        session = None
+        token = None
         try:
-            with session() as player:
-                run(ws, player, source, args, env_id, keys, devices)
+            hello = Attach.model_validate_json(
+                await asyncio.wait_for(ws.recv(), timeout=10)
+            )
+            # A reload can beat an in-flight Gym step to the server. Wait for
+            # the closing owner to finish. A second live tab gets its own Gym.
+            if hello.token in active:
+                owner, released = active[hello.token]
+                if owner.state is not State.OPEN:
+                    await released.wait()
+            previous = paused.pop(hello.token, None)
+            if previous is None:
+                session = await asyncio.to_thread(create, stack)
+                token = secrets.token_urlsafe(32)
+            else:
+                token = hello.token
+                session, stack, timer = previous
+                timer.cancel()
+            active[token] = ws, asyncio.Event()
+            await ws.send(
+                json.dumps(
+                    dict(
+                        op="welcome",
+                        token=token,
+                        resumed=previous is not None,
+                        iceServers=servers,
+                        **session.welcome(env),
+                    )
+                )
+            )
+            await run(ws, session, ice)
         except ConnectionClosed:
             pass
-        except (ValidationError, ValueError) as exc:
-            ws.close(1008, str(exc).encode()[:120].decode(errors="ignore"))
+        except (ValueError, TimeoutError) as exc:
+            session = None
+            await ws.close(1008, str(exc).encode()[:120].decode(errors="ignore"))
+        except Exception:
+            log.exception("player session failed")
+            session = None
+            await ws.close(1011, "Player session failed")
+        finally:
+            if token is not None:
+                _, released = active.pop(token)
+                released.set()
+            if session is not None and session.settings is not None:
+                timer = loop.call_later(RESUME_SECONDS, expire, token)
+                paused[token] = session, stack, timer
+            else:
+                await asyncio.to_thread(stack.close)
 
-    with serve(
-        handle,
-        "127.0.0.1",
-        8082,
-        compression=None,
-        max_size=4096,
-        origins=["http://localhost:8090", "http://127.0.0.1:8090"],
-    ) as server:
-        print("Open http://localhost:8090/#player in the dashboard", flush=True)
-        server.serve_forever()
+    try:
+        async with serve(
+            handle,
+            "127.0.0.1",
+            args.port,
+            compression=None,
+            max_size=65536,
+            origins=origins,
+            ping_interval=5,
+            ping_timeout=5,
+        ) as server:
+            print("Open http://localhost:8090/#player in the dashboard", flush=True)
+            await server.serve_forever()
+    finally:
+        for _, stack, timer in paused.values():
+            timer.cancel()
+        await asyncio.gather(
+            *(asyncio.to_thread(stack.close) for _, stack, _ in paused.values())
+        )
+
+
+def serve_player(*args):
+    asyncio.run(serve_dashboard(*args))

@@ -77,16 +77,17 @@ To verify: start paused, set target 5 with chunk 2 and observe completed=5,
 raise to 9, then set zero and confirm completion stops increasing. While a
 long target is active, stop the database and verify that completed updates have advanced after reconnecting. Restart the database and verify status catches up.
 
-This is not yet a persistent trainer identity: restarting the daemon resets
-local update counters, while the database target survives. Reset target to zero
-before starting a new process if needed. Policy downloads are available; policy upload and optimizer-inclusive snapshots are not yet implemented. Ctrl+C interrupts the Python owner and exits without saving a snapshot.
-A blocking JAX operation or an in-progress worker transfer may delay shutdown.
+The database target survives a daemon restart. A fresh or weights-only
+initialization starts at update zero. A full checkpoint restores the learner's
+absolute update count. On <kbd>Ctrl</kbd>+<kbd>C</kbd>, the owner finishes
+outstanding work and writes the archives requested with `--checkpoint` or
+`--save-replay`. See [persistence](../../README.md#persistence) for resuming.
 
 ## Scheduling and workers
 
 The learner is the only owner of the Trainer and HeadReplay. It submits a
-second scan before waiting for the oldest scan, so submitted updates are
-derived from completed updates and the outstanding scan. A target reduction
+second scan before waiting for the oldest scan. The trainer counts submitted
+updates and the scheduler reports completion after retirement. A target reduction
 never cancels submitted work. When idle, it blocks on a native wakeup socket
 notified by accepted experience and changed control targets. Staged uploads
 are flushed when there is no learning work to overlap.
@@ -156,7 +157,7 @@ to observe ingestion. Successful sending is not a commit acknowledgement.
 For human play, use the same experience address and discrete-action environment
 as the running trainer.
 
-    uv run --extra cuda --extra human python -m scripts.play --recording overrides --fps 30
+    uv run --extra cuda --extra human python -m scripts.play
 
 Each TCP connection is one logical stream. The trainer sends this schema
 once on connection, in order (all integers little-endian):
@@ -227,26 +228,20 @@ The trainer does not depend on the collector remaining connected.
 
     curl http://127.0.0.1:8080/policy -o actor.npz
 
-Start the dashboard player. Policy refresh defaults to once per second.
-Adjust the interval with `--refresh-seconds` or choose timed, per-step,
-per-reset or manual refresh in the dashboard.
+Start the dashboard player and open [Player](http://localhost:8090/#player).
 
-    uv run --extra cuda --extra human python -m scripts.play --latent-mode step
+    uv run --extra cuda --extra human python -m scripts.play
 
-Use --actor-path actor.npz to watch a local snapshot instead, or --policy-url
-for a nondefault trainer. The default is `--latent-mode episode`.
-Open [Player](http://localhost:8090/#player) in the running dashboard.
-See [player controls](../../README.md#dashboard-player) for setup, inference
-devices, action gaps and trajectory review.
+Use `--actor-path actor.npz` for a local policy or `--policy-url URL` for a
+nondefault trainer. The player requires a zero-based discrete action space,
+Box or Discrete observations (including nested Dict/Tuple spaces) and rgb_array rendering.
 
-The player replaces view.py and record.py. It requires a policy (live or local),
-a zero-based discrete action space, Box or nested Dict/Tuple observations with
-Box leaves, and rgb_array rendering.
-Default action bindings are available for the bundled classic-control,
-LunarLander and CarRacing environments. Override them with, for example,
-`--keys '{"a": 1, "d": 2, "w": 3, "s": 4}'` (native integer actions).
-Separate chord keys with `+`. Start paused with `--render-mode paused`. Recording defaults
-to off. Use `--recording overrides` or `--recording all` to enable it at startup.
+Each session starts paused. Use the dashboard to set simulation and video
+rates, device, key bindings, latent sampling and recording. **Record** defaults
+to **Off**. Select **Overrides** or **All** to send experience to the trainer.
+Policy refresh defaults to once per second and can also run on reset, every
+$N$ steps or manually. See [player controls](../../README.md#dashboard-player)
+for setup, reconnects, WebRTC and trajectory review.
 
 Policy downloads and experience streaming are independent background workers.
 The dashboard reports recording errors and dropped steps. The bounded recording
@@ -262,14 +257,12 @@ Experience protocol v2 requires rebuilding the native extension and restarting
 producers. It does not change the SpacetimeDB module schema.
 
 
-The HTTP response is an existing inference NPZ snapshot, encoded in memory.
-Only download from a trusted trainer: snapshot metadata names executable
+The HTTP response is an inference NPZ snapshot, encoded in memory.
+Only download from a trusted trainer because snapshot metadata names executable
 model modules. GET requests are bounded and coalesced, and the same update
 version reuses cached serialized bytes. The dedicated policy worker handles
 host transfer and serialization outside the learning loop. The endpoint is a
-minimal local HTTP/1.x GET service, not a general-purpose or authenticated
-HTTP server. No database migration is required. Full checkpoint/resume,
-evaluation and logging orchestration remain unimplemented.
+minimal local HTTP/1.x GET service without authentication.
 
 
 ## Live dashboard
@@ -289,8 +282,8 @@ zoorkhaneh). Set remaining updates relative to the latest reported completed
 count or pause via the existing set_target reducer. Already submitted chunks
 are never canceled; a concurrent advance may reduce the actual remaining work.
 The policy download links directly to the trainer /policy endpoint (override
-with the policy query parameter). Optimizer-inclusive snapshots are not yet
-supported by the trainer. The development server serves frontend assets only. For static
+with the policy query parameter). Full checkpoints stay on the trainer's
+filesystem. The development server serves frontend assets only. For static
 hosting, run bun run build and serve dashboard/dist. No trainer credential
 is embedded in the frontend. The database is a trusted local prototype.
 

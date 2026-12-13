@@ -25,12 +25,14 @@ This is a fully observed variant, not the default partially observed benchmark.
 
 ```sh
 env PYTHONPATH="$PWD" uv run --with minigrid --extra human --extra cuda \
-  python -m scripts.play --latent-mode step \
-  --keys '{"a":0,"d":1,"w":2,"q":3,"s":4,"e":5,"x":6}'
+  python -m scripts.play
 ```
 
-A/D = turn left/right, W = forward, Q = pick up, S = drop, E = toggle door,
-X = done. F1 records all steps, F2 records overrides, F4 toggles turbo.
+Choose **Step** under **Latent z** in [Player](http://localhost:8090/#player).
+<kbd>A</kbd> and <kbd>D</kbd> turn left and right, <kbd>W</kbd> moves forward,
+<kbd>Q</kbd> picks up, <kbd>S</kbd> drops, <kbd>E</kbd> toggles a door and
+<kbd>X</kbd> signals done. <kbd>F1</kbd> records all steps, <kbd>F2</kbd>
+records overrides and <kbd>F4</kbd> toggles turbo.
 The player loads the environment and model identity from the actor automatically.
 Set the trainer's update target in the dashboard as usual.
 

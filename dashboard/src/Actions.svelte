@@ -14,15 +14,16 @@
     return q.map((value) => best - value);
   });
   let width = $state(0);
-  let center = $state<number>();
+  let median = $state<number>();
+  let center = $derived(player.prefs.gap === null ? (median ?? -1) : -player.prefs.gap);
 
   // Start at the median non-zero gap of the first separated predictions.
   $effect(() => {
-    if (center !== undefined) return;
+    if (median !== undefined) return;
     const positive = gaps.filter((gap) => 0 < gap).sort((a, b) => a - b);
     if (!positive.length) return;
     const mid = (positive.length - 1) / 2;
-    center = -(positive[Math.floor(mid)] + positive[Math.ceil(mid)]) / 2;
+    median = -(positive[Math.floor(mid)] + positive[Math.ceil(mid)]) / 2;
   });
 
   // Signed Q - max Q increases to the right. Both drag endpoints must
@@ -32,7 +33,7 @@
 
   function rescale(value: number) {
     // No float32 action values can differ outside this interval.
-    center = Math.max(-(2 ** 129), Math.min(-(2 ** -149), value));
+    player.change({ gap: Math.max(2 ** -149, Math.min(2 ** 129, -value)) });
   }
 
   function color(i: number) {
@@ -44,7 +45,7 @@
     const pins = gaps
       .map((gap, i) => ({
         i,
-        p: 2 ** (gap / (center ?? -1)),
+        p: 2 ** (gap / center),
         raised: false,
         crowded: false,
         shift: 0,
@@ -65,11 +66,6 @@
     }
     return pins;
   });
-
-  function rebind(i: number) {
-    player.setMode("paused");
-    player.binding = i;
-  }
 </script>
 
 {#snippet picks(bot: number | null, human: number | null)}
@@ -90,9 +86,9 @@
     <button
       class="toggle"
       id="preview"
-      aria-pressed={player.options.preview}
+      aria-pressed={player.prefs.preview}
       title="Disable to skip inference during human steps"
-      onclick={() => player.togglePreview()}>Live Q</button
+      onclick={() => player.change({ preview: !player.prefs.preview })}>Live Q</button
     >
   </div>
   <div class="spectrum">
@@ -104,7 +100,7 @@
       {track}
       scale={decimalTicks()}
       format={(value) => format(-value)}
-      value={center ?? -1}
+      value={center}
       oninput={(e) => rescale(e.currentTarget.value!)}
     ></q-dial>
     <div id="dots" bind:clientWidth={width}>
@@ -128,12 +124,12 @@
   </div>
   <div id="actions" class="flex">
     {#each { length: player.info.actions } as _, i}
-      {@const key = [...player.bindings].find(([, action]) => action === i)?.[0]}
+      {@const key = Object.entries(player.prefs.keys).find(([, action]) => action === i)?.[0]}
       <button
-        onclick={() => rebind(i)}
+        onclick={() => player.rebind(i)}
         style:color={color(i)}
         title={q
-          ? "Q " + format(q[i]) + " · Gap " + format(gaps[i]) + " · Click to rebind"
+          ? "Q " + format(q[i]) + " · Gap " + format(gaps[i]) + " · Click to bind a key or chord"
           : "Change binding for action " + i}
       >
         {player.binding === i ? "Press key…" : i + " · " + (key?.toUpperCase() ?? "Bind")}
