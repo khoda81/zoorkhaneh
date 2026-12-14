@@ -103,6 +103,9 @@ p {
 .wide {
   grid-column: 1/-1;
 }
+.chart {
+  height: 16.25rem;
+}
 #timing {
   text-align: right;
   font-size: 0.75rem;

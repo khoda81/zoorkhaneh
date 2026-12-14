@@ -57,6 +57,7 @@
   let dirty = false;
 
   function chart(element: HTMLDivElement, x: number[], y: (number | null)[], xTitle: string, yTitle: string) {
+    const { width, height } = element.getBoundingClientRect();
     const axis = {
       gridcolor: "#34404f",
       zerolinecolor: "#566477",
@@ -77,7 +78,8 @@
         },
       ],
       {
-        height: 260,
+        width,
+        height,
         paper_bgcolor: "#1b222c",
         plot_bgcolor: "#1b222c",
         font: { family: "system-ui, sans-serif", color: "#a3afbf", size: 11 },
@@ -90,7 +92,7 @@
           ? []
           : [{ text: "Waiting for data", xref: "paper", yref: "paper", x: 0.5, y: 0.5, showarrow: false }],
       },
-      { responsive: true, displaylogo: false },
+      { displaylogo: false },
     );
   }
 
@@ -149,8 +151,6 @@
     });
   }
 
-  $effect(invalidate);
-
   function receive(status?: Status) {
     if (status) {
       const previous = history.points.at(-1);
@@ -178,6 +178,10 @@
   }
 
   onMount(() => {
+    const charts = [lossChart, speedChart, replayChart];
+    const observer = new ResizeObserver(invalidate);
+    for (const element of charts) observer.observe(element);
+
     const client = DbConnection.builder()
       .withUri(uri)
       .withDatabaseName(database)
@@ -220,9 +224,10 @@
     window.addEventListener("pagehide", leave);
     return () => {
       window.removeEventListener("pagehide", leave);
+      observer.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
       client.disconnect();
-      for (const element of [lossChart, speedChart, replayChart]) Plotly.purge(element);
+      for (const element of charts) Plotly.purge(element);
     };
   });
 
@@ -329,15 +334,15 @@
   <section class="grid">
     <div class="panel">
       <h2>Training loss</h2>
-      <div id="loss-chart" bind:this={lossChart}></div>
+      <div id="loss-chart" class="chart" bind:this={lossChart}></div>
     </div>
     <div class="panel">
       <h2>Optimizer throughput</h2>
-      <div id="speed-chart" bind:this={speedChart}></div>
+      <div id="speed-chart" class="chart" bind:this={speedChart}></div>
     </div>
     <div class="panel wide">
       <h2>Replay occupancy</h2>
-      <div id="replay-chart" bind:this={replayChart}></div>
+      <div id="replay-chart" class="chart" bind:this={replayChart}></div>
     </div>
   </section>
   <div id="errors">{error}</div>
