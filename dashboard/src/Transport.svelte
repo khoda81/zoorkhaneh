@@ -20,6 +20,10 @@
     return -Math.expm1(-Math.LN2 * (rate / player.prefs.rate)) * 100 + "%";
   }
 
+  function resetRate() {
+    player.change({ rate: player.info.fps });
+  }
+
   function changeLimit(input: HTMLInputElement) {
     if (!input.reportValidity()) {
       input.value = String(snapshot.limit ?? "");
@@ -115,13 +119,17 @@
   <span>Simulation</span>
   <span>{player.mode === "turbo" ? "Uncapped" : format(player.prefs.rate) + " steps/s"}</span>
 </div>
-<div class="speed">
+<div
+  class="speed"
+  role="group"
+  title="Steps per second · Drag to adjust · Double-click or Home to reset&#10;Gold triangle · Default&#10;Purple dot · Last render only"
+  ondblclick={resetRate}
+>
   <PositiveDial
     id="fps"
     label="Simulation steps per second"
-    title="Steps per second · Drag to adjust · Double-click or Home to reset&#10;Gold triangle · Default&#10;Purple dot · Last render only"
     value={player.prefs.rate}
-    reset={player.info.fps}
+    reset={resetRate}
     change={(rate) => player.change({ rate })}
   />
   <i id="native-fps" style:left={position(player.info.fps)}></i>

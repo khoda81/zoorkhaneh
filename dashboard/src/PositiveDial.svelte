@@ -4,17 +4,17 @@
   let {
     id,
     label,
-    title,
     value,
     reset,
+    disabled = false,
     change,
     format,
   }: {
     id: string;
     label: string;
-    title: string;
     value: number;
-    reset: number;
+    reset: () => void;
+    disabled?: boolean;
     change: (value: number) => void;
     format?: (value: number) => string;
   } = $props();
@@ -27,7 +27,7 @@
     if (e.key !== "Home") return;
     e.preventDefault();
     e.stopPropagation();
-    change(reset);
+    reset();
   }
 </script>
 
@@ -37,12 +37,11 @@
   orientation="horizontal"
   aria-label={label}
   aria-keyshortcuts="Home"
-  {title}
   scale={decimalTicks()}
   {track}
   {format}
   {value}
+  {disabled}
   oninput={(e) => change(e.currentTarget.value!)}
-  ondblclick={() => change(reset)}
-  onkeydowncapture={home}
+  onkeydowncapture={disabled ? undefined : home}
 ></q-dial>

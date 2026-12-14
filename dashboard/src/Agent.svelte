@@ -1,6 +1,7 @@
 <script lang="ts">
   import { decimalTicks } from "@qbar/qbar";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
+  import { tick } from "svelte";
   import Actions from "./Actions.svelte";
   import PositiveDial from "./PositiveDial.svelte";
   import { normalQuantile } from "./normal";
@@ -13,6 +14,22 @@
   // Decimal ticks keep the full range and the scheduler uses milliseconds.
   const duration = (ms: number) => (ms < 1000 ? format(ms) + "ms" : format(ms / 1000) + "s");
 
+  function toggleTimed() {
+    player.change({ timed: !player.prefs.timed });
+  }
+
+  async function intervalKey(e: KeyboardEvent & { currentTarget: HTMLDivElement }) {
+    if (e.key !== " " && e.key !== "Enter") return;
+    e.preventDefault();
+    if (e.repeat) return;
+    const control = e.currentTarget;
+    toggleTimed();
+    // The disabled dial leaves the tab order. Keep focus on the active control.
+    await tick();
+    if (player.prefs.timed) control.querySelector<HTMLElement>("q-dial")!.focus();
+    else control.focus();
+  }
+
   function changeSteps(field: HTMLInputElement) {
     if (field.checkValidity()) player.change({ steps: field.valueAsNumber });
     else field.value = String(player.prefs.steps);
@@ -24,6 +41,12 @@
     <div class="policy-head">
       <div class="flex">
         <h2>Policy</h2>
+        <button
+          id="refresh"
+          aria-label="Refresh policy"
+          title="Refresh policy now"
+          onclick={() => player.send({ op: "refresh" })}><RefreshCw /></button
+        >
         <span id="version" class="meta">v{snapshot.version}</span>
       </div>
       <span class="meta" id="discount">γ {player.info.gamma}</span>
@@ -42,12 +65,6 @@
           <option value={device}>{device.toUpperCase()}</option>
         {/each}
       </select>
-      <button
-        id="refresh"
-        aria-label="Refresh policy"
-        title="Refresh policy now"
-        onclick={() => player.send({ op: "refresh" })}><RefreshCw /></button
-      >
     </div>
     <div id="policy-controls" class="flex">
       <span class="meta">Refresh</span>
@@ -62,12 +79,6 @@
         id="refresh-steps"
         aria-pressed={player.prefs.periodic}
         onclick={() => player.change({ periodic: !player.prefs.periodic })}>By step</button
-      >
-      <button
-        class="toggle"
-        id="refresh-timed"
-        aria-pressed={player.prefs.timed}
-        onclick={() => player.change({ timed: !player.prefs.timed })}>Timed</button
       >
       {#if player.prefs.periodic}
         <label title="Steps per policy refresh">
@@ -86,21 +97,30 @@
           {player.prefs.steps === 1 ? "step" : "steps"}
         </label>
       {/if}
-      {#if !player.prefs.refreshEpisode && !player.prefs.periodic && !player.prefs.timed}
-        <span class="meta">Manual</span>
-      {/if}
     </div>
-    {#if player.prefs.timed}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (Only the button gets a tab stop, never the group.) -->
+    <div
+      class="interval"
+      role={player.prefs.timed ? "group" : "button"}
+      tabindex={player.prefs.timed ? undefined : 0}
+      aria-label={player.prefs.timed ? "Timed policy refresh" : "Enable timed policy refresh"}
+      aria-keyshortcuts="Space Enter"
+      title={player.prefs.timed
+        ? "Refresh interval · Drag to adjust · Home to reset · Double-click or press Space to disable"
+        : "Timed refresh off · Double-click or press Space to enable"}
+      ondblclick={toggleTimed}
+      onkeydown={intervalKey}
+    >
       <PositiveDial
         id="interval"
         label="Policy refresh interval"
-        title="Refresh interval · Double-click or Home to reset"
         value={player.prefs.interval}
-        reset={1000}
+        disabled={!player.prefs.timed}
+        reset={() => player.change({ interval: 1000 })}
         change={(value) => player.change({ interval: Math.max(1, value) })}
         format={duration}
       />
-    {/if}
+    </div>
   </div>
   <div class="rule">
     <div class="spread">

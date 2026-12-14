@@ -167,8 +167,10 @@ WebSocket heartbeats detect the loss. A fresh session always starts paused.
   <kbd>Home</kbd> on the dial to restore the environment default (gold triangle).
   The purple dot shows the rate implied by the last environment render alone,
   $1000 / \mathrm{renderMs}$. It excludes inference, encoding and transport.
-- **Timed** checks for a policy while connected, including while paused. Drag
-  the interval dial or press <kbd>Home</kbd> to restore the one-second default.
+- Double-click the policy refresh dial or press <kbd>Space</kbd> while it has
+  focus to toggle timed refresh. The dimmed dial keeps its last interval.
+  When enabled, the player checks for a policy even while paused. Drag the dial
+  to adjust the interval or press <kbd>Home</kbd> to restore the one-second default.
   **On reset** and **By step** wait for a policy at reset and every $N$ completed
   steps respectively. The step count spans episodes. All three triggers work
   independently in Python. A decision and its bootstrap always use the same

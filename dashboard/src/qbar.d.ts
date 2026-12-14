@@ -9,6 +9,7 @@ declare module "svelte/elements" {
   interface SvelteHTMLElements {
     "q-dial": Track<QDialElement<DecimalStep>> &
       Pick<QDialElement<DecimalStep>, "track"> & {
+        disabled?: boolean;
         format?: (value: number) => string;
       };
     "q-slider": Track<QSliderElement<DecimalStep>> & Pick<QSliderElement<DecimalStep>, "quantile">;
