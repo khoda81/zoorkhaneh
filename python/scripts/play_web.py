@@ -18,13 +18,14 @@ from aiortc import (
     RTCSessionDescription,
     VideoStreamTrack,
 )
+from aiortc.sdp import candidate_from_sdp
 from av import VideoFrame
 from PIL import Image
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
-from scripts.play_session import Message, Offer, Session, commands
+from scripts.play_session import IceCandidate, Message, Offer, Session, commands
 
 log = logging.getLogger(__name__)
 # Retain paused simulations briefly for reloads and network interruptions.
@@ -90,22 +91,26 @@ async def run(ws, session, ice):
     video = Video()
     incoming = asyncio.create_task(ws.recv())
     pending = loading = None
+    gathering = set()
     try:
         while ws.state is State.OPEN:
-            wake = [incoming]
+            wake = [incoming, *gathering]
             if pending is not session.pending:
                 pending = session.pending
                 loading = None if pending is None else asyncio.wrap_future(pending)
             if loading is not None:
                 wake.append(loading)
             delay = session.deadline - monotonic()
-            await asyncio.wait(
+            ready, _ = await asyncio.wait(
                 wake,
                 timeout=None if delay == float("inf") else max(0, delay),
                 return_when=asyncio.FIRST_COMPLETED,
             )
             if ws.state is not State.OPEN:
                 break
+            for task in gathering & ready:
+                gathering.remove(task)
+                task.result()
             command = None
             if incoming.done():
                 command = commands.validate_json(incoming.result())
@@ -119,6 +124,18 @@ async def run(ws, session, ice):
                     await ws.send(
                         json.dumps({"op": "answer", "sdp": peer.localDescription.sdp})
                     )
+                    continue
+                if isinstance(command, IceCandidate):
+                    if peer.remoteDescription is None:
+                        raise ValueError("ICE candidate before offer")
+                    candidate = None
+                    if command.candidate is not None:
+                        candidate = candidate_from_sdp(
+                            command.candidate.removeprefix("candidate:")
+                        )
+                        candidate.sdpMLineIndex = 0  # One video transceiver.
+                    # Local name resolution must not hold up controls or other candidates.
+                    gathering.add(asyncio.create_task(peer.addIceCandidate(candidate)))
                     continue
             # At most one outstanding mutation per session. Other sessions,
             # signaling and media encoding stay responsive during JAX or Gym work.
@@ -134,6 +151,9 @@ async def run(ws, session, ice):
     finally:
         session.detach()
         incoming.cancel()
+        for task in gathering:
+            task.cancel()
+        await asyncio.gather(*gathering, return_exceptions=True)
         with suppress(asyncio.CancelledError, ConnectionClosed):
             await incoming
         await peer.close()

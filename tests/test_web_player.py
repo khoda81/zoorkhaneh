@@ -319,3 +319,66 @@ def test_video_keeps_only_the_latest_frame():
         video.stop()
 
     asyncio.run(stream())
+
+
+def test_unresolved_browser_address_does_not_block_ice_or_steps(session, monkeypatch):
+    rtc = pytest.importorskip("aiortc")
+    pytest.importorskip("websockets")
+    from aioice import ice
+    from scripts.play_web import run
+    from websockets.asyncio.client import connect
+    from websockets.asyncio.server import serve
+
+    # Exercise ICE on loopback without depending on the machine's interfaces
+    # or letting the test send multicast DNS queries to the local network.
+    monkeypatch.setattr(ice, "get_host_addresses", lambda **_: ["127.0.0.1"])
+    configure(session)
+
+    async def negotiate():
+        resolving = asyncio.Event()
+        release = asyncio.Event()
+        connected = asyncio.Event()
+
+        async def resolve(name):
+            resolving.set()
+            await release.wait()
+
+        async def resolver(subscriber):
+            return SimpleNamespace(resolve=resolve)
+
+        monkeypatch.setattr(ice, "get_or_create_mdns_protocol", resolver)
+        peer = rtc.RTCPeerConnection(rtc.RTCConfiguration(iceServers=[]))
+
+        @peer.on("connectionstatechange")
+        def changed():
+            if peer.connectionState == "connected":
+                connected.set()
+
+        async with serve(lambda ws: run(ws, session, []), "127.0.0.1", 0) as server:
+            port = server.sockets[0].getsockname()[1]
+            async with connect(f"ws://127.0.0.1:{port}", proxy=None) as ws:
+                try:
+                    peer.addTransceiver("video", direction="recvonly")
+                    offer = await peer.createOffer()
+                    await peer.setLocalDescription(offer)
+                    await ws.send(command("offer", sdp=offer.sdp).model_dump_json())
+                    host = "candidate:1 1 UDP 123 browser.local 12345 typ host"
+                    for address in [host, None]:
+                        await ws.send(
+                            command("candidate", candidate=address).model_dump_json()
+                        )
+                    answer = json.loads(await ws.recv())
+                    await resolving.wait()
+                    await peer.setRemoteDescription(
+                        rtc.RTCSessionDescription(sdp=answer["sdp"], type="answer")
+                    )
+                    await ws.send(command("step", action=0).model_dump_json())
+                    packet = await ws.recv()
+                    end = 4 + int.from_bytes(packet[:4], "little")
+                    assert json.loads(packet[4:end])["step"] == 1
+                    await connected.wait()
+                finally:
+                    release.set()
+                    await peer.close()
+
+    asyncio.run(asyncio.wait_for(negotiate(), timeout=6))

@@ -60,8 +60,15 @@ class Offer(Message):
     sdp: str
 
 
+class IceCandidate(Message):
+    op: Literal["candidate"]
+    candidate: Annotated[str, Field(pattern=r"^candidate:\S+ ")] | None
+
+
 commands = TypeAdapter(
-    Annotated[Configure | Action | Control | Offer, Field(discriminator="op")]
+    Annotated[
+        Configure | Action | Control | Offer | IceCandidate, Field(discriminator="op")
+    ]
 )
 
 
