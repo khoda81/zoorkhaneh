@@ -57,7 +57,9 @@
   }
   .layout {
     display: grid;
-    grid-template-columns: min(52%, max(320px, var(--frame-ratio) * clamp(270px, 26vw, 360px))) 1fr;
+    grid-template-columns:
+      min(52%, max(320px, var(--frame-ratio) * clamp(270px, 26vw, 360px)))
+      1fr;
     gap: 15px;
   }
   section {
@@ -323,7 +325,7 @@
   .rate-label {
     display: flex;
     justify-content: space-between;
-    padding: 3px 19px 7px;
+    padding: 3px 12px 7px;
     color: var(--grey);
     font-size: 13px;
   }
@@ -370,7 +372,7 @@
   }
   .metrics {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
   .metric {
@@ -399,7 +401,6 @@
   }
   .spectrum {
     position: relative;
-    margin: 0 13px;
     --axis-y: 65px;
     height: 113px;
   }
@@ -571,12 +572,12 @@
 
   q-slider {
     --qbar-axis-opacity: 0.65;
-    width: calc(100% - 30px);
+    width: 100%;
     display: block;
     color: var(--iris);
     --qbar-thumb-border: var(--surface);
     height: 47px;
-    margin: 10px 15px 0;
+    margin: 10px 0 0;
   }
   #status {
     min-width: 0;

@@ -118,7 +118,7 @@
           <b>{pin.i}</b><i></i>
         </div>
       {:else}
-        {snapshot.done ? "Episode complete" : "Preview off"}
+        {snapshot.done ? "" : "Preview off"}
       {/each}
     </div>
   </div>
@@ -138,15 +138,6 @@
   </div>
 </div>
 <div class="metrics rule">
-  <div class="metric">
-    <span class="label">Last action</span>
-    <output
-      id="prior"
-      title={last ? "Reward " + format(last.reward) + " · Q " + format(last.estimate?.q ?? null) : ""}
-    >
-      {#if last}{@render picks(last.estimate?.agent ?? null, last.override)}{:else}—{/if}
-    </output>
-  </div>
   <div class="metric">
     <span class="label">TD residual</span>
     <output id="td">{format(last ? residual(last, player.info.gamma) : null)}</output>
