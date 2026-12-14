@@ -159,10 +159,12 @@ WebSocket heartbeats detect the loss. A fresh session always starts paused.
   history and action values can run ahead of the video. Recording still uses
   the original observations from each selected step.
 - Pausing returns an authoritative JPEG and state for the same completed step
-  over the reliable WebSocket. Press <kbd>Enter</kbd> to take one step. Hold
-  it until key repeat to step continuously with current overrides. The browser
-  draws each still before requesting another, so round trips limit the rate.
-  Single steps, held steps and history also work without WebRTC.
+  over the reliable WebSocket. While paused, tap <kbd>Enter</kbd> for one
+  agent step or tap a bound key for one step with that action. Hold either
+  until key repeat to keep stepping at the **Simulation** rate. An action
+  key overrides the agent while held. Release it with <kbd>Enter</kbd> still
+  down to resume agent steps. The browser draws each still before requesting
+  another, so round trips limit the rate. Steps and history work without WebRTC.
 - Drag **Simulation** to change the paced rate. Double-click or press
   <kbd>Home</kbd> on the dial to restore the environment default (gold triangle).
   The purple dot shows the rate implied by the last environment render alone,
@@ -187,10 +189,9 @@ WebSocket heartbeats detect the loss. A fresh session always starts paused.
   If the current step already meets the new limit, the next step truncates the
   episode. The environment can still end it earlier. Training and other tabs
   keep their own settings.
-- Press an action key to override, including while paused. Click a binding
-  and press a new key, <kbd>Backspace</kbd> to unbind or <kbd>Esc</kbd> to
-  cancel. Hold multiple keys together to bind a chord. The longest matching
-  chord wins.
+- Click a binding and press a new key, <kbd>Backspace</kbd> to unbind or
+  <kbd>Esc</kbd> to cancel. Hold multiple keys together to bind a chord.
+  The longest matching chord wins.
 - **Record** defaults to **Off**. <kbd>F1</kbd> toggles recording all steps
   and <kbd>F2</kbd> toggles overrides. The recorder sends experience to the
   trainer at `--address`, independently of the policy URL and video link.

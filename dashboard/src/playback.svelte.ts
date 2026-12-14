@@ -105,6 +105,10 @@ export class Playback {
     return match;
   });
 
+  private get stepHeld() {
+    return this.held.has("enter") || this.override !== null;
+  }
+
   change(patch: Partial<Preferences>) {
     Object.assign(this.prefs, patch);
     try {
@@ -151,7 +155,7 @@ export class Playback {
     }
     if (this.stopped) {
       this.mode = "paused";
-      this.held.delete("enter");
+      this.held.clear();
     }
     if (state.ack) this.pump();
   }
@@ -203,7 +207,7 @@ export class Playback {
 
   toggle() {
     if (this.mode === "paused") this.stream("play");
-    else this.pause();
+    else this.clearInput();
   }
 
   turbo() {
@@ -262,9 +266,9 @@ export class Playback {
       return;
     const key = bindingKey(e);
     if (e.repeat) {
-      if (key === "enter" && this.held.has(key)) {
+      if (this.held.has(key)) {
         e.preventDefault();
-        if (this.mode === "paused" && !this.stopped) {
+        if (this.mode === "paused" && !this.stopped && this.stepHeld) {
           this.mode = "hold";
           this.nextHold = 0;
           this.pump();
@@ -300,9 +304,9 @@ export class Playback {
       return;
     if (key === " ") this.toggle();
     else if (key === "enter") {
-      if (this.mode === "paused" && !this.stopped) {
+      if (!this.live && !this.stopped) {
         this.held.add(key);
-        this.single();
+        if (this.mode === "paused") this.single();
       }
     } else if (key === "f3") {
       const devices = this.info.devices;
@@ -324,6 +328,6 @@ export class Playback {
     const key = bindingKey(e);
     if (this.binding !== null && this.chord.includes(key)) this.finishBinding(this.chord.sort().join("+"));
     if (this.held.delete(key)) this.transmitOverride();
-    if (key === "enter" && this.mode === "hold") this.pause();
+    if (this.mode === "hold" && !this.stepHeld) this.pause();
   }
 }

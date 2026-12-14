@@ -293,7 +293,7 @@
     <!-- TODO: Why is this error randomly inserted here? Was there no better place for it? -->
     <div id="player-error" role="alert">
       {#if player?.video === "unavailable"}
-        Video unavailable. Reconnect for live play, or use Step and hold Enter.
+        Video unavailable. Reconnect for live play, or step with Enter or an action key.
       {/if}
       {snapshot?.error ?? (snapshot?.recorder.startsWith("error:") ? snapshot.recorder : "")}
     </div>

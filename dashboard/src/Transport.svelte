@@ -47,7 +47,7 @@
     <button
       id="single"
       aria-label="Step"
-      title="Step · Enter (hold to play)"
+      title="Step · Tap or hold Enter or an action key"
       disabled={player.stopped}
       onclick={() => player.single()}><StepForward /></button
     >
