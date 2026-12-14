@@ -334,17 +334,23 @@
   }
   .interval {
     margin-top: 12px;
+  }
+  .interval,
+  .spectrum {
     cursor: pointer;
   }
-  #interval {
+  #interval,
+  #gap {
     width: 100%;
     height: 100%;
     color: var(--grey);
     font-size: 12px;
     --qbar-axis-opacity: 0.65;
+  }
+  #interval {
     --qbar-thumb-border: var(--surface);
   }
-  #interval:disabled {
+  q-dial:disabled {
     /* A disabled form control swallows double-clicks. Let its parent receive them. */
     pointer-events: none;
   }
@@ -405,36 +411,26 @@
     height: 113px;
   }
   #gap {
-    --qbar-axis-opacity: 0.65;
-    --qbar-thumb-size: 11px;
-    --qbar-thumb-border: var(--surface);
-    width: 100%;
-    height: 100%;
     padding-top: var(--axis-y);
-    color: var(--grey);
-    font-size: 12px;
-    cursor: grab;
-  }
-  #gap:active {
-    cursor: grabbing;
   }
   #gap::part(axis) {
     stroke-width: 3;
   }
   #gap::part(thumb) {
-    background: var(--iris);
+    /* Zero gap is always at the right edge, independent of the dial scale. */
+    left: 100%;
     margin-top: var(--axis-y);
+    width: 17px;
+    height: 17px;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    background: transparent;
   }
   #dots {
     position: absolute;
     top: var(--axis-y);
     width: 100%;
     pointer-events: none;
-  }
-  #dots:not(:has(.pin)) {
-    top: 24px;
-    text-align: center;
-    color: var(--grey);
   }
   .pin {
     position: absolute;

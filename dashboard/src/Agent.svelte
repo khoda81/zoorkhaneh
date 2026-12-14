@@ -1,8 +1,8 @@
 <script lang="ts">
   import { decimalTicks } from "@qbar/qbar";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
-  import { tick } from "svelte";
   import Actions from "./Actions.svelte";
+  import DialToggle from "./DialToggle.svelte";
   import PositiveDial from "./PositiveDial.svelte";
   import { normalQuantile } from "./normal";
   import { format, type Playback, type State } from "./playback.svelte";
@@ -13,22 +13,6 @@
   // qbar 0.4.1's duration scale overflows at the finite upper endpoint.
   // Decimal ticks keep the full range and the scheduler uses milliseconds.
   const duration = (ms: number) => (ms < 1000 ? format(ms) + "ms" : format(ms / 1000) + "s");
-
-  function toggleTimed() {
-    player.change({ timed: !player.prefs.timed });
-  }
-
-  async function intervalKey(e: KeyboardEvent & { currentTarget: HTMLDivElement }) {
-    if (e.key !== " " && e.key !== "Enter") return;
-    e.preventDefault();
-    if (e.repeat) return;
-    const control = e.currentTarget;
-    toggleTimed();
-    // The disabled dial leaves the tab order. Keep focus on the active control.
-    await tick();
-    if (player.prefs.timed) control.querySelector<HTMLElement>("q-dial")!.focus();
-    else control.focus();
-  }
 
   function changeSteps(field: HTMLInputElement) {
     if (field.checkValidity()) player.change({ steps: field.valueAsNumber });
@@ -98,29 +82,25 @@
         </label>
       {/if}
     </div>
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex (Only the button gets a tab stop, never the group.) -->
-    <div
+    <DialToggle
       class="interval"
-      role={player.prefs.timed ? "group" : "button"}
-      tabindex={player.prefs.timed ? undefined : 0}
-      aria-label={player.prefs.timed ? "Timed policy refresh" : "Enable timed policy refresh"}
-      aria-keyshortcuts="Space Enter"
-      title={player.prefs.timed
-        ? "Refresh interval · Drag to adjust · Home to reset · Double-click or press Space to disable"
-        : "Timed refresh off · Double-click or press Space to enable"}
-      ondblclick={toggleTimed}
-      onkeydown={intervalKey}
+      label="Timed policy refresh"
+      hint="Drag to adjust · Home to reset"
+      enabled={player.prefs.timed}
+      change={(timed) => player.change({ timed })}
     >
-      <PositiveDial
-        id="interval"
-        label="Policy refresh interval"
-        value={player.prefs.interval}
-        disabled={!player.prefs.timed}
-        reset={() => player.change({ interval: 1000 })}
-        change={(value) => player.change({ interval: Math.max(1, value) })}
-        format={duration}
-      />
-    </div>
+      {#snippet children(disabled)}
+        <PositiveDial
+          id="interval"
+          label="Policy refresh interval"
+          value={player.prefs.interval}
+          {disabled}
+          reset={() => player.change({ interval: 1000 })}
+          change={(value) => player.change({ interval: Math.max(1, value) })}
+          format={duration}
+        />
+      {/snippet}
+    </DialToggle>
   </div>
   <div class="rule">
     <div class="spread">

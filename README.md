@@ -202,11 +202,13 @@ WebSocket heartbeats detect the loss. A fresh session always starts paused.
   the green person marks an override, and both turn green on agreement.
   Hover over a binding for Q and the gap $g=\max_a Q(s,a,z)-Q(s,a_t,z)$.
   Drag the action dial to rescale gaps, or focus it and use the arrow keys.
-  The needle marks the half-distance gap $m$ in return units. Each marker sits
-  at $2^{-g/m}$, with the best action at the right. The first frame with any
-  separation initializes $m$ to the median positive gap.
-- **Live Q** shows the next decision and evaluates human moves. Turn it off
-  to bypass model inference during overrides. Automated moves still need the actor.
+  The ring at the right marks zero gap. Each marker sits at $2^{-g/m}$, where
+  $m$ is the gap halfway across the dial. The first frame with any separation
+  initializes $m$ to the median positive gap.
+- Double-click the action dial or press <kbd>Space</kbd> while it has focus
+  to toggle **Live Q**. When enabled, it shows the next decision and evaluates
+  human moves. Turning it off dims the dial and skips inference during overrides.
+  Automated moves still need the actor.
   Missing evaluations leave gaps in the forecast. Reward and discount time continue.
 - **Keep from reset** retains the next episode's observations in Python.
   Enable it in **Episode history** and press **Reset**. Pause at any time and

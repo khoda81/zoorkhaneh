@@ -2,11 +2,12 @@
   import { decimalTicks } from "@qbar/qbar";
   import Bot from "@lucide/svelte/icons/bot";
   import User from "@lucide/svelte/icons/user";
+  import DialToggle from "./DialToggle.svelte";
   import { format, type Playback, type State } from "./playback.svelte";
   import { maximum, residual, type Move } from "./trajectory";
 
   let { player, snapshot, last }: { player: Playback; snapshot: State; last?: Move } = $props();
-  let q = $derived(snapshot.q);
+  let q = $derived(player.prefs.preview ? snapshot.q : null);
   let agent = $derived(q ? maximum(q) : null);
   let gaps = $derived.by(() => {
     if (!q || agent === null) return [];
@@ -78,50 +79,47 @@
 {/snippet}
 
 <div class="rule">
-  <div class="spread">
-    <div class="flex">
-      <h2>Actions</h2>
-      <div class="flex" id="picks">{@render picks(agent, player.override)}</div>
-    </div>
-    <button
-      class="toggle"
-      id="preview"
-      aria-pressed={player.prefs.preview}
-      title="Disable to skip inference during human steps"
-      onclick={() => player.change({ preview: !player.prefs.preview })}>Live Q</button
-    >
+  <div class="flex">
+    <h2>Actions</h2>
+    <div class="flex" id="picks">{@render picks(agent, player.override)}</div>
   </div>
-  <div class="spectrum">
-    <q-dial
-      id="gap"
-      orientation="horizontal"
-      aria-label="Action gap at the center"
-      title="Drag to rescale action gaps"
-      {track}
-      scale={decimalTicks()}
-      format={(value) => format(-value)}
-      value={center}
-      oninput={(e) => rescale(e.currentTarget.value!)}
-    ></q-dial>
-    <div id="dots" bind:clientWidth={width}>
-      {#each pins as pin (pin.i)}
-        <div
-          class="pin"
-          class:raised={pin.raised}
-          class:crowded={pin.crowded}
-          style:color={color(pin.i)}
-          style:--tint={color(pin.i)}
-          style:z-index={pin.i === player.override ? 2 : pin.i === agent ? 1 : 0}
-          style:left={pin.p * 100 + "%"}
-          style:--shift={pin.shift + "px"}
-        >
-          <b>{pin.i}</b><i></i>
-        </div>
-      {:else}
-        {snapshot.done ? "" : "Preview off"}
-      {/each}
-    </div>
-  </div>
+  <DialToggle
+    class="spectrum"
+    label="Live Q"
+    hint="Drag to rescale action gaps"
+    enabled={player.prefs.preview}
+    change={(preview) => player.change({ preview })}
+  >
+    {#snippet children(disabled)}
+      <q-dial
+        id="gap"
+        orientation="horizontal"
+        aria-label="Action gap scale"
+        {disabled}
+        {track}
+        scale={decimalTicks()}
+        format={(value) => format(-value)}
+        value={center}
+        oninput={(e) => rescale(e.currentTarget.value!)}
+      ></q-dial>
+      <div id="dots" bind:clientWidth={width}>
+        {#each pins as pin (pin.i)}
+          <div
+            class="pin"
+            class:raised={pin.raised}
+            class:crowded={pin.crowded}
+            style:color={color(pin.i)}
+            style:--tint={color(pin.i)}
+            style:z-index={pin.i === player.override ? 2 : pin.i === agent ? 1 : 0}
+            style:left={pin.p * 100 + "%"}
+            style:--shift={pin.shift + "px"}
+          >
+            <b>{pin.i}</b><i></i>
+          </div>
+        {/each}
+      </div>
+    {/snippet}
+  </DialToggle>
   <div id="actions" class="flex">
     {#each { length: player.info.actions } as _, i}
       {@const key = Object.entries(player.prefs.keys).find(([, action]) => action === i)?.[0]}
