@@ -16,12 +16,8 @@
       (player.info.defaultLimit == null ? "no limit" : player.info.defaultLimit + " steps"),
   );
 
-  function position(rate: number) {
-    return -Math.expm1(-Math.LN2 * (rate / player.prefs.rate)) * 100 + "%";
-  }
-
-  function resetRate() {
-    player.change({ rate: player.info.fps });
+  function position(rate: number, center: number) {
+    return -Math.expm1(-Math.LN2 * (rate / center)) * 100 + "%";
   }
 
   function changeLimit(input: HTMLInputElement) {
@@ -33,8 +29,34 @@
   }
 </script>
 
+{#snippet rateDial(
+  id: string,
+  label: string,
+  value: number,
+  change: (rate: number) => void,
+  renderTime?: number,
+)}
+  {@const reset = () => change(player.info.fps)}
+  <div
+    class="speed"
+    role="group"
+    title={label +
+      " · Drag to adjust · Double-click or Home to reset\nGold triangle · Default" +
+      (renderTime === undefined ? "" : "\nPurple dot · Last render only")}
+    ondblclick={reset}
+  >
+    <PositiveDial {id} {label} {value} {change} {reset} />
+    <i class="native-rate" style:left={position(player.info.fps, value)}></i>
+    {#if renderTime !== undefined}
+      <i id="render-fps" style:left={position(1000 / renderTime, value)}></i>
+    {/if}
+  </div>
+{/snippet}
+
 <div class="transport">
   <div class="buttons">
+    <!-- TODO: We can probably use the video playback as the state of playing and replace this button with clicking on the video. -->
+    <!-- TODO: Why would disabling auto-reset disable the play? -->
     <button
       id="play"
       aria-label={label}
@@ -44,13 +66,6 @@
     >
       {#if player.mode === "paused"}<Play />{:else}<Pause />{/if}
     </button>
-    <button
-      id="single"
-      aria-label="Step"
-      title="Step · Tap or hold Enter or an action key"
-      disabled={player.stopped}
-      onclick={() => player.single()}><StepForward /></button
-    >
     <button
       id="turbo"
       aria-label="Uncapped"
@@ -64,85 +79,60 @@
     >
     <button
       class="toggle"
-      id="pause-blur"
-      aria-pressed={player.prefs.pauseBlur}
-      aria-label="Pause on blur"
-      title="Pause on blur"
-      onclick={() => player.change({ pauseBlur: !player.prefs.pauseBlur })}><MonitorPause /></button
-    >
-    <button
-      class="toggle"
       id="auto-reset"
       aria-pressed={player.prefs.autoReset}
       aria-label="Auto-reset"
       title="Auto-reset after termination or truncation"
       onclick={() => player.change({ autoReset: !player.prefs.autoReset })}><Repeat2 /></button
     >
+    <button
+      class="toggle"
+      id="pause-blur"
+      aria-pressed={player.prefs.pauseBlur}
+      aria-label="Pause on blur"
+      title="Pause on blur"
+      onclick={() => player.change({ pauseBlur: !player.prefs.pauseBlur })}><MonitorPause /></button
+    >
   </div>
-  <div class="flex playback-options">
-    <label title="Maximum video frames per second during continuous play">
-      Video FPS
-      <!-- TODO: Does FPS need to be an integer? Why isn't FPS a dial? -->
-      <!-- TODO: Does it need to be separated from UPS? -->
-      <input
-        id="video-fps"
-        type="number"
-        step="any"
-        min="0"
-        required
-        value={player.prefs.videoFps}
-        onchange={(e) => {
-          const field = e.currentTarget;
-          if (field.checkValidity() && 0 < field.valueAsNumber)
-            player.change({ videoFps: field.valueAsNumber });
-          else field.value = String(player.prefs.videoFps);
-        }}
-      />
-    </label>
-    <label>
-      Record
-      <select
-        id="record"
-        class:active={player.prefs.recording !== "off"}
-        value={player.prefs.recording}
-        onchange={(e) => player.change({ recording: e.currentTarget.value as "off" | "all" | "overrides" })}
-      >
-        <option value="off">Off</option>
-        <option value="all">All</option>
-        <option value="overrides">Overrides</option>
-      </select>
-    </label>
-  </div>
+  <select
+    id="record"
+    class:active={player.prefs.recording !== "off"}
+    value={player.prefs.recording}
+    onchange={(e) => player.change({ recording: e.currentTarget.value as "off" | "all" | "overrides" })}
+  >
+    <option value="off">Forget</option>
+    <option value="overrides">Only Overrides</option>
+    <option value="all">Remember All</option>
+  </select>
 </div>
 <span id="delivery" role="status"
   >{snapshot.dropped ? snapshot.dropped + " recording steps dropped" : ""}</span
 >
-<div class="rate-label">
-  <span>Simulation</span>
-  <span>{player.mode === "turbo" ? "Uncapped" : format(player.prefs.rate) + " steps/s"}</span>
+<div class="rates">
+  <div>
+    <div class="rate-label">
+      <span>Simulation</span>
+      <span>{player.mode === "turbo" ? "Uncapped" : format(player.prefs.rate) + " steps/s"}</span>
+    </div>
+    {@render rateDial("fps", "Simulation steps per second", player.prefs.rate, (rate) =>
+      player.change({ rate }),
+    )}
+  </div>
+  <div>
+    <div class="rate-label">
+      <span>Video</span>
+      <span>{format(player.prefs.videoFps)} fps</span>
+    </div>
+    {@render rateDial(
+      "video-fps",
+      "Maximum video frames per second",
+      player.prefs.videoFps,
+      (videoFps) => player.change({ videoFps }),
+      renderMs,
+    )}
+  </div>
 </div>
-<div
-  class="speed"
-  role="group"
-  title="Steps per second · Drag to adjust · Double-click or Home to reset&#10;Gold triangle · Default&#10;Purple dot · Last render only"
-  ondblclick={resetRate}
->
-  <PositiveDial
-    id="fps"
-    label="Simulation steps per second"
-    value={player.prefs.rate}
-    reset={resetRate}
-    change={(rate) => player.change({ rate })}
-  />
-  <i id="native-fps" style:left={position(player.info.fps)}></i>
-  {#if renderMs !== undefined}<i id="render-fps" style:left={position(1000 / renderMs)}></i>{/if}
-</div>
-{#if snapshot.limit != null}
-  <progress id="episode-progress" aria-label="Episode progress" max={snapshot.limit} value={snapshot.step}
-  ></progress>
-{:else}
-  <hr />
-{/if}
+<hr />
 <div class="metrics">
   <div class="metric">
     <span class="label">Episode</span>

@@ -291,7 +291,6 @@ export class Playback {
       if (key === "escape" && target instanceof HTMLInputElement) {
         if (target.id === "limit") target.value = String(this.state.limit ?? "");
         if (target.id === "step-interval") target.value = String(this.prefs.steps);
-        if (target.id === "video-fps") target.value = String(this.prefs.videoFps);
       }
       if (key === "enter" || key === "escape") target.blur();
       return;

@@ -245,8 +245,9 @@
       title={live ? "Video may lag the latest simulation state" : frame?.details}
     >
       {#if live && player && snapshot}
-        {format(snapshot.inferMs === null ? null : +snapshot.inferMs.toFixed(2))} ms inference · WebRTC · {player
-          .prefs.videoFps} FPS target
+        {format(snapshot.inferMs === null ? null : +snapshot.inferMs.toFixed(2))} ms inference · WebRTC · {format(
+          player.prefs.videoFps,
+        )} FPS target
       {:else}
         {frame?.timing ?? ""}
       {/if}
@@ -281,6 +282,10 @@
           bind:this={video}
         ></video>
         {#if player && snapshot}
+          {#if snapshot.limit != null}
+            <progress id="episode-progress" aria-label="Episode progress" max={snapshot.limit} value={snapshot.step}
+            ></progress>
+          {/if}
           <div class="viewer-controls pad">
             <Transport {player} {snapshot} {renderMs} />
           </div>
