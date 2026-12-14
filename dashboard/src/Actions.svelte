@@ -90,7 +90,7 @@
     enabled={player.prefs.preview}
     change={(preview) => player.change({ preview })}
   >
-    {#snippet children(disabled)}
+    {#snippet dial(disabled)}
       <q-dial
         id="gap"
         orientation="horizontal"

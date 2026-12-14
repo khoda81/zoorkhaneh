@@ -7,14 +7,14 @@
     hint,
     enabled,
     change,
-    children,
+    dial,
   }: {
     class: string;
     label: string;
     hint: string;
     enabled: boolean;
     change: (enabled: boolean) => void;
-    children: Snippet<[disabled: boolean]>;
+    dial: Snippet<[disabled: boolean]>;
   } = $props();
 
   function toggle() {
@@ -47,5 +47,5 @@
   ondblclick={toggle}
   onkeydown={keydown}
 >
-  {@render children(!enabled)}
+  {@render dial(!enabled)}
 </div>

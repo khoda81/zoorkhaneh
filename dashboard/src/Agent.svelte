@@ -89,7 +89,7 @@
       enabled={player.prefs.timed}
       change={(timed) => player.change({ timed })}
     >
-      {#snippet children(disabled)}
+      {#snippet dial(disabled)}
         <PositiveDial
           id="interval"
           label="Policy refresh interval"
