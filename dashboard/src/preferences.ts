@@ -33,6 +33,30 @@ export interface Preferences {
   gap: number | null;
 }
 
+// Keep the same compact names in saved chords and on the action buttons.
+const bindingNames: Record<string, string> = {
+  Space: " ",
+  ShiftLeft: "shift",
+  ShiftRight: "shift",
+  Backquote: "`",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+};
+
+export function bindingKey({ code, key }: Pick<KeyboardEvent, "code" | "key">) {
+  if (!code || code === "Unidentified" || code.startsWith("Numpad")) return key.toLowerCase();
+  if (/^(Key[A-Z]|Digit\d)$/.test(code)) return code.slice(-1).toLowerCase();
+  return bindingNames[code] ?? code.toLowerCase();
+}
+
 const car = { s: 4, a: 1, d: 2, w: 3, q: 0 };
 const defaults: Record<string, Record<string, number>> = {
   "CartPole-v1": { a: 0, d: 1 },

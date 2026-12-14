@@ -1,5 +1,5 @@
 import { SvelteSet } from "svelte/reactivity";
-import { preferences, settings, type Preferences, type Welcome } from "./preferences";
+import { bindingKey, preferences, settings, type Preferences, type Welcome } from "./preferences";
 import type { Move } from "./trajectory";
 
 type Mode = "paused" | "play" | "turbo" | "hold";
@@ -260,7 +260,7 @@ export class Playback {
       e.metaKey
     )
       return;
-    const key = e.key.toLowerCase();
+    const key = bindingKey(e);
     if (e.repeat) {
       if (key === "enter" && this.held.has(key)) {
         e.preventDefault();
@@ -321,7 +321,7 @@ export class Playback {
   }
 
   keyup(e: KeyboardEvent) {
-    const key = e.key.toLowerCase();
+    const key = bindingKey(e);
     if (this.binding !== null && this.chord.includes(key)) this.finishBinding(this.chord.sort().join("+"));
     if (this.held.delete(key)) this.transmitOverride();
     if (key === "enter" && this.mode === "hold") this.pause();

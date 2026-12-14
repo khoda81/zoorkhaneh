@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { preferences, settings, type Welcome } from "./preferences";
+import { bindingKey, preferences, settings, type Welcome } from "./preferences";
 
 const info: Welcome = {
   env: "CartPole-v1",
@@ -15,6 +15,17 @@ const info: Welcome = {
   resumed: false,
   iceServers: [],
 };
+
+test("action bindings follow physical keys across keyboard layouts", () => {
+  const { keys } = preferences(info, { keys: { "a+d": 1 } });
+  const a = bindingKey({ code: "KeyA", key: "ش" });
+  const d = bindingKey({ code: "KeyD", key: "ی" });
+  expect(keys[a + "+" + d]).toBe(1);
+  expect(bindingKey({ code: "KeyA", key: "a" })).toBe(a);
+  expect(bindingKey({ code: "Digit1", key: "۱" })).toBe("1");
+  expect(bindingKey({ code: "Comma", key: "و" })).toBe(",");
+  expect(bindingKey({ code: "NumpadEnter", key: "Enter" })).toBe("enter");
+});
 
 test("a fresh player follows the environment and leaves collection off", () => {
   const local = preferences(info, {});
