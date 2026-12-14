@@ -82,6 +82,8 @@
   <div class="flex playback-options">
     <label title="Maximum video frames per second during continuous play">
       Video FPS
+      <!-- TODO: Does FPS need to be an integer? Why isn't FPS a dial? -->
+      <!-- TODO: Does it need to be separated from UPS? -->
       <input
         id="video-fps"
         type="number"
