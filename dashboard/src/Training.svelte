@@ -297,7 +297,7 @@
       <div class="sub">latest reported chunk</div>
     </div>
   </section>
-  <section class="panel" style="margin-top:14px">
+  <section class="panel">
     <h2>Training control</h2>
     <p id="configured">Configured target {fmt(target)} · remaining {fmt(remaining)}</p>
     <p id="active-settings">

@@ -102,7 +102,8 @@
       {/snippet}
     </DialToggle>
   </div>
-  <div class="rule">
+  <hr />
+  <div>
     <div class="spread">
       <h2>Latent z</h2>
       <div class="flex" id="modes">

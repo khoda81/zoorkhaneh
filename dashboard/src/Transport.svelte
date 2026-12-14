@@ -137,11 +137,13 @@
   <i id="native-fps" style:left={position(player.info.fps)}></i>
   {#if renderMs !== undefined}<i id="render-fps" style:left={position(1000 / renderMs)}></i>{/if}
 </div>
-<div class="metrics rule">
-  {#if snapshot.limit != null}
-    <progress id="episode-progress" aria-label="Episode progress" max={snapshot.limit} value={snapshot.step}
-    ></progress>
-  {/if}
+{#if snapshot.limit != null}
+  <progress id="episode-progress" aria-label="Episode progress" max={snapshot.limit} value={snapshot.step}
+  ></progress>
+{:else}
+  <hr />
+{/if}
+<div class="metrics">
   <div class="metric">
     <span class="label">Episode</span>
     <output id="episode">{snapshot.episode}</output>

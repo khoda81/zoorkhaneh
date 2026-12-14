@@ -281,7 +281,9 @@
           bind:this={video}
         ></video>
         {#if player && snapshot}
-          <Transport {player} {snapshot} {renderMs} />
+          <div class="viewer-controls pad">
+            <Transport {player} {snapshot} {renderMs} />
+          </div>
         {/if}
       </section>
       {#if player && snapshot}
@@ -295,7 +297,7 @@
       {/if}
       {snapshot?.error ?? (snapshot?.recorder.startsWith("error:") ? snapshot.recorder : "")}
     </div>
-    <section class="history" aria-label="Episode history">
+    <section class="history pad" aria-label="Episode history">
       <div class="history-head">
         <div>
           <h2>Episode history</h2>

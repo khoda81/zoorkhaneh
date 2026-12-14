@@ -78,7 +78,8 @@
   {/if}
 {/snippet}
 
-<div class="rule">
+<hr />
+<div>
   <div class="flex">
     <h2>Actions</h2>
     <div class="flex" id="picks">{@render picks(agent, player.override)}</div>
@@ -135,7 +136,8 @@
     {/each}
   </div>
 </div>
-<div class="metrics rule">
+<hr />
+<div class="metrics">
   <div class="metric">
     <span class="label">TD residual</span>
     <output id="td">{format(last ? residual(last, player.info.gamma) : null)}</output>
