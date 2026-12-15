@@ -229,12 +229,38 @@ in `dashboard/` to rebuild it. The dev and production scripts do this at startup
 
 #### Connecting remotely
 
-Python listens on loopback port 8082 by default. It accepts dashboard origins
-on localhost or 127.0.0.1 port 8090. To use a remote player, put the WebSocket
-behind a trusted, authenticated reverse proxy with TLS, supply the dashboard's
-exact origin with `--origin https://dashboard.example.org`, and open
-`https://dashboard.example.org/?player=wss://player.example.org/#player`.
-The origin check alone does not authenticate users.
+The dashboard development server defaults to `127.0.0.1:8090`; override
+its bind address and port with `ZOORKHANEH_DASHBOARD_HOST` and
+`ZOORKHANEH_DASHBOARD_PORT`. The player defaults to `127.0.0.1:8082`
+and accepts `--host`, `--port`, and an additional exact `--origin`.
+Its `--address` is the experience **destination** (host:port), not the
+player bind address; `--policy-url` selects the policy source.
+
+For development on a trusted LAN or private overlay network, run the dashboard
+and player on the trainer machine (replace the example address with its own):
+
+```sh
+# Dashboard, from dashboard/
+ZOORKHANEH_DASHBOARD_HOST=0.0.0.0 bun run dev
+# Player, from repository root
+uv run --extra human python -m scripts.play --host 0.0.0.0 --origin http://192.168.1.10:8090
+```
+
+Open `http://192.168.1.10:8090/#player`. The browser defaults to the
+dashboard's hostname for the player (8082), database (3000), and policy
+download (8080), with schemes matching HTTP/HTTPS. Override their full URLs
+using the `player`, `uri`, and `policy` query parameters; `database`
+overrides the database name. The trainer already accepts `--experience-addr`,
+`--policy-addr` and `--uri`. Expose the database and policy listener to
+the browser only if it needs direct access; the experience listener can
+remain loopback when player and trainer share a host.
+
+For access outside a trusted private network, use an authenticated TLS
+reverse proxy for the services and specify the corresponding URL overrides,
+for example `https://dashboard.example.org/?player=wss://player.example.org/`.
+Supply `--origin https://dashboard.example.org` to the player. The origin
+check alone does not authenticate users; the development server and raw
+experience/policy listeners are not designed for public exposure.
 
 The WebSocket carries commands, history, stills and WebRTC signaling. Live
 media uses a separate ICE path, so forwarding the WebSocket alone may leave

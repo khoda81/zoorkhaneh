@@ -276,9 +276,11 @@ SpacetimeDB's WebSocket SDK. Generate bindings using the module built above:
     bun install
     bun run dev
 
-Open http://localhost:8090. The optional query parameters uri and database
-select the SpacetimeDB server and database (defaults: ws://127.0.0.1:3000,
-zoorkhaneh). Set remaining updates relative to the latest reported completed
+Open http://localhost:8090. Set ZOORKHANEH_DASHBOARD_HOST and
+ZOORKHANEH_DASHBOARD_PORT to override the development listener. The optional
+query parameters uri and database select the SpacetimeDB server and database
+(defaults: the dashboard hostname on port 3000 with ws/wss matching the page,
+and zoorkhaneh). Set remaining updates relative to the latest reported completed
 count or pause via the existing set_target reducer. Already submitted chunks
 are never canceled; a concurrent advance may reduce the actual remaining work.
 The policy download links directly to the trainer /policy endpoint (override

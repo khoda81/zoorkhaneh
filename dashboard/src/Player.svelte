@@ -3,13 +3,14 @@
   import Agent from "./Agent.svelte";
   import Transport from "./Transport.svelte";
   import { episodeChart } from "./episode-chart";
+  import { dashboardEndpoints } from "./endpoints";
   import { Playback, format, sessionKey, type State } from "./playback.svelte";
   import { offer } from "./video";
   import { reevaluate, type Move } from "./trajectory";
 
   let { visible }: { visible: boolean } = $props();
 
-  const endpoint = new URLSearchParams(location.search).get("player") ?? "ws://127.0.0.1:8082";
+  const endpoint = dashboardEndpoints(new URL(location.href)).player;
   let video: HTMLVideoElement;
   let peer: RTCPeerConnection | undefined;
   let socket = $state.raw<WebSocket>();

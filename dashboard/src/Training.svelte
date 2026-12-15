@@ -4,13 +4,11 @@
   import { DbConnection } from "./module_bindings";
   import type { TrainerState } from "./module_bindings/types";
   import { History, type Point, type Status } from "./history";
+  import { dashboardEndpoints } from "./endpoints";
 
   let { visible }: { visible: boolean } = $props();
 
-  const params = new URLSearchParams(location.search);
-  const localPolicy = "http://127.0.0.1:8080/policy";
-  const policy = new URL(params.get("policy") ?? localPolicy, location.href);
-  const download = ["http:", "https:"].includes(policy.protocol) ? policy.href : localPolicy;
+  const { uri, database, policy: download } = dashboardEndpoints(new URL(location.href));
   const history = new History();
   const fmt = (n: number | bigint | null | undefined) =>
     n == null ? "—" : n.toLocaleString("en-US", { maximumFractionDigits: 0 });
@@ -181,8 +179,8 @@
 
   onMount(() => {
     const client = DbConnection.builder()
-      .withUri(params.get("uri") ?? "ws://127.0.0.1:3000")
-      .withDatabaseName(params.get("database") ?? "zoorkhaneh")
+      .withUri(uri)
+      .withDatabaseName(database)
       .withConfirmedReads(false)
       .withAutomaticReconnect()
       .onConnect((conn) => {

@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun run worker && bun --hot --port 8090 ./index.html",
+    "dev": "bun run worker && bun --hot ./dev.ts",
     "build": "bun run worker && NODE_ENV=production bun ./build.ts",
     "generate": "uv run --no-sync --project .. python -m scripts.control_bindings",
     "check": "bun --bun svelte-check --tsconfig ./tsconfig.json",

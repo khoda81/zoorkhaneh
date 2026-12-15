@@ -21,9 +21,11 @@ from zoorkhaneh.model import ModelSpec
 
 def test_play_arguments():
     config = parse_config(
-        PlayConfig, ["--port", "8020", "--origin", "https://example.org"]
+        PlayConfig, ["--port", "8020", "--origin", "https://example.org", "--host", "0.0.0.0"]
     )
     assert config.port == 8020 and config.origin == "https://example.org"
+    assert config.host == "0.0.0.0"
+    assert PlayConfig().host == "127.0.0.1"
     with pytest.raises(SystemExit):
         parse_config(PlayConfig, ["--fps", "30"])
 

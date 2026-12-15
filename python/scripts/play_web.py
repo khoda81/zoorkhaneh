@@ -169,6 +169,8 @@ async def serve_dashboard(factory, source, args, env, devices):
     origins = ["http://localhost:8090", "http://127.0.0.1:8090"]
     if args.origin:
         origins.append(args.origin)
+    if args.host not in ("127.0.0.1", "::1", "localhost"):
+        log.warning("Player is not bound to loopback; origin checking is not authentication")
     active = {}
     paused = {}
     loop = asyncio.get_running_loop()
@@ -238,7 +240,7 @@ async def serve_dashboard(factory, source, args, env, devices):
     try:
         async with serve(
             handle,
-            "127.0.0.1",
+            args.host,
             args.port,
             compression=None,
             max_size=65536,
@@ -246,7 +248,7 @@ async def serve_dashboard(factory, source, args, env, devices):
             ping_interval=5,
             ping_timeout=5,
         ) as server:
-            print("Open http://localhost:8090/#player in the dashboard", flush=True)
+            log.info("Player WebSocket listening on %s; allowed origins=%s", server.sockets, origins)
             await server.serve_forever()
     finally:
         for _, stack, timer in paused.values():

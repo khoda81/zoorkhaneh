@@ -27,8 +27,9 @@ class PlayConfig:
     # Optional override; checked against the actor's spaces.
     env: str | None = None
 
+    host: str = "127.0.0.1"
     port: Annotated[int, Field(ge=1, le=65535)] = 8082
-    # Exact additional dashboard origin when using a trusted reverse proxy.
+    # Exact additional dashboard origin for remote access (not authentication).
     origin: str | None = None
     seed: Seed | None = None
     log_level: Literal["debug", "info", "warning", "error"] = "info"
