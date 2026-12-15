@@ -206,7 +206,14 @@ pub fn listen(address: SocketAddr, schema: Schema, head_limit: usize, wake: Arc<
         let mut id = 0u64;
         for stream in listener.incoming() {
             if state.stopped() { break; }
-            let Ok(stream) = stream else { continue };
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(error) => {
+                    eprintln!("experience accept failed: {error}");
+                    thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                }
+            };
             let Some(next) = id.checked_add(1) else { break };
             id = next;
             if !state.register(id, &stream, head_limit) { continue; }

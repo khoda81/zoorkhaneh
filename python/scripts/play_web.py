@@ -153,7 +153,11 @@ async def run(ws, session, ice):
         incoming.cancel()
         for task in gathering:
             task.cancel()
-        await asyncio.gather(*gathering, return_exceptions=True)
+        for result in await asyncio.gather(*gathering, return_exceptions=True):
+            if isinstance(result, BaseException) and not isinstance(
+                result, asyncio.CancelledError
+            ):
+                log.error("ICE task failed during cleanup", exc_info=result)
         with suppress(asyncio.CancelledError, ConnectionClosed):
             await incoming
         await peer.close()
@@ -214,6 +218,7 @@ async def serve_dashboard(factory, source, args, env, devices):
         except ConnectionClosed:
             pass
         except (ValueError, TimeoutError) as exc:
+            log.warning("Player request/session failed", exc_info=True)
             session = None
             await ws.close(1008, str(exc).encode()[:120].decode(errors="ignore"))
         except Exception:

@@ -10,6 +10,7 @@ from typing import Self
 import numpy as np
 
 from ..experience import Message
+from ..network import parse_address
 from ..observation import MAX_BYTES, ObservationCodec
 
 
@@ -29,8 +30,7 @@ class ExperienceStream:
         num_actions: int, *, timeout: float | None = None,
     ):
         if isinstance(address, str):
-            host, port = address.rsplit(":", 1)
-            address = (host.strip("[]"), int(port))
+            address = parse_address(address)
         self._socket = socket.create_connection(address, timeout=timeout)
         try:
             if _read_exact(self._socket, 5) != b"ZKEX\x02":

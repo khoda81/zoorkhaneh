@@ -8,6 +8,7 @@ from typing import Annotated
 from pydantic import Field, PositiveInt
 from pydantic.dataclasses import dataclass
 from zoorkhaneh.config import CONFIG, Seed, parse_config
+from zoorkhaneh.network import parse_address
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
@@ -21,6 +22,9 @@ class CollectConfig:
     # Zero polls before each subsequent inference batch.
     refresh_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 1.0
     seed: Seed | None = None
+
+    def __post_init__(self):
+        parse_address(self.address)
 
 
 def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=None, codec=None, prepare=lambda obs: obs):

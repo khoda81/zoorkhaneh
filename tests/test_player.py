@@ -88,3 +88,17 @@ def test_queue_overflow_does_not_block_or_link_across_drop():
     finally:
         release.set()
         recorder.close()
+
+
+def test_worker_reports_delivery_failure(caplog):
+    def connect():
+        raise ConnectionRefusedError("test recorder refusal")
+
+    recorder = Recorder(connect, 4)
+    try:
+        assert recorder.offer(step(0))
+    finally:
+        recorder.close()
+    assert recorder.failed == 1
+    assert "test recorder refusal" in caplog.text
+    assert any(record.exc_info for record in caplog.records)

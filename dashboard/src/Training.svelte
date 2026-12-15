@@ -139,6 +139,7 @@
         paintInterval = lastPaint === undefined ? undefined : now - lastPaint;
         lastPaint = now;
       } catch (e) {
+        console.error("Training chart rendering failed", e);
         error = String(e);
       } finally {
         rendering = false;
@@ -174,6 +175,7 @@
   function fail(e: unknown) {
     connection = undefined;
     lastArrival = undefined;
+    if (e != null) console.error("Training database connection failed", e);
     error = String(e ?? "Connection closed");
   }
 
@@ -237,6 +239,7 @@
       await connection.reducers.setTarget({ targetUpdates });
       message = "Target accepted: " + fmt(targetUpdates);
     } catch (e) {
+      console.error("Cannot set training target", e);
       message = String(e);
     } finally {
       submitting = false;

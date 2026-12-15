@@ -1,5 +1,6 @@
 """Ordered experience delivery for the interactive player."""
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
@@ -9,6 +10,8 @@ from time import monotonic
 from typing import Any
 
 from ..experience import Message, Transition
+
+log = logging.getLogger(__name__)
 
 
 class Recording(StrEnum):
@@ -80,6 +83,7 @@ class Recorder:
         stream = None
         expected = None
         retry_at = 0.0
+        last_error = None
         try:
             while not self._stop.is_set() or not self._queue.empty():
                 try:
@@ -90,17 +94,30 @@ class Recorder:
                     self.failed += 1
                     continue
                 try:
+                    phase = "delivery"
                     if stream is None:
+                        phase = "connection/handshake"
                         self.status = "connecting"
                         stream = self._connect()
                         expected = None
+                    phase = "delivery"
                     for message in step.messages(expected):
                         stream.send(message)
                     expected = step.link
                     self.status = "connected"
+                    if last_error is not None:
+                        log.info("Experience delivery recovered; failed steps=%d", self.failed)
+                        last_error = None
                 except (OSError, ValueError) as exc:
                     self.failed += 1
-                    self.status = f"error: {exc}"
+                    self.status = f"error: {type(exc).__name__}: {exc}"
+                    error = (phase, type(exc), str(exc))
+                    if error != last_error:
+                        log.exception(
+                            "Experience %s failed (episode=%d, step=%d); retrying",
+                            phase, step.episode, step.index,
+                        )
+                        last_error = error
                     if stream is not None:
                         stream.close()
                     stream = None

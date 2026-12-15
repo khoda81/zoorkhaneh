@@ -1,5 +1,6 @@
 """Interactive autonomous play, human overrides, and live experience capture."""
 
+import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -8,11 +9,14 @@ from itertools import count
 from pathlib import Path
 from threading import Lock
 from time import sleep
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import Field
 from pydantic.dataclasses import dataclass
 from zoorkhaneh.config import CONFIG, LatentMode, Seed, parse_config
+from zoorkhaneh.network import parse_address
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
@@ -27,8 +31,10 @@ class PlayConfig:
     # Exact additional dashboard origin when using a trusted reverse proxy.
     origin: str | None = None
     seed: Seed | None = None
+    log_level: Literal["debug", "info", "warning", "error"] = "info"
 
     def __post_init__(self):
+        parse_address(self.address)
         if self.actor_path is not None and self.policy_url is not None:
             raise ValueError("choose either --actor-path or --policy-url")
 
@@ -44,6 +50,7 @@ class PolicySource:
         # The file timestamp and compatible snapshot belong to a single loader.
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="policy")
         self._pending = None
+        self._last_error = None
 
     def request(self):
         with self._lock:
@@ -69,6 +76,9 @@ class PolicySource:
                 if new.snapshot.gamma != self._latest.snapshot.gamma:
                     raise ValueError("policy discount changed, restart player")
                 self._latest = new
+            if self._last_error is not None:
+                log.info("Policy refresh recovered")
+                self._last_error = None
             return self._latest, None
         except (
             OSError,
@@ -78,6 +88,10 @@ class PolicySource:
             ImportError,
             KeyError,
         ) as exc:
+            error = (type(exc), str(exc))
+            if error != self._last_error:
+                log.exception("Policy refresh failed; retaining last valid policy")
+                self._last_error = error
             return self._latest, f"{type(exc).__name__}: {exc}"
 
 
@@ -168,6 +182,11 @@ class Player:
 def main():
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     args = parse_config(PlayConfig)
+    logging.basicConfig(
+        level=args.log_level.upper(),
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    log.info("Experience destination: %s", args.address)
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
     os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
     import gymnasium as gym

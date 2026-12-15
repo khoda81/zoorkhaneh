@@ -84,13 +84,24 @@ pub fn listen(address: SocketAddr) -> io::Result<Server<Request>> {
         let mut id = 0u64;
         for stream in listener.incoming() {
             if state.stopped() { break; }
-            let Ok(stream) = stream else { continue };
+            let stream = match stream {
+                Ok(stream) => stream,
+                Err(error) => {
+                    eprintln!("policy accept failed: {error}");
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            };
             let Some(next) = id.checked_add(1) else { break };
             id = next;
             if !state.register(id, &stream, 8) { continue; }
             let (requests, state) = (tx.clone(), state.clone());
             thread::spawn(move || {
-                let _ = serve(stream, &requests);
+                if let Err(error) = serve(stream, &requests)
+                    && !state.stopped()
+                {
+                    eprintln!("policy request {id} failed: {error}");
+                }
                 state.release(id);
             });
         }

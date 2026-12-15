@@ -161,8 +161,9 @@
       let token = null;
       try {
         token = sessionStorage.getItem(sessionKey(ws.url));
-      } catch {
+      } catch (e) {
         // Private browsing may disable storage.
+        console.warn("Cannot restore player session token", e);
       }
       ws.send(JSON.stringify({ op: "attach", token }));
     };
@@ -176,15 +177,17 @@
           ws.close(4000, "Unable to render the player response");
         });
     };
+    ws.onerror = (e) => console.error("Player WebSocket failed", ws.url, e);
     ws.onclose = (e) => {
       if (socket !== ws) return;
+      if (!e.wasClean) console.warn("Player WebSocket closed", ws.url, e.code, e.reason);
       player?.cancel();
       peer?.close();
       peer = undefined;
       video.srcObject = null;
       socket = undefined;
       player = undefined;
-      disconnected = e.reason || "Disconnected";
+      disconnected = e.reason || `Disconnected from ${ws.url} (code ${e.code})`;
       frame = undefined;
     };
   }

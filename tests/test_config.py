@@ -2,6 +2,7 @@ from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
+from scripts.collect import CollectConfig
 from scripts.play import PlayConfig
 from scripts.train import CreateActor, TrainerConfig
 from zoorkhaneh.config import parse_config
@@ -104,3 +105,17 @@ def test_daemon_and_trainer_share_one_cli(monkeypatch):
     ])
     assert args.database == "test-db" and args.update_chunk == 32
     assert args.capacity == 8 and args.seed is None
+
+
+@pytest.mark.parametrize("address", ["0.0.0.0", "host:0", "host:65536", "host:nope", ":8081"])
+@pytest.mark.parametrize("config", [PlayConfig, CollectConfig])
+def test_bad_experience_address(config, address):
+    with pytest.raises(ValidationError, match="expected host:port"):
+        config(address=address)
+
+
+def test_valid_experience_addresses():
+    from zoorkhaneh.network import parse_address
+
+    assert parse_address("example.org:8081") == ("example.org", 8081)
+    assert parse_address("[::1]:8081") == ("::1", 8081)
