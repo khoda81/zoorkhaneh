@@ -201,6 +201,8 @@ class ModelSpec:
     def build(self, observation_space: gym.Space | None = None) -> DiscretePolicy:
         if observation_space is None:
             observation_space = self.observation_space()
+        elif ObservationTree.from_space(observation_space) != self.obs_tree:
+            raise ValueError("observation space does not match model specification")
         source = self.verify_source()
         module = (import_module(self.module) if source is None else
                   _load_file(self.module, self.source_sha256, source))
