@@ -115,7 +115,7 @@ def test_fresh_trainer_uses_learner_initialization():
 
 
 @pytest.mark.parametrize("full", [False, True])
-def test_restore_rejects_nonfinite_observations(tmp_path, full):
+def test_restore_preserves_nonfinite_observations(tmp_path, full):
     trainer, env, config = create_trainer(settings())
     trainer.replay.append(experience())
     path = tmp_path / "archive.npz"
@@ -126,9 +126,36 @@ def test_restore_rejects_nonfinite_observations(tmp_path, full):
     with np.load(path, allow_pickle=False) as data:
         arrays = dict(data)
     # FlatReplay leaves are edge, observation, action and reward.
-    arrays["replay.1"][0, 0] = np.nan
+    arrays["replay.1"][0, :2] = [np.nan, np.inf]
     np.savez(path, **arrays)
     restore = (settings(initialization=Resume(path=path)) if full
                else settings(load_replay=path))
-    with pytest.raises(ValueError, match="nonfinite"):
-        create_trainer(restore)
+    restored, _, _ = create_trainer(restore)
+    obs = np.asarray(restored.replay.snapshot().storage.obs)
+    assert np.isnan(obs[0, 0])
+    assert np.isposinf(obs[0, 1])
+
+
+@pytest.mark.parametrize("full", [False, True])
+@pytest.mark.parametrize("mutable", [False, True])
+@pytest.mark.parametrize("has_head", [False, True])
+def test_empty_replay_round_trip(tmp_path, full, mutable, has_head):
+    trainer, env, config = create_trainer(settings(mutable_replay=mutable))
+    assert trainer.replay.snapshot() is None
+    if has_head:
+        trainer.replay.stage(experience()[:1])
+    path = tmp_path / "empty.npz"
+    if full:
+        checkpoint.save(path, trainer, env, config)
+        restored, _, _ = create_trainer(settings(
+            initialization=Resume(path=path), mutable_replay=not mutable))
+    else:
+        checkpoint.save_replay(path, trainer, env)
+        restored, _, _ = create_trainer(settings(load_replay=path, mutable_replay=not mutable))
+    assert trainer.replay.size == restored.replay.size == 0
+    assert (restored.replay.snapshot() is not None) == has_head
+    assert_tree_equal(trainer.replay.snapshot(), restored.replay.snapshot())
+    with np.load(path, allow_pickle=False) as arrays:
+        assert any(name.startswith("replay.") for name in arrays.files) == has_head
+    restored.replay.append(experience())
+    assert restored.replay.size == 3
