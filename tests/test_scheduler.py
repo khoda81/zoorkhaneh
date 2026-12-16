@@ -88,6 +88,41 @@ def test_idle_staged_upload_is_flushed_before_waiting(monkeypatch):
     assert reports[-1].replay_size == 1
 
 
+def test_idle_does_not_sleep_after_skipping_ingress(monkeypatch):
+    replay = SimpleNamespace(
+        size=1, capacity=8, can_stage=False, has_staged=True,
+        commit_ready=lambda: False, synchronize=lambda: None,
+        observation_spec=None,
+    )
+    pending = [(1, b"obs", 0, 0, 0.)]
+    received = []
+
+    def flush():
+        replay.has_staged = False
+        replay.can_stage = True
+
+    def drain():
+        frames = pending.copy()
+        pending.clear()
+        return frames
+
+    replay.commit_staged = flush
+    monkeypatch.setattr(scheduler, "ObservationCodec", lambda _: None)
+    monkeypatch.setattr(scheduler, "stage_experience", lambda _, frames, codec: received.extend(frames))
+    trainer = SimpleNamespace(replay=replay, updates=0, gamma=.99, batch_size=8, temporal_size=1)
+    io = SimpleNamespace(clear_wake=lambda: None, target=lambda: 0,
+                         drain_experience=drain, report_state=lambda *args: None)
+    config = SimpleNamespace(update_chunk=2, lr=.003, optimizer="adam")
+
+    def idle():
+        assert not pending
+        assert received == [(1, b"obs", 0, 0, 0.)]
+        raise Idle
+
+    with pytest.raises(Idle):
+        scheduler.schedule(trainer, io, config, lambda *_: None, lambda _: None, idle)
+
+
 def test_latest_mailbox_replaces_without_waiting():
     mailbox = scheduler.Latest()
     mailbox.offer(1)
