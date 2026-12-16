@@ -43,12 +43,14 @@ class PlayConfig:
 class PolicySource:
     """Share in-flight downloads, while each session decides when to adopt one."""
 
-    def __init__(self, load, initial, env_override=None):
+    def __init__(self, load, initial, env_override=None, *, path: Path | None = None):
         self._load = load
         self._latest = initial
         self._env_override = env_override
         self._lock = Lock()
-        # The file timestamp and compatible snapshot belong to a single loader.
+        # Only a successfully validated snapshot may advance the accepted file identity.
+        self._path = path
+        self._accepted_stamp = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="policy")
         self._pending = None
         self._last_error = None
@@ -64,7 +66,15 @@ class PolicySource:
 
     def _fetch(self):
         try:
-            new = self._load()
+            stamp = None
+            if self._path is not None:
+                stat = self._path.stat()
+                stamp = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            if stamp is not None and stamp == self._accepted_stamp:
+                self._latest.model.verify_source()
+                new = None
+            else:
+                new = self._load()
             if new is not None:
                 if new.model != self._latest.model:
                     raise ValueError("policy architecture changed, restart player")
@@ -77,6 +87,7 @@ class PolicySource:
                 if new.snapshot.gamma != self._latest.snapshot.gamma:
                     raise ValueError("policy discount changed, restart player")
                 self._latest = new
+                self._accepted_stamp = stamp
             if self._last_error is not None:
                 log.info("Policy refresh recovered")
                 self._last_error = None
@@ -212,18 +223,10 @@ def main():
         pass
     path = Path(args.actor_path) if args.actor_path is not None else None
     url = args.policy_url or "http://127.0.0.1:8080/policy"
-    stamp = None
-
     def load():
-        nonlocal stamp
         if path is None:
             return actor_io.download(url, cpu)
-        new_stamp = path.stat().st_mtime_ns
-        if new_stamp == stamp:
-            return None
-        snapshot = actor_io.load(path, cpu)
-        stamp = new_stamp
-        return snapshot
+        return actor_io.load(path, cpu)
 
     if path is not None:
         while not path.exists():
@@ -231,7 +234,7 @@ def main():
     initial = load()
     env_id = actor_environment(initial.env, args.env)
 
-    source = PolicySource(load, initial, args.env)
+    source = PolicySource(load, initial, args.env, path=path)
     sessions = count()
 
     @contextmanager
