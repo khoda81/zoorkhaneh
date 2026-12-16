@@ -209,6 +209,13 @@ class ModelSpec:
         policy = module.make_policy(observation_space, self.num_actions)
         assert isinstance(policy, DiscretePolicy)
         assert policy.num_actions == self.num_actions, "model must match the environment action count"
+        values = jax.eval_shape(
+            lambda key, obs, latent: policy.action_values(policy.init(key), obs, latent),
+            jax.random.key(0), self.storage_spec(),
+            jax.ShapeDtypeStruct((policy.latent_dim,), np.float32),
+        )
+        if not isinstance(values, jax.ShapeDtypeStruct) or values.shape != (self.num_actions,):
+            raise ValueError("model must return one value per action")
         return policy
 
 
