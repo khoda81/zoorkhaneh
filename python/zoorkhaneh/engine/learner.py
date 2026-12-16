@@ -35,15 +35,31 @@ def compile_updates(
     def objective(params, batch, rng_key):
         return policy.loss(params, batch, rng_key, gamma)
 
-    def update(state: State, memory: replay.Memory):
-        key, batch = sample(memory, state.key, batch_size, temporal_size)
-        key, sub = random.split(key)
+    @jax.jit
+    def optimize(state: State, batch, sub):
         loss, grads = jax.value_and_grad(objective)(state.params, batch, sub)
         updates, opt = optimizer.update(grads, state.optimizer, state.params)
         params = optax.apply_updates(state.params, updates)
-        return State(params, opt, key), {
-            "loss": loss, "grad_norm": optax.global_norm(grads),
-            "terminal_fraction": jnp.sum(batch.valid & ~batch.bootstrap) / jnp.maximum(batch.valid.sum(), 1),
+        return state._replace(params=params, optimizer=opt), (loss, optax.global_norm(grads))
+
+    def update(state: State, memory: replay.Memory):
+        key, batch = sample(memory, state.key, batch_size, temporal_size)
+        key, sub = random.split(key)
+        state = state._replace(key=key)
+        valid_count = batch.valid.sum()
+
+        # Trace metric layouts so custom algorithms retain their numerical
+        # precision. An empty sample executes neither autodiff nor Optax.
+        _, metric_spec = jax.eval_shape(optimize, state, batch, sub)
+        zeros = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), metric_spec)
+        state, (loss, grad_norm) = lax.cond(
+            valid_count > 0,
+            lambda: optimize(state, batch, sub),
+            lambda: (state, zeros),
+        )
+        return state, {
+            "loss": loss, "grad_norm": grad_norm,
+            "terminal_fraction": jnp.sum(batch.valid & ~batch.bootstrap) / jnp.maximum(valid_count, 1),
             "valid_fraction": jnp.mean(batch.valid),
         }
 
