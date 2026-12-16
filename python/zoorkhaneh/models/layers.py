@@ -58,7 +58,7 @@ class SumEncoder:
                 continue
             size = prod(shape)
             limit = (6 / size) ** .5
-            weights = random.uniform(key, (size, self.embed_dim), minval=-limit, maxval=limit)
+            weights = random.uniform(key, (size, self.embed_dim), dtype=jnp.float32, minval=-limit, maxval=limit)
             params.append((weights, jnp.zeros(self.embed_dim, jnp.float32)))
         return tuple(params)
 
@@ -100,7 +100,7 @@ class CNNEncoder:
             random.split(rng_key, len(self.channels)), (1, *self.channels), self.channels
         ):
             limit = (6 / (9 * source)) ** .5
-            weights = random.uniform(key, (3, 3, source, target), minval=-limit, maxval=limit)
+            weights = random.uniform(key, (3, 3, source, target), dtype=jnp.float32, minval=-limit, maxval=limit)
             layers.append((weights, jnp.zeros(target, jnp.float32)))
         return tuple(layers)
 
@@ -128,7 +128,7 @@ class DenseDecoder:
             random.split(rng_key, len(sizes) - 1), sizes[:-1], sizes[1:]
         )):
             limit = (6 if i < len(sizes) - 2 else 1)**.5 / source**.5
-            weights = random.uniform(key, (source, target), minval=-limit, maxval=limit)
+            weights = random.uniform(key, (source, target), dtype=jnp.float32, minval=-limit, maxval=limit)
             layers.append((weights, jnp.zeros(target, jnp.float32)))
         return tuple(layers)
 
