@@ -74,13 +74,20 @@ def flat_init(
     capacity: int, observation_shape: Any,
     action_shape: tuple[int, ...] = (), action_dtype: DTypeLike = jnp.float32,
     observation_dtype: DTypeLike = jnp.float32,
+    *, initial_observation: Any = None,
 ) -> FlatReplay:
     if not 2 <= capacity < 2**31:
         raise ValueError("capacity must be in [2, 2**31)")
     # Retain the shape-only convenience API for a single Box.
     if isinstance(observation_shape, tuple) and all(isinstance(d, int) for d in observation_shape):
         observation_shape = jax.ShapeDtypeStruct(observation_shape, observation_dtype)
-    obs = jax.tree.map(lambda x: jnp.zeros((capacity, *x.shape), x.dtype), observation_shape)
+    if initial_observation is None:
+        obs = jax.tree.map(lambda x: jnp.zeros((capacity, *x.shape), x.dtype), observation_shape)
+    else:
+        obs = jax.tree.map(
+            lambda spec, x: jnp.broadcast_to(jnp.asarray(x, spec.dtype), (capacity, *spec.shape)),
+            observation_shape, initial_observation,
+        )
     return FlatReplay(
         jnp.zeros(capacity, jnp.uint8),
         Storage(obs,
