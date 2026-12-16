@@ -54,6 +54,8 @@ def _restore_memory(memory, meta, config, actions):
         raise ValueError("invalid replay action")
     if not np.isfinite(np.asarray(memory.storage.reward)).all():
         raise ValueError("invalid replay reward")
+    if any(not np.isfinite(np.asarray(leaf)).all() for leaf in jax.tree.leaves(memory.storage.obs)):
+        raise ValueError("invalid replay observation: nonfinite value")
     return HeadReplay(
         memory, seed=config.seed, mutable=config.mutable_replay, rng_state=meta.rng
     )
