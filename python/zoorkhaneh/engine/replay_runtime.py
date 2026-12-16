@@ -28,7 +28,7 @@ class _StagedPatch:
 
 
 class HeadReplay:
-    """One flat device allocation, one owner, one resident head per live stream.
+    """One lazily allocated device ring, one owner, one resident head per live stream.
 
     Stream IDs come from the transport and are never reused. The first
     observation creates a head; a close deletes it. A collision relocates
@@ -39,10 +39,15 @@ class HeadReplay:
     def __init__(
         self, storage: replay.FlatReplay, *, seed: int,
         mutable: bool = False, rng_state: dict | None = None,
+        device: jax.Device | None = None,
     ):
-        self._device = storage.edge.device
+        unallocated = isinstance(storage.edge, jax.ShapeDtypeStruct)
+        self._device = device if unallocated else storage.edge.device
+        if self._device is None:
+            raise ValueError("unallocated replay requires a device")
         self.observation_spec = jax.tree.map(
             lambda x: jax.ShapeDtypeStruct(x.shape[1:], x.dtype), storage.storage.obs)
+        self._action_spec = jax.ShapeDtypeStruct(storage.storage.act.shape[1:], storage.storage.act.dtype)
         self._mutable = mutable
         self._rng = np.random.default_rng(seed)
         if rng_state is not None:
@@ -54,12 +59,29 @@ class HeadReplay:
                 raise ValueError("noncanonical replay RNG state")
         self._heads: dict[int, _Head] = {}
         self._owners: dict[int, int] = {}
-        self._edges = np.array(storage.edge, dtype=np.uint8, copy=True)
+        self._edges = (np.zeros(storage.edge.shape, dtype=np.uint8) if unallocated
+                       else np.array(storage.edge, dtype=np.uint8, copy=True))
         # Head metadata describes the newest planned patch. Only committed
         # patches count as available experience for the learner.
         self._planned_size = int(np.count_nonzero(self._edges & replay.LINK_BIT))
         self._staged: deque[_StagedPatch] = deque()
-        self.storage = replay.as_refs(storage) if self._mutable else storage
+        self.storage = None if unallocated else (replay.as_refs(storage) if self._mutable else storage)
+
+    @classmethod
+    def empty(cls, capacity: int, observation_spec: Any, action_shape: tuple[int, ...] = (),
+              action_dtype=np.float32, *, seed: int, device: jax.Device,
+              mutable: bool = False, rng_state: dict | None = None):
+        """Keep only layout and host topology until the first actual observation."""
+        layout = jax.eval_shape(lambda: replay.flat_init(capacity, observation_spec, action_shape, action_dtype))
+        return cls(layout, seed=seed, mutable=mutable, rng_state=rng_state, device=device)
+
+    def _initialize(self, observation):
+        with jax.default_device(self._device):
+            first = jax.device_put(observation, self._device)
+            storage = replay.flat_init(self.capacity, self.observation_spec,
+                                       self._action_spec.shape, self._action_spec.dtype,
+                                       initial_observation=first)
+            self.storage = replay.as_refs(storage) if self._mutable else storage
 
     @property
     def size(self) -> int:
@@ -110,8 +132,8 @@ class HeadReplay:
         if not self.can_stage:
             raise RuntimeError("replay staging queue is full")
         before = self._planned_size
-        act_shape = self.storage.storage.act.shape[1:]
-        act_dtype = self.storage.storage.act.dtype
+        act_shape = self._action_spec.shape
+        act_dtype = self._action_spec.dtype
         nodes = {}
         edges = {}
         zero_action = np.zeros(act_shape, act_dtype)
@@ -154,6 +176,8 @@ class HeadReplay:
                     raise ValueError("first message must be Unlink")
                 if len(self._heads) >= capacity - 1:
                     raise ValueError("replay needs one spare cell beyond live heads")
+                if self.storage is None:
+                    self._initialize(observation)
                 place(stream, observation)
                 continue
 
@@ -230,19 +254,25 @@ class HeadReplay:
     sample_from = staticmethod(replay.sample)
 
     def sample(self, key: jax.Array, batch_size: int, temporal_size: int = 1):
+        if self.storage is None:
+            raise ValueError("cannot sample uninitialized replay")
         return self.sample_from(self.storage, key, batch_size, temporal_size)
 
-    def snapshot(self) -> replay.FlatReplay:
+    def snapshot(self) -> replay.FlatReplay | None:
+        if self.storage is None:
+            return None
         if self._mutable:
             return replay.snapshot_refs(self.storage)
         return jax.tree.map(lambda x: x.copy(), self.storage)
 
-    def export(self) -> tuple[replay.FlatReplay, dict]:
+    def export(self) -> tuple[replay.FlatReplay | None, dict]:
         """Include staged writes. Transport stream IDs and open heads die on restart."""
         self.commit_staged()
         return self.snapshot(), self._rng.bit_generator.state
 
     def synchronize(self) -> None:
+        if self.storage is None:
+            return
         if self._mutable:
             jax.block_until_ready(replay.snapshot_refs(self.storage))
         else:
