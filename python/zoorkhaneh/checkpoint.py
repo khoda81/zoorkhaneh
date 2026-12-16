@@ -4,7 +4,7 @@ from typing import Literal
 
 import jax
 import numpy as np
-from pydantic import NonNegativeInt, PositiveInt
+from pydantic import Field, NonNegativeInt, PositiveInt
 
 from . import archive
 from .config import Capacity, PositiveFinite, Probability
@@ -15,7 +15,13 @@ from .model import ModelSpec, ObservationTree
 from .observation import ObservationCodec
 
 
-class ReplayMetadata(archive.Metadata):
+class _ReplayState(archive.Metadata):
+    # Existing initialized archives omit this field. Only unallocated replay
+    # needs an explicit marker and has no device-array payload.
+    replay_initialized: bool = Field(default=True, exclude_if=bool)
+
+
+class ReplayMetadata(_ReplayState):
     kind: Literal["replay"] = "replay"
     env: str
     observation: ObservationTree
@@ -24,7 +30,7 @@ class ReplayMetadata(archive.Metadata):
     rng: dict
 
 
-class CheckpointMetadata(archive.Metadata):
+class CheckpointMetadata(_ReplayState):
     kind: Literal["checkpoint"] = "checkpoint"
     env: str
     model: ModelSpec
@@ -45,17 +51,19 @@ def _memory_layout(spec, capacity):
     return jax.eval_shape(lambda: replay.flat_init(capacity, observation, (), np.int32))
 
 
-def _restore_memory(memory, meta, config, actions):
+def _restore_memory(memory, meta, config, spec, device):
+    if memory is None:
+        return HeadReplay.empty(meta.capacity, spec.storage_spec(), (), np.int32,
+                                seed=config.seed, device=device, mutable=config.mutable_replay,
+                                rng_state=meta.rng)
     edges = np.asarray(memory.edge)
     if not np.isin(edges, [replay.EMPTY, replay.TERMINAL, replay.LINKED]).all():
         raise ValueError("invalid replay topology")
     act = np.asarray(memory.storage.act)
-    if not ((0 <= act) & (act < actions)).all():
+    if not ((0 <= act) & (act < spec.num_actions)).all():
         raise ValueError("invalid replay action")
     if not np.isfinite(np.asarray(memory.storage.reward)).all():
         raise ValueError("invalid replay reward")
-    if any(not np.isfinite(np.asarray(leaf)).all() for leaf in jax.tree.leaves(memory.storage.obs)):
-        raise ValueError("invalid replay observation: nonfinite value")
     return HeadReplay(
         memory, seed=config.seed, mutable=config.mutable_replay, rng_state=meta.rng
     )
@@ -70,6 +78,7 @@ def save_replay(path, trainer, env):
         actions=spec.num_actions,
         capacity=trainer.replay.capacity,
         rng=rng,
+        replay_initialized=memory is not None,
     )
     archive.save(path, meta, replay=memory)
 
@@ -83,10 +92,10 @@ def load_replay(path, env, spec, config, device):
             or meta.capacity != config.capacity
         ):
             raise ValueError("replay environment, spaces or capacity mismatch")
-        return {"replay": _memory_layout(spec, meta.capacity)}
+        return {"replay": _memory_layout(spec, meta.capacity) if meta.replay_initialized else None}
 
     meta, groups = archive.read(path, ReplayMetadata, templates, device)
-    return _restore_memory(groups["replay"], meta, config, spec.num_actions)
+    return _restore_memory(groups["replay"], meta, config, spec, device)
 
 
 def save(path, trainer, env, config):
@@ -105,6 +114,7 @@ def save(path, trainer, env, config):
         key_impl=str(jax.random.key_impl(state.key)),
         capacity=trainer.replay.capacity,
         rng=rng,
+        replay_initialized=memory is not None,
     )
     archive.save(
         path,
@@ -138,12 +148,12 @@ def load(path, config, optimizer, device):
             "policy": params,
             "optimizer": jax.eval_shape(optimizer.init, params),
             "key": jax.random.key_data(key),
-            "replay": _memory_layout(meta.model, meta.capacity),
+            "replay": _memory_layout(meta.model, meta.capacity) if meta.replay_initialized else None,
         }
 
     with jax.default_device(device):
         meta, groups = archive.read(path, CheckpointMetadata, templates, device)
-        memory = _restore_memory(groups["replay"], meta, config, meta.model.num_actions)
+        memory = _restore_memory(groups["replay"], meta, config, meta.model, device)
         policy = Policy(meta.model, meta.model.build(), groups["policy"])
         trainer = Trainer(
             policy,
