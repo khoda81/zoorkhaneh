@@ -47,6 +47,18 @@ def test_model_factory_return_contract(monkeypatch):
             spec.build(space)
 
 
+def test_model_rejects_wrong_action_value_shape(monkeypatch):
+    from dataclasses import replace
+
+    space = gym.spaces.Box(-1, 1, (4,))
+    spec = model.ModelSpec.from_space("example", space, 2)
+    policy = replace(make_policy(space, 2), decoder=make_policy(space, 3).decoder)
+    monkeypatch.setattr(model, "import_module",
+                        lambda _: SimpleNamespace(make_policy=lambda *_: policy))
+    with pytest.raises(ValueError, match="one value per action"):
+        spec.build()
+
+
 def test_model_rejects_mismatched_observation_space():
     spec = model.ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
     with pytest.raises(ValueError, match="observation space"):
