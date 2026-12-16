@@ -130,8 +130,8 @@ still manages dependencies between device-local scatter writes and scans.
 
 Sampling is uniform over the whole capacity, including empty cells. Sparse
 replay can therefore have many masked candidates; benchmark before adding an
-occupancy-aware sampler. --capacity means total capacity. Replay is populated
-only through live ingestion; saving and loading are deferred.
+occupancy-aware sampler. --capacity means total capacity. Replay can be populated
+through live ingestion or loaded from a replay export; full checkpoints also include replay.
 
 
 ## TCP experience ingestion (v2)
