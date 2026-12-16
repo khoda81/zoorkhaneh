@@ -1,12 +1,14 @@
 from types import SimpleNamespace
 
 import gymnasium as gym
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 from zoorkhaneh import model
 from zoorkhaneh.collectors.gymnasium import ActionSpace
 from zoorkhaneh.engine import replay
-from zoorkhaneh.models.layers import CNNEncoder
+from zoorkhaneh.models.layers import CNNEncoder, DenseDecoder, SumEncoder
 from zoorkhaneh.models.mlp import make_policy
 
 
@@ -43,3 +45,20 @@ def test_model_factory_return_contract(monkeypatch):
         )
         with pytest.raises(AssertionError):
             spec.build(space)
+
+
+def test_model_rejects_mismatched_observation_space():
+    spec = model.ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
+    with pytest.raises(ValueError, match="observation space"):
+        spec.build(gym.spaces.Box(-1, 1, (3,)))
+
+
+@pytest.mark.parametrize("layer", [
+    SumEncoder(((4,),), 8),
+    CNNEncoder((8, 8), (4,)),
+    DenseDecoder(4, 1, 2, (8,)),
+])
+def test_bundled_parameters_are_float32_with_x64_enabled(layer):
+    with jax.experimental.enable_x64():
+        params = layer.init(jax.random.key(7))
+    assert all(leaf.dtype == jnp.float32 for leaf in jax.tree.leaves(params))
