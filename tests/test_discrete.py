@@ -71,7 +71,7 @@ def test_temporal_gradient_matches_individual_masked_residuals():
                             batch.bootstrap[b, t], obs[b, t + 1], latents[b], .99)**2
             for b, t in [(0, 0), (0, 1), (0, 3), (1, 0), (1, 1), (1, 2)]
         ]
-        return sum(terms) / 8
+        return sum(terms) / len(terms)
 
     loss, grad = jax.jit(jax.value_and_grad(lambda p: policy.loss(p, batch, key, .99)))(params)
     want, want_grad = jax.value_and_grad(reference)(params)
