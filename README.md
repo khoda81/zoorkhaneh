@@ -301,7 +301,9 @@ Add the following options before the initialization subcommand.
   Use `--load-replay experience.npz` with a fresh or weights-only initialization.
   Environment, spaces and capacity must match. A replay export can be used
   with a different model. Live TCP stream IDs and open heads are never restored.
-  Unread network data is outside the checkpoint boundary.
+  Unread network data is outside the checkpoint boundary. Replay that has never
+  received an observation is saved without device-array payloads and remains
+  unallocated after restoration.
 
 Use `zoorkhaneh.checkpoint.save` and `save_replay` from the owner thread
 for explicit snapshots during an embedded run. The HTTP policy endpoint
@@ -312,7 +314,10 @@ flat ring. Rewards are stored directly on their outgoing edges, alongside
 actions and topology; no cumulative reward reconstruction is needed.
 A terminal edge can share its successor node with the reset
 observation; a truncated episode keeps the real bootstrappable successor
-followed by an unlink. --capacity means total ring capacity.
+followed by an unlink. --capacity means total ring capacity. Device storage is
+allocated on the first observation, which is broadcast into unused cells;
+actions, rewards and topology start at zero. The discrete loss averages over
+valid sampled edges (zero loss for an empty finite batch), not all candidates.
 
 ## Tests
 
@@ -337,6 +342,8 @@ engine.restore_policy(policy)
 Policy-only snapshots reset optimizer moments on restoration. Optimizer-inclusive
 snapshots also restore the learner PRNG and require the same optimizer definition.
 In-memory replay inspection snapshots own their buffers, including when appends use donation or Refs.
+A fresh `HeadReplay.empty(...)` has no device storage; its snapshot is `None`
+until the first observation arrives.
 HeadReplay maintains exact host-side valid-edge counts, avoiding a device
 synchronization in the update loop. Only the Python scheduler owns mutable
 trainer and replay state.
