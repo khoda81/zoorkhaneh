@@ -48,15 +48,21 @@ def compile_updates(
         state = state._replace(key=key)
         valid_count = batch.valid.sum()
 
-        # Trace metric layouts so custom algorithms retain their numerical
-        # precision. An empty sample executes neither autodiff nor Optax.
-        _, metric_spec = jax.eval_shape(optimize, state, batch, sub)
-        zeros = jax.tree.map(lambda x: jnp.zeros(x.shape, x.dtype), metric_spec)
-        state, (loss, grad_norm) = lax.cond(
-            valid_count > 0,
-            lambda: optimize(state, batch, sub),
-            lambda: (state, zeros),
+        # Speculate unconditionally to keep the device scan branchless.
+        # Empty samples discard the entire optimization state, even if
+        # their candidate gradients or parameters are nonfinite.
+        candidate, (loss, grad_norm) = optimize(state, batch, sub)
+        valid = valid_count > 0
+
+        def select(new, old):
+            return jnp.where(valid, new, old)
+
+        state = state._replace(
+            params=jax.tree.map(select, candidate.params, state.params),
+            optimizer=jax.tree.map(select, candidate.optimizer, state.optimizer),
         )
+        loss = jnp.where(valid, loss, 0)
+        grad_norm = jnp.where(valid, grad_norm, 0)
         return state, {
             "loss": loss, "grad_norm": grad_norm,
             "terminal_fraction": jnp.sum(batch.valid & ~batch.bootstrap) / jnp.maximum(valid_count, 1),
