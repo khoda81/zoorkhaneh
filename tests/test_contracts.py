@@ -59,6 +59,10 @@ def test_model_rejects_mismatched_observation_space():
     DenseDecoder(4, 1, 2, (8,)),
 ])
 def test_bundled_parameters_are_float32_with_x64_enabled(layer):
-    with jax.experimental.enable_x64():
+    previous = jax.config.x64_enabled
+    try:
+        jax.config.update("jax_enable_x64", True)
         params = layer.init(jax.random.key(7))
+    finally:
+        jax.config.update("jax_enable_x64", previous)
     assert all(leaf.dtype == jnp.float32 for leaf in jax.tree.leaves(params))
