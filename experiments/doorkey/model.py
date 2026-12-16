@@ -36,10 +36,12 @@ class DoorKeyEncoder:
         image = jnp.asarray(obs["image"], dtype=jnp.int32)
         # Preserve spatial positions, but treat the three channels as categories.
         cells = sum(table[image[..., i]] for i, table in enumerate(tables))
-        return (jax.nn.silu(cells.reshape(-1) @ grid + bias)
-                + self.direction.apply(direction, obs["direction"])
-                + self.carrying.apply(carrying, obs["carrying"])
-                + jnp.asarray(obs["time"], jnp.float32) @ time)
+        return (
+            jax.nn.silu(cells.reshape(-1) @ grid + bias)
+            + self.direction.apply(direction, obs["direction"])
+            + self.carrying.apply(carrying, obs["carrying"])
+            + jnp.asarray(obs["time"], jnp.float32) @ time
+        )
 
 
 def make_policy(observation_space, num_actions):

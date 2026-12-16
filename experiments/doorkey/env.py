@@ -37,11 +37,16 @@ class DoorKeyObservation(gym.ObservationWrapper):
         # rollout cutoff. At the deadline the learner must not bootstrap.
         if self.unwrapped.step_count >= self.unwrapped.max_steps:
             terminated, truncated = True, False
+
+        reward *= 100.0
+        obs = self.observation(obs)
         return obs, reward, terminated, truncated, info
 
 
 def make_env(**kwargs):
-    return DoorKeyObservation(FullyObsWrapper(gym.make("minigrid:MiniGrid-DoorKey-8x8-v0", **kwargs)))
+    env = gym.make("minigrid:MiniGrid-DoorKey-8x8-v0", **kwargs)
+    env = FullyObsWrapper(env)
+    return DoorKeyObservation(env)
 
 
 gym.register(id="Zoorkhaneh-DoorKey-8x8-v0", entry_point=make_env)

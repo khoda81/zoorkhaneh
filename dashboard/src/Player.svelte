@@ -145,7 +145,7 @@
       frame = {
         ratio: canvas.width / canvas.height,
         details: `Render ${renderMs.toFixed(2)} ms · JPEG ${encodeMs.toFixed(2)} ms`,
-        timing: `${inference} ms inference${elapsed} · ${Math.ceil(data.byteLength / 1024)} KiB`,
+        timing: `${Math.ceil(data.byteLength / 1024)} KiB · ${inference} ms inference${elapsed} `,
       };
     }
 
@@ -245,9 +245,7 @@
       title={live ? "Video may lag the latest simulation state" : frame?.details}
     >
       {#if live && player && snapshot}
-        {format(snapshot.inferMs === null ? null : +snapshot.inferMs.toFixed(2))} ms inference · WebRTC · {format(
-          player.prefs.videoFps,
-        )} FPS target
+        {format(snapshot.inferMs === null ? null : +snapshot.inferMs.toFixed(2))} ms inference
       {:else}
         {frame?.timing ?? ""}
       {/if}
