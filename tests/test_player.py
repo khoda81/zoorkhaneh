@@ -102,3 +102,59 @@ def test_worker_reports_delivery_failure(caplog):
     assert recorder.failed == 1
     assert "test recorder refusal" in caplog.text
     assert any(record.exc_info for record in caplog.records)
+
+
+def test_policy_file_cache_retains_failure_until_compatible_refresh(tmp_path):
+    from types import SimpleNamespace
+
+    from scripts.play import PolicySource
+
+    valid_source = True
+
+    def verify_source():
+        if not valid_source:
+            raise ValueError("model source changed")
+
+    model = SimpleNamespace(verify_source=verify_source)
+
+    def policy(version, gamma):
+        return SimpleNamespace(model=model, env="CartPole-v1",
+                               snapshot=SimpleNamespace(version=version, gamma=gamma))
+
+    initial = policy(1, .99)
+    incompatible = policy(2, .5)
+    recovered = policy(3, .99)
+    path = tmp_path / "actor.npz"
+    path.write_text("first")
+    snapshots = {"first": initial, "incompatible": incompatible, "recovered": recovered}
+    loads = []
+
+    def load():
+        name = path.read_text()
+        loads.append(name)
+        return snapshots[name]
+
+    source = PolicySource(load, initial, path=path)
+    try:
+        assert source.request().result() == (initial, None)
+        assert source.request().result() == (initial, None)
+        assert loads == ["first"]
+
+        path.write_text("incompatible")
+        for _ in range(2):
+            current, error = source.request().result()
+            assert current is initial
+            assert "discount changed" in error
+        assert loads == ["first", "incompatible", "incompatible"]
+
+        path.write_text("recovered")
+        assert source.request().result() == (recovered, None)
+        valid_source = False
+        current, error = source.request().result()
+        assert current is recovered
+        assert "model source changed" in error
+        valid_source = True
+        assert source.request().result() == (recovered, None)
+        assert loads[-1] == "recovered"
+    finally:
+        source.close()
