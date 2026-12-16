@@ -3,8 +3,9 @@ from dataclasses import replace
 import jax
 import numpy as np
 import pytest
-from scripts.train import CreateActor, Resume, TrainerConfig, create_trainer
+from scripts.train import CreateActor, DaemonConfig, Resume, TrainerConfig, create_trainer
 from zoorkhaneh import actor_io, checkpoint
+from zoorkhaneh.engine import learner
 
 from tests.test_engine import assert_tree_equal, experience
 
@@ -89,3 +90,45 @@ def test_artifact_kinds_and_settings_are_not_interchangeable(tmp_path):
     np.savez(memory, **arrays)
     with pytest.raises(ValueError, match="topology"):
         create_trainer(settings(load_replay=memory))
+
+
+@pytest.mark.parametrize("destination", ["checkpoint", "save_replay"])
+def test_daemon_cannot_overwrite_model_source(tmp_path, destination):
+    source = tmp_path / "model.py"
+    original = "from zoorkhaneh.models.mlp import make_policy\n"
+    source.write_text(original)
+    config = DaemonConfig(
+        **vars(settings(initialization=CreateActor(env="CartPole-v1", model=str(source)))),
+        **{destination: source},
+    )
+    with pytest.raises(ValueError, match="overwrite model source"):
+        create_trainer(config)
+    assert source.read_text() == original
+
+
+def test_fresh_trainer_uses_learner_initialization():
+    import optax
+
+    trainer, _, config = create_trainer(settings())
+    expected = learner.init(trainer.policy.definition, optax.adam(config.lr), jax.random.key(config.seed))
+    assert_tree_equal(trainer.state, expected)
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_restore_rejects_nonfinite_observations(tmp_path, full):
+    trainer, env, config = create_trainer(settings())
+    trainer.replay.append(experience())
+    path = tmp_path / "archive.npz"
+    if full:
+        checkpoint.save(path, trainer, env, config)
+    else:
+        checkpoint.save_replay(path, trainer, env)
+    with np.load(path, allow_pickle=False) as data:
+        arrays = dict(data)
+    # FlatReplay leaves are edge, observation, action and reward.
+    arrays["replay.1"][0, 0] = np.nan
+    np.savez(path, **arrays)
+    restore = (settings(initialization=Resume(path=path)) if full
+               else settings(load_replay=path))
+    with pytest.raises(ValueError, match="nonfinite"):
+        create_trainer(restore)
