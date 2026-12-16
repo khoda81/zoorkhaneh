@@ -89,6 +89,13 @@ class DaemonConfig(TrainerConfig):
         if self.load_replay and self.checkpoint and self.load_replay.resolve() == self.checkpoint.resolve():
             raise ValueError("cannot overwrite input replay with a checkpoint")
 
+    def validate_model_source(self, spec):
+        if spec.source_sha256 is not None:
+            source = Path(spec.module).resolve()
+            if any(path is not None and path.resolve() == source
+                   for path in (self.checkpoint, self.save_replay)):
+                raise ValueError("cannot overwrite model source with an archive")
+
 
 def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     """Return validated startup settings alongside the live trainer."""
@@ -97,7 +104,7 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     import numpy as np
     import optax
     from zoorkhaneh import actor_io, checkpoint
-    from zoorkhaneh.engine import replay
+    from zoorkhaneh.engine import learner, replay
     from zoorkhaneh.engine.replay_runtime import HeadReplay
     from zoorkhaneh.engine.trainer import Policy, Trainer
     from zoorkhaneh.model import ModelSpec, actor_environment
@@ -112,6 +119,8 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     initialization = args.initialization
     if isinstance(initialization, Resume):
         trainer, env_id = checkpoint.load(initialization.path, args, optimizer, device)
+        if isinstance(args, DaemonConfig):
+            args.validate_model_source(trainer.policy.spec)
         return trainer, env_id, args
     if isinstance(initialization, LoadActor):
         source = actor_io.load(initialization.path, cpu)
@@ -135,22 +144,26 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
         finally:
             env.close()
         definition = spec.build()
-        with jax.default_device(device):
-            init_key = jax.random.fold_in(jax.random.key(args.seed), 1)
-            params = definition.init(init_key)
+    if isinstance(args, DaemonConfig):
+        args.validate_model_source(spec)
 
     observation_spec = spec.storage_spec()
     # Reject unsupported wire dtypes/shapes before opening the server.
     ObservationCodec(observation_spec).header(spec.num_actions)
     with jax.default_device(device):
+        key = jax.random.key(args.seed)
+        if isinstance(initialization, LoadActor):
+            state = learner.State(params, optimizer.init(params), key)
+        else:
+            state = learner.init(definition, optimizer, key)
         if args.load_replay is None:
             storage = replay.flat_init(args.capacity, observation_spec, (), np.int32)
             memory = HeadReplay(storage, seed=args.seed, mutable=args.mutable_replay)
         else:
             memory = checkpoint.load_replay(args.load_replay, env_id, spec, args, device)
         trainer = Trainer(
-            Policy(spec, definition, params), optimizer, optimizer.init(params),
-            memory, jax.random.key(args.seed),
+            Policy(spec, definition, state.params), optimizer, state.optimizer,
+            memory, state.key,
             gamma=args.gamma, batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
     return trainer, env_id, args
