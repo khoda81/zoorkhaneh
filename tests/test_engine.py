@@ -75,3 +75,43 @@ def test_engine_matches_functional_update_and_restarts(mutable):
     with pytest.raises(ValueError, match="positive"):
         engine.update(0)
 
+
+@pytest.mark.parametrize("mutable", [False, True])
+def test_empty_sample_preserves_model_and_optimizer_but_advances_counter(mutable):
+    engine = make_engine(mutable)
+    engine.replay.append(experience())
+    engine.update(1)
+    before = engine.state
+    count = engine.updates
+
+    def empty_sample(memory, key, batch_size, temporal_size):
+        key, _ = jax.random.split(key)
+        shape = (batch_size, temporal_size)
+        # NaN observations ensure this test also catches evaluating the
+        # model before checking whether the sample contains valid edges.
+        batch = replay.TemporalBatch(
+            jnp.full((batch_size, temporal_size + 1, 4), jnp.nan, jnp.float32),
+            jnp.zeros(shape, jnp.int32),
+            jnp.zeros(shape, jnp.float32),
+            jnp.zeros(shape, jnp.uint8),
+        )
+        return key, batch
+
+    engine.replay.sample_from = empty_sample
+    after, metrics = jax.block_until_ready(engine.update(3))
+    assert_tree_equal(before.params, after.params)
+    assert_tree_equal(before.optimizer, after.optimizer)
+    assert engine.updates == count + 3
+    expected_key = before.key
+    for _ in range(3):
+        expected_key, _ = jax.random.split(expected_key)
+        expected_key, _ = jax.random.split(expected_key)
+    assert_tree_equal(after.key, expected_key)
+    assert all(float(value) == 0. for value in metrics.values())
+
+    # A subsequent nonempty sample can still update the optimizer.
+    engine.replay.sample_from = replay.sample
+    trained, _ = jax.block_until_ready(engine.update(1))
+    assert engine.updates == count + 4
+    assert any(not np.array_equal(a, b) for a, b in
+               zip(jax.tree.leaves(after.optimizer), jax.tree.leaves(trained.optimizer)))
