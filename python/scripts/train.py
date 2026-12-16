@@ -104,7 +104,7 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     import numpy as np
     import optax
     from zoorkhaneh import actor_io, checkpoint
-    from zoorkhaneh.engine import learner, replay
+    from zoorkhaneh.engine import learner
     from zoorkhaneh.engine.replay_runtime import HeadReplay
     from zoorkhaneh.engine.trainer import Policy, Trainer
     from zoorkhaneh.model import ModelSpec, actor_environment
@@ -157,8 +157,8 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
         else:
             state = learner.init(definition, optimizer, key)
         if args.load_replay is None:
-            storage = replay.flat_init(args.capacity, observation_spec, (), np.int32)
-            memory = HeadReplay(storage, seed=args.seed, mutable=args.mutable_replay)
+            memory = HeadReplay.empty(args.capacity, observation_spec, (), np.int32,
+                                      seed=args.seed, device=device, mutable=args.mutable_replay)
         else:
             memory = checkpoint.load_replay(args.load_replay, env_id, spec, args, device)
         trainer = Trainer(
