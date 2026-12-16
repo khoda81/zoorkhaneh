@@ -141,7 +141,7 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait, stopping=
         io.clear_wake()
         target = io.target()
         committed = replay.commit_ready()
-        frames = io.drain_experience() if replay.can_stage else []
+        frames = io.drain_experience() if replay.can_stage else None
         if frames:
             if codec is None:
                 codec = ObservationCodec(replay.observation_spec)
@@ -177,9 +177,10 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait, stopping=
             offer_telemetry(Report(*counters, (monotonic_ns() - started) // 1000, metrics))
             last_counters = counters
 
-        # A nonempty drain can leave more messages queued. A staged upload
-        # needs one more iteration if we just retired the final scan.
-        if in_flight is None and not frames and not replay.has_staged:
+        # Only an actual empty drain proves that ingress is empty. If staging
+        # prevented the drain, loop again after freeing a staging slot.
+        # A nonempty drain can also leave more messages queued.
+        if in_flight is None and frames is not None and not frames and not replay.has_staged:
             wait()
 
 
