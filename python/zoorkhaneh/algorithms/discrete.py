@@ -105,4 +105,4 @@ class DiscretePolicy:
         source = jnp.take_along_axis(values[:, :-1], action[..., None], axis=-1)[..., 0]
         target = jnp.where(batch.bootstrap, values[:, 1:].max(-1), 0.0)
         residual = jnp.where(valid, batch.reward + gamma * target - source, 0.0)
-        return jnp.mean(jnp.square(residual))
+        return jnp.square(residual).sum() / jnp.maximum(valid.sum(), 1)
