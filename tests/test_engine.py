@@ -35,8 +35,8 @@ def make_engine(mutable=False):
     definition = spec.build()
     optimizer = optax.adam(.003)
     state = learner.init(definition, optimizer, jax.random.key(42))
-    memory = HeadReplay(replay.flat_init(10, (4,), (), jnp.int32),
-                        seed=42, mutable=mutable)
+    memory = HeadReplay.empty(10, spec.storage_spec(), (), jnp.int32,
+                              seed=42, device=state.key.device, mutable=mutable)
     return Trainer(Policy(spec, definition, state.params), optimizer, state.optimizer,
                    memory, state.key, gamma=.99, batch_size=8, temporal_size=3)
 
