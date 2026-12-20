@@ -37,3 +37,17 @@ def test_discrete_space_supported_by_mlp_only():
     assert mlp.make_policy(space, 5).encoder.embed_dim == 64
     with pytest.raises(TypeCheckError, match="observation_space"):
         carracing.make_policy(space, 5)
+
+
+def test_mlp_without_latent():
+    import jax
+    import jax.numpy as jnp
+
+    policy = mlp.make_policy(gym.spaces.Box(-1, 1, (4,)), 2, latent_dim=0)
+    params = policy.init(jax.random.key(42))
+    assert params.decoder[0][0].shape == (4, 64)
+    obs = jnp.ones((8, 4))
+    a = policy.sample_batch(params, obs, jax.random.key(1))
+    b = policy.sample_batch(params, obs, jax.random.key(2))
+    assert a.shape == (8,)
+    assert jnp.array_equal(a, b)

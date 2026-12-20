@@ -51,7 +51,7 @@ class DiscretePolicy:
     ) -> "DiscretePolicy":
         assert 0 < num_actions
         assert 0 < encoder.embed_dim
-        assert 0 < latent_dim
+        assert 0 <= latent_dim
 
         return cls(
             num_actions, encoder,

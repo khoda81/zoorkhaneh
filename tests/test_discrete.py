@@ -42,7 +42,7 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
                                   policy.action_values(params, obs[0], z).argmax())
 
 
-@pytest.mark.parametrize("num_actions,obs_shape,latent_dim", [(0, (4,), 1), (2, (0,), 1), (2, (4,), 0)])
+@pytest.mark.parametrize("num_actions,obs_shape,latent_dim", [(0, (4,), 1), (2, (0,), 1), (2, (4,), -1)])
 def test_invalid_policy_dimensions(num_actions, obs_shape, latent_dim):
     with pytest.raises(AssertionError):
         DiscretePolicy.create(

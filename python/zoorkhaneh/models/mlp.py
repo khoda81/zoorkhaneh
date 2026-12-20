@@ -10,7 +10,7 @@ from .layers import DenseDecoder, EmbeddingEncoder, IdentityEncoder, SumEncoder
 
 
 @typechecked
-def make_policy(observation_space: gym.spaces.Box | gym.spaces.Discrete | gym.spaces.Dict | gym.spaces.Tuple, num_actions: int) -> DiscretePolicy:
+def make_policy(observation_space: gym.spaces.Box | gym.spaces.Discrete | gym.spaces.Dict | gym.spaces.Tuple, num_actions: int, *, latent_dim: int = 1) -> DiscretePolicy:
     if isinstance(observation_space, gym.spaces.Box):
         encoder = IdentityEncoder(observation_space.shape)
     elif isinstance(observation_space, gym.spaces.Discrete):
@@ -25,5 +25,5 @@ def make_policy(observation_space: gym.spaces.Box | gym.spaces.Discrete | gym.sp
     return DiscretePolicy.create(
         num_actions, encoder,
         lambda embed_dim, latent_dim, n: DenseDecoder(embed_dim, latent_dim, n, (64, 64)),
-        latent_dim=1,
+        latent_dim=latent_dim,
     )
