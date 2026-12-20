@@ -24,6 +24,6 @@ def make_policy(observation_space: gym.spaces.Box | gym.spaces.Discrete | gym.sp
                                    for x in leaves))
     return DiscretePolicy.create(
         num_actions, encoder,
-        lambda embed_dim, latent_dim, n: DenseDecoder(embed_dim, latent_dim, n, (64, 64)),
+        lambda latent_dim, n: DenseDecoder(latent_dim, (64, 64), n),
         latent_dim=latent_dim,
     )

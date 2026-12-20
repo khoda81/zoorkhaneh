@@ -19,6 +19,8 @@ class Encoder(Protocol):
 
 
 class Decoder(Protocol):
+    gamma: float
+
     def init(self, rng_key: jax.Array) -> Any: ...
     def apply(self, params: Any, embedding: jax.Array, latent: jax.Array) -> jax.Array: ...
 
@@ -28,7 +30,7 @@ class Parameters(NamedTuple):
     decoder: Any
 
 
-type DecoderFactory = Callable[[int, int, int], Decoder]
+type DecoderFactory = Callable[[int, int], Decoder]
 
 
 @dataclass(frozen=True)
@@ -39,24 +41,28 @@ class DiscretePolicy:
     The learner and collector share the policy definition, never mutable weights.
     """
 
-    num_actions: int
     encoder: Encoder
     decoder: Decoder
+    # TODO: Discrete policy doesn't need to know the latent_dim, can derive it by subtracting the decoder dim from encoder dim
     latent_dim: int
+    gamma: float
 
     @classmethod
     def create(
         cls, num_actions: int, encoder: Encoder,
-        make_decoder: DecoderFactory, latent_dim: int = 1,
+        make_decoder: DecoderFactory,
+        gamma: float, latent_dim: int = 0,
     ) -> "DiscretePolicy":
         assert 0 < num_actions
-        assert 0 < encoder.embed_dim
+        assert 0 <= encoder.embed_dim
+        assert 0 <= gamma <= 1
         assert 0 <= latent_dim
 
         return cls(
-            num_actions, encoder,
-            make_decoder(encoder.embed_dim, latent_dim, num_actions),
-            latent_dim,
+            encoder,
+            make_decoder(encoder.embed_dim + latent_dim, num_actions),
+            latent_dim=latent_dim,
+            gamma=gamma,
         )
 
     def init(self, rng_key: jax.Array) -> Parameters:
@@ -80,18 +86,8 @@ class DiscretePolicy:
         latents = self.sample_latents(rng_key, (jax.tree.leaves(obs)[0].shape[0],), jnp.float32)
         return jax.vmap(self.act, in_axes=(None, 0, 0))(params, obs, latents)
 
-    def residual(
-        self, params: Parameters, obs: Any, action: jax.Array,
-        reward: jax.Array, bootstrap: jax.Array, next_obs: Any,
-        latent: jax.Array, gamma: float,
-    ) -> jax.Array:
-        action_values, next_action_values = jax.vmap(
-            self.action_values, in_axes=(None, 0, None)
-        )(params, jax.tree.map(lambda a, b: jnp.stack((a, b)), obs, next_obs), latent)
-        return reward + gamma * jnp.where(bootstrap, next_action_values.max(), 0.0) - action_values[action]
-
     def loss(
-        self, params: Parameters, batch: TemporalBatch, rng_key: jax.Array, gamma: float,
+        self, params: Parameters, batch: TemporalBatch, rng_key: jax.Array
     ) -> jax.Array:
         # One latent per window; adjacent residuals reuse the same node values.
         latents = self.sample_latents(rng_key, (batch.edge.shape[0],), jnp.float32)
@@ -104,5 +100,6 @@ class DiscretePolicy:
         action = jnp.where(valid, batch.act, 0)
         source = jnp.take_along_axis(values[:, :-1], action[..., None], axis=-1)[..., 0]
         target = jnp.where(batch.bootstrap, values[:, 1:].max(-1), 0.0)
-        residual = jnp.where(valid, batch.reward + gamma * target - source, 0.0)
+        # TODO: Why don't we call self.residual here instead?
+        residual = jnp.where(valid, batch.reward + self.gamma * target - source, 0.0)
         return jnp.square(residual).sum() / jnp.maximum(valid.sum(), 1)

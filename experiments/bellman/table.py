@@ -10,7 +10,6 @@ from jax import lax, random
 from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
 
-GAMMA = 0.99
 RANK = 16
 
 
@@ -37,7 +36,7 @@ def context():
     return np.stack(states), np.asarray(actions, np.int32), np.asarray(ends)
 
 
-def solve(p, slopes, alpha, action, terminal):
+def solve(p, slopes, alpha, action, terminal, gamma):
     """Solve y = c + H u, u = beta.T (y - raw), for a binary-action context."""
     n = len(action)
     rows = jnp.arange(n)
@@ -48,8 +47,8 @@ def solve(p, slopes, alpha, action, terminal):
     weights = alpha[rows, other]
     # Distance t to an exit gives 1 + gamma + ... + gamma**(t-1).
     # Precompute in float64 on the host to avoid cancellation near gamma=1.
-    powers = GAMMA ** np.arange(n + 1)
-    returns = jnp.asarray((1 - powers) / (1 - GAMMA), jnp.float32)
+    powers = gamma ** np.arange(n + 1)
+    returns = jnp.asarray((1 - powers) / (1 - gamma), jnp.float32)
     discounts = jnp.asarray(powers, jnp.float32)
 
     def evaluate(take_free):
@@ -87,6 +86,7 @@ def solve(p, slopes, alpha, action, terminal):
     return q, beta.T @ q[rows, action]
 
 
+# TODO: Use the zoorkhaneh replay buffer instead of a fixed pool
 @dataclass(frozen=True, eq=False)
 class TableDecoder:
     query: DenseDecoder
@@ -102,13 +102,9 @@ class TableDecoder:
             self.query.init(query_key),
         )
 
-    def apply(self, params, embedding, latent):
+    def apply(self, params, embedding, latent, gamma):
         p, slopes, query = params
         states = jnp.asarray(self.states)
-        # A vmapped [B, 0] input would still batch the entire linear solve.
-        # With no latent, all windows share the same support system.
-        if self.query.latent_dim == 0:
-            latent = jnp.empty((0,), dtype=embedding.dtype)
 
         def weights(obs):
             logits = self.query.apply(query, obs, latent)
@@ -120,6 +116,7 @@ class TableDecoder:
             jax.vmap(weights)(states),
             jnp.asarray(self.actions),
             jnp.asarray(self.terminal),
+            gamma,
         )
         matches = jnp.all(states == embedding, axis=1)
         return jnp.where(
@@ -128,10 +125,7 @@ class TableDecoder:
 
 
 class TablePolicy(DiscretePolicy):
-    def loss(self, params, batch, rng_key, gamma):
-        if gamma != GAMMA:
-            raise ValueError(f"CartPole table requires --gamma {GAMMA}")
-        return super().loss(params, batch, rng_key, gamma)
+    ...
 
 
 def make_policy(observation_space, num_actions, *, latent_dim=0):
