@@ -106,7 +106,7 @@ def save(path, trainer, env, config):
         env=env,
         model=trainer.policy.spec,
         version=trainer.updates,
-        gamma=trainer.gamma,
+        gamma=trainer.policy.definition.gamma,
         optimizer=config.optimizer,
         lr=config.lr,
         batch_size=trainer.batch_size,
@@ -143,7 +143,7 @@ def load(path, config, optimizer, device):
         key = jax.random.key(0)
         if str(jax.random.key_impl(key)) != meta.key_impl:
             raise ValueError("checkpoint PRNG implementation mismatch")
-        params = jax.eval_shape(meta.model.build().init, key)
+        params = jax.eval_shape(meta.model.build(gamma=meta.gamma).init, key)
         return {
             "policy": params,
             "optimizer": jax.eval_shape(optimizer.init, params),
@@ -154,14 +154,13 @@ def load(path, config, optimizer, device):
     with jax.default_device(device):
         meta, groups = archive.read(path, CheckpointMetadata, templates, device)
         memory = _restore_memory(groups["replay"], meta, config, meta.model, device)
-        policy = Policy(meta.model, meta.model.build(), groups["policy"])
+        policy = Policy(meta.model, meta.model.build(gamma=meta.gamma), groups["policy"])
         trainer = Trainer(
             policy,
             optimizer,
             groups["optimizer"],
             memory,
             jax.random.wrap_key_data(groups["key"]),
-            gamma=meta.gamma,
             batch_size=meta.batch_size,
             temporal_size=meta.temporal_size,
             updates=meta.version,

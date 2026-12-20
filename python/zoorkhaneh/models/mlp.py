@@ -1,5 +1,7 @@
 """The original two-layer latent MLP."""
 
+from functools import partial
+
 import gymnasium as gym
 import jax
 from typeguard import typechecked
@@ -10,7 +12,16 @@ from .layers import DenseDecoder, EmbeddingEncoder, IdentityEncoder, SumEncoder
 
 
 @typechecked
-def make_policy(observation_space: gym.spaces.Box | gym.spaces.Discrete | gym.spaces.Dict | gym.spaces.Tuple, num_actions: int, *, latent_dim: int = 1) -> DiscretePolicy:
+def make_policy(
+    observation_space: gym.spaces.Box
+    | gym.spaces.Discrete
+    | gym.spaces.Dict
+    | gym.spaces.Tuple,
+    num_actions: int,
+    *,
+    gamma: float,
+    latent_dim: int = 1,
+) -> DiscretePolicy:
     if isinstance(observation_space, gym.spaces.Box):
         encoder = IdentityEncoder(observation_space.shape)
     elif isinstance(observation_space, gym.spaces.Discrete):
@@ -24,6 +35,6 @@ def make_policy(observation_space: gym.spaces.Box | gym.spaces.Discrete | gym.sp
                                    for x in leaves))
     return DiscretePolicy.create(
         num_actions, encoder,
-        lambda latent_dim, n: DenseDecoder(latent_dim, (64, 64), n),
+        partial(DenseDecoder, (64, 64)), gamma=gamma,
         latent_dim=latent_dim,
     )

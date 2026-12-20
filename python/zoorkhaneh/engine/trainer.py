@@ -41,14 +41,13 @@ class Trainer:
     def __init__(
         self, policy: Policy, optimizer: optax.GradientTransformation,
         optimizer_state: optax.OptState, replay: HeadReplay,
-        key: jax.Array, *, gamma: float, batch_size: int, temporal_size: int = 1, updates: int = 0,
+        key: jax.Array, *, batch_size: int, temporal_size: int = 1, updates: int = 0,
     ):
         self.policy = policy
         self.optimizer = optimizer
         self.optimizer_state = optimizer_state
         self.replay = replay
         self._key = key
-        self.gamma = gamma
         self.batch_size = batch_size
         self.temporal_size = temporal_size
         self.updates = updates
@@ -67,11 +66,11 @@ class Trainer:
             raise ValueError("cannot update with empty replay")
         # Cache by execution shape and current learning settings. Neither
         # mutable policy weights nor the replay handle is captured by JIT.
-        signature = (count, self.gamma, self.batch_size, self.temporal_size,
+        signature = (count, self.batch_size, self.temporal_size,
                      id(self.policy.definition), id(self.optimizer), self.replay.sample_from)
         if signature not in self._compiled:
             self._compiled[signature] = learner.compile_updates(
-                self.policy.definition, self.optimizer, self.gamma,
+                self.policy.definition, self.optimizer,
                 self.batch_size, count, self.temporal_size,
                 sample=self.replay.sample_from,
             )

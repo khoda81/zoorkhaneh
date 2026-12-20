@@ -46,4 +46,4 @@ $$
 
 The first exit from each recorded path is found by a reverse cumulative minimum. The unit-reward geometric sum and terminal mask give its exact affine coefficients. Policy improvement ignores differences within eight float32 epsilons times the local value scale to prevent near-tie cycles. Failure to stabilize within 64 evaluations yields nonfinite values. Gradients flow through the final solve. At a stored state, both action values come from the corrected table. Other states use $\alpha(s,z)\beta^\top y$.
 
-This experiment assumes binary actions, unit rewards, true terminal ends, and $\gamma=0.99$. It uses the two 64-wide SiLU layers from the MLP for queries. The table's extra head and parameters mean the MLP and table have different parameter counts.
+This experiment assumes binary actions, unit rewards and true terminal ends. The example uses $\gamma=0.99$. Both the table solve and the residual use the policy discount. It uses the two 64-wide SiLU layers from the MLP for queries. The table's extra head and parameters mean the MLP and table have different parameter counts.

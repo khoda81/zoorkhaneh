@@ -117,11 +117,11 @@ class CNNEncoder:
 @dataclass(frozen=True)
 class DenseDecoder:
     hidden: tuple[int, ...]
-    embed_dim: int
+    input_dim: int
     num_actions: int
 
     def init(self, rng_key):
-        sizes = (self.embed_dim, *self.hidden, self.num_actions)
+        sizes = (self.input_dim, *self.hidden, self.num_actions)
         layers = []
         for i, (key, source, target) in enumerate(zip(
             random.split(rng_key, len(sizes) - 1), sizes[:-1], sizes[1:]
@@ -131,7 +131,8 @@ class DenseDecoder:
             layers.append((weights, jnp.zeros(target, jnp.float32)))
         return tuple(layers)
 
-    def apply(self, params, features):
+    def apply(self, params, embedding, latent, *, gamma):
+        features = jnp.concatenate((embedding, latent))
         for weights, bias in params[:-1]:
             features = jax.nn.silu(features @ weights + bias)
         weights, bias = params[-1]

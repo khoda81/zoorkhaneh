@@ -11,7 +11,7 @@ from zoorkhaneh import actor_io
 
 
 def control(file):
-    policy = file.model.build()
+    policy = file.build()
     params = file.snapshot.actor
     infer = jax.jit(policy.sample_batch)
     envs = [gym.make(file.env) for _ in range(64)]
@@ -86,7 +86,7 @@ if __name__ == "__main__":
 
         last = load(paths[-1])
         if "DeepSea" in last.env:
-            measure = sea_probabilities(last.model.build())
+            measure = sea_probabilities(last.build())
             result = {path.stem: measure(load(path).snapshot.actor) for path in paths}
             print(folder, result[paths[-1].stem], flush=True)
         else:

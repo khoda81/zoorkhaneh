@@ -116,7 +116,7 @@ def run(task, mode, root, seed, seconds):
         else:
             raise TimeoutError("trainer startup")
         file = actor_io.loads(initial, jax.devices("cpu")[0])
-        infer = jax.jit(file.model.build().sample_batch)
+        infer = jax.jit(file.build().sample_batch)
         initial_score = score(initial)
         (dest / "0.npz").write_bytes(initial)
         history = [dict(seconds=0, updates=version, steps=0, **initial_score)]

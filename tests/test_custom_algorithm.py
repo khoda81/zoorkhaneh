@@ -29,7 +29,7 @@ def test_engine_without_bundled_algorithms():
             def init(self, key):
                 return {"weight": jnp.float32(0)}
 
-            def loss(self, params, batch, key, gamma):
+            def loss(self, params, batch, key):
                 error = params["weight"] - batch.reward
                 return jnp.mean(jnp.where(batch.valid, error ** 2, 0))
 
@@ -38,7 +38,7 @@ def test_engine_without_bundled_algorithms():
         state = learner.init(algorithm, optimizer, jax.random.key(42))
         memory = HeadReplay(replay.flat_init(4, (1,), (), jnp.int32), seed=42)
         trainer = Trainer(Policy(Spec(), algorithm, state.params), optimizer,
-                          state.optimizer, memory, state.key, gamma=.99,
+                          state.optimizer, memory, state.key,
                           batch_size=16, temporal_size=3)
         memory.append([
             (1, Message(np.zeros(1, np.float32))),

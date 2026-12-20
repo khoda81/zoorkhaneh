@@ -48,7 +48,7 @@ def solve(p, slopes, alpha, action, terminal, gamma):
     # Distance t to an exit gives 1 + gamma + ... + gamma**(t-1).
     # Precompute in float64 on the host to avoid cancellation near gamma=1.
     powers = gamma ** np.arange(n + 1)
-    returns = jnp.asarray((1 - powers) / (1 - gamma), jnp.float32)
+    returns = jnp.asarray(np.cumsum(np.r_[0.0, powers[:-1]]), jnp.float32)
     discounts = jnp.asarray(powers, jnp.float32)
 
     def evaluate(take_free):
@@ -94,6 +94,10 @@ class TableDecoder:
     actions: np.ndarray
     terminal: np.ndarray
 
+    @property
+    def input_dim(self):
+        return self.query.input_dim
+
     def init(self, key):
         p_key, query_key = random.split(key)
         return (
@@ -102,12 +106,15 @@ class TableDecoder:
             self.query.init(query_key),
         )
 
-    def apply(self, params, embedding, latent, gamma):
+    def apply(self, params, embedding, latent, *, gamma):
         p, slopes, query = params
         states = jnp.asarray(self.states)
+        # A batched empty latent would replicate the same solve across windows.
+        if not latent.size:
+            latent = jnp.empty((0,), dtype=embedding.dtype)
 
         def weights(obs):
-            logits = self.query.apply(query, obs, latent)
+            logits = self.query.apply(query, obs, latent, gamma=gamma)
             return jax.nn.softmax(logits.reshape(2, RANK), axis=-1)
 
         table, pooled = solve(
@@ -124,18 +131,14 @@ class TableDecoder:
         )
 
 
-class TablePolicy(DiscretePolicy):
-    ...
-
-
-def make_policy(observation_space, num_actions, *, latent_dim=0):
+def make_policy(observation_space, num_actions, *, gamma, latent_dim=0):
     if observation_space.shape != (4,) or num_actions != 2:
         raise ValueError("Expected CartPole-v1")
-    return TablePolicy.create(
+    return DiscretePolicy.create(
         num_actions,
         IdentityEncoder((4,)),
-        lambda features, z, actions: TableDecoder(
-            DenseDecoder(features, z, actions * RANK, (64, 64)), *context()
+        lambda features, actions: TableDecoder(
+            DenseDecoder((64, 64), features, actions * RANK), *context()
         ),
-        latent_dim=latent_dim,
+        gamma=gamma, latent_dim=latent_dim,
     )

@@ -168,7 +168,7 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait, stopping=
 
         target_changed = target != last_target
         if target_changed:
-            io.report_state(target, config.lr, trainer.gamma, trainer.batch_size,
+            io.report_state(target, config.lr, trainer.policy.definition.gamma, trainer.batch_size,
                             trainer.temporal_size, config.optimizer, config.update_chunk,
                             replay.capacity)
             last_target = target

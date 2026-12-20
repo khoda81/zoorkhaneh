@@ -1,6 +1,7 @@
 """Example standalone model: categorical grid embeddings + existing decoder."""
 
 from dataclasses import dataclass
+from functools import partial
 from math import prod
 
 import jax
@@ -44,7 +45,7 @@ class DoorKeyEncoder:
         )
 
 
-def make_policy(observation_space, num_actions):
+def make_policy(observation_space, num_actions, *, gamma):
     image = observation_space["image"]
     if len(image.shape) != 3 or image.shape[-1] != 3:
         raise ValueError("expected a three-channel symbolic MiniGrid image")
@@ -56,5 +57,5 @@ def make_policy(observation_space, num_actions):
                              EmbeddingEncoder(int(carrying.n), 64, int(carrying.start)))
     return DiscretePolicy.create(
         num_actions, encoder,
-        lambda d, z, n: DenseDecoder(d, z, n, (64, 64)), latent_dim=1,
+        partial(DenseDecoder, (64, 64)), gamma=gamma, latent_dim=1,
     )

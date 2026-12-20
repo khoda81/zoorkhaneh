@@ -28,16 +28,14 @@ def init(policy, optimizer: optax.GradientTransformation, rng_key: jax.Array) ->
 
 def compile_updates(
     policy, optimizer: optax.GradientTransformation,
-    gamma: float, batch_size: int, chunk_size: int, temporal_size: int = 1,
+    batch_size: int, chunk_size: int, temporal_size: int = 1,
     *, sample=replay.sample,
 ) -> Update:
     """Keep replay resident; fuse sampling, gradients and optimizer into a scan."""
-    def objective(params, batch, rng_key):
-        return policy.loss(params, batch, rng_key, gamma)
 
     @jax.jit
     def optimize(state: State, batch, sub):
-        loss, grads = jax.value_and_grad(objective)(state.params, batch, sub)
+        loss, grads = jax.value_and_grad(policy.loss)(state.params, batch, sub)
         updates, opt = optimizer.update(grads, state.optimizer, state.params)
         params = optax.apply_updates(state.params, updates)
         return state._replace(params=params, optimizer=opt), (loss, optax.global_norm(grads))

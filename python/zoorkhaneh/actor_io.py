@@ -10,13 +10,27 @@ from pydantic import NonNegativeInt
 from . import archive
 from .collectors.gymnasium import ActorSnapshot
 from .config import Probability
-from .model import ModelSpec
+from .model import ModelSpec, actor_environment
 
 
 class ActorFile(NamedTuple):
     env: str
     model: ModelSpec
     snapshot: ActorSnapshot
+
+    def build(self):
+        return self.model.build(gamma=self.snapshot.gamma)
+
+    def validate_refresh(self, new: "ActorFile", env_override: str | None) -> None:
+        """Compiled inference can adopt new weights only for the same policy."""
+        if new.model != self.model:
+            raise ValueError("policy architecture changed, restart required")
+        if new.snapshot.gamma != self.snapshot.gamma:
+            raise ValueError("policy discount changed, restart required")
+        if new.env != self.env:
+            if env_override is None:
+                raise ValueError("policy environment changed, restart required")
+            actor_environment(new.env, env_override)
 
 
 class PolicyMetadata(archive.Metadata):
@@ -44,10 +58,10 @@ def save(path, env: str, model: ModelSpec, snapshot: ActorSnapshot) -> None:
 
 
 @lru_cache(maxsize=16)
-def _layout(model: ModelSpec, cpu: jax.Device):
+def _layout(model: ModelSpec, gamma: float, cpu: jax.Device):
     # Reloading a snapshot need not execute random network initialization.
     with jax.default_device(cpu):
-        return jax.eval_shape(model.build().init, jax.random.key(0))
+        return jax.eval_shape(model.build(gamma=gamma).init, jax.random.key(0))
 
 
 def load(path, cpu: jax.Device) -> ActorFile:
@@ -55,7 +69,7 @@ def load(path, cpu: jax.Device) -> ActorFile:
 
     def templates(metadata):
         metadata.model.verify_source()
-        return {"policy": _layout(metadata.model, cpu)}
+        return {"policy": _layout(metadata.model, metadata.gamma, cpu)}
 
     meta, arrays = archive.read(path, PolicyMetadata, templates, cpu)
     return ActorFile(

@@ -37,7 +37,7 @@ def player():
     snapshot = ActorFile(
         "CartPole-v1",
         spec,
-        ActorSnapshot(3, spec.build().init(jax.random.key(42)), 0.9),
+        ActorSnapshot(3, spec.build(gamma=.9).init(jax.random.key(42)), 0.9),
     )
     actor = Actor(snapshot, jax.devices("cpu")[0], 4, obs, LatentMode.STEP)
 

@@ -14,15 +14,15 @@ def test_atomic_actor_snapshot_roundtrip(tmp_path, module, obs_dim):
     model = ModelSpec.from_space("zoorkhaneh.models." + module, space, 5)
     with jax.default_device(cpu):
         for version in (0, 42):
-            actor = model.build().init(jax.random.key(version))
-            path = tmp_path / "actor.npz"
             gamma = 0.0 if version == 0 else 0.99
+            actor = model.build(gamma=gamma).init(jax.random.key(version))
+            path = tmp_path / "actor.npz"
             actor_io.save(path, "example-v0", model, collector.ActorSnapshot(version, actor, gamma))
             loaded = actor_io.load(path, cpu)
             assert loaded.env == "example-v0"
             assert loaded.model == model
             assert loaded.snapshot.version == version
-            assert loaded.snapshot.gamma == gamma
+            assert loaded.build().gamma == loaded.snapshot.gamma == gamma
             for actual, expected in zip(jax.tree.leaves(loaded.snapshot.actor), jax.tree.leaves(actor)):
                 np.testing.assert_array_equal(actual, expected)
     assert list(tmp_path.iterdir()) == [path]
@@ -50,7 +50,7 @@ def test_box_metadata_roundtrip():
     assert restored == spec
     assert hash(restored) == hash(spec)
     assert restored.observation_space() == space
-    assert restored.build().encoder.embed_dim == 3
+    assert restored.build(gamma=.99).encoder.embed_dim == 3
     integer = gym.spaces.Box(0, 255, (2, 2), dtype=np.uint8)
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", integer, 2)
     assert spec.observation_space() == integer
@@ -64,13 +64,14 @@ def test_model_factory_receives_observation_space(monkeypatch):
     from zoorkhaneh.models.mlp import make_policy
 
     space = gym.spaces.Box(-1, 2, (4,), dtype=np.float32)
-    def factory(observation_space, num_actions):
+    def factory(observation_space, num_actions, *, gamma):
         assert observation_space is space
-        return make_policy(observation_space, num_actions)
+        assert num_actions == 2
+        return make_policy(observation_space, num_actions, gamma=gamma)
 
     monkeypatch.setattr(model, "import_module", lambda _: SimpleNamespace(make_policy=factory))
     spec = ModelSpec.from_space("example_model", space, 2)
-    assert spec.build(space).num_actions == 2
+    assert spec.build(space, gamma=.7).gamma == .7
 
 
 def test_download_uses_existing_snapshot_format(monkeypatch):
@@ -80,7 +81,7 @@ def test_download_uses_existing_snapshot_format(monkeypatch):
     cpu = jax.devices("cpu")[0]
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
     with jax.default_device(cpu):
-        params = spec.build().init(jax.random.key(42))
+        params = spec.build(gamma=.99).init(jax.random.key(42))
     payload = actor_io.dumps("CartPole-v1", spec, collector.ActorSnapshot(17, params, 0.99))
 
     def open_url(url, *, timeout):
@@ -108,7 +109,7 @@ def test_structured_actor_metadata_and_environment_override():
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", space, 2)
     cpu = jax.devices("cpu")[0]
     with jax.default_device(cpu):
-        policy = spec.build()
+        policy = spec.build(gamma=.99)
         params = policy.init(jax.random.key(42))
         loaded = actor_io.loads(actor_io.dumps("original-v0", spec,
                                collector.ActorSnapshot(17, params, 0.99)), cpu)
@@ -118,7 +119,7 @@ def test_structured_actor_metadata_and_environment_override():
         obs = codec.normalize(space.sample())
         z = np.array([0.75], np.float32)
         np.testing.assert_array_equal(
-            loaded.model.build().action_values(loaded.snapshot.actor, obs, z),
+            loaded.build().action_values(loaded.snapshot.actor, obs, z),
             policy.action_values(params, obs, z),
         )
         with pytest.warns(UserWarning, match="overriding actor environment"):
@@ -133,7 +134,7 @@ def test_reject_incomplete_or_incompatible_archives(tmp_path):
 
     cpu = jax.devices("cpu")[0]
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
-    params = spec.build().init(jax.random.key(42))
+    params = spec.build(gamma=.99).init(jax.random.key(42))
     path = tmp_path / "policy.npz"
     actor_io.save(path, "example", spec, collector.ActorSnapshot(0, params, 0.99))
     with np.load(path, allow_pickle=False) as archive:
@@ -158,3 +159,16 @@ def test_reject_incomplete_or_incompatible_archives(tmp_path):
         np.savez(path, **bad)
         with pytest.raises(ValueError):
             actor_io.load(path, cpu)
+
+
+def test_refresh_requires_compatible_model_and_environment():
+    spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
+    current = actor_io.ActorFile("original", spec, collector.ActorSnapshot(0, (), 0.8))
+    other = ModelSpec.from_space(spec.module, spec.observation_space(), 3)
+    with pytest.raises(ValueError, match="architecture changed"):
+        current.validate_refresh(current._replace(model=other), None)
+    renamed = current._replace(env="renamed")
+    with pytest.raises(ValueError, match="environment changed"):
+        current.validate_refresh(renamed, None)
+    with pytest.warns(UserWarning, match="overriding actor environment"):
+        current.validate_refresh(renamed, "original")

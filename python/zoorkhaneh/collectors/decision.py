@@ -31,7 +31,7 @@ class Actor:
     """Only stepping or selecting a sampling mode advances the random stream."""
 
     def __init__(self, snapshot, device, seed, obs, mode: LatentMode):
-        policy = snapshot.model.build()
+        policy = snapshot.build()
         self._evaluate = jax.jit(policy.action_values)
         self._batch = jax.jit(jax.vmap(policy.action_values, in_axes=(None, 0, None)))
         self._sample = jax.jit(lambda key: policy.sample_latents(key, (), np.float32))

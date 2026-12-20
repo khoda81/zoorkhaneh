@@ -15,7 +15,7 @@ def snapshot():
     return ActorFile(
         "CartPole-v1",
         spec,
-        ActorSnapshot(2, spec.build().init(jax.random.key(42)), 0.99),
+        ActorSnapshot(2, spec.build(gamma=.99).init(jax.random.key(42)), 0.99),
     )
 
 
@@ -39,7 +39,7 @@ def test_sampling_boundaries_and_pinning(snapshot):
     assert actor.z == (-0.5,)
     np.testing.assert_allclose(
         actor.prediction[0],
-        snapshot.model.build().action_values(
+        snapshot.build().action_values(
             snapshot.snapshot.actor, x, np.array([-0.5], np.float32)
         ),
         atol=1e-6,
@@ -57,16 +57,11 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
     old = actor.z
     agent = int(actor.prediction[0].argmax())
     action = 1 - agent
-    expected = snapshot.model.build().residual(
-        snapshot.snapshot.actor,
-        x,
-        action,
-        -1.0,
-        not terminated,
-        y,
-        np.array(old, np.float32),
-        0.9,
-    )
+    policy = snapshot.build()
+    z = np.array(old, np.float32)
+    q = policy.action_values(snapshot.snapshot.actor, x, z)[action]
+    successor = policy.action_values(snapshot.snapshot.actor, y, z)
+    expected = -1.0 + policy.gamma * (0 if terminated else successor.max()) - q
     choice = actor.choose(action)
     assert choice == Choice(agent, action)
     move = actor.finish(choice, y, terminated, truncated)
@@ -74,7 +69,7 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
         actor.reset(x)
     assert actor.z != old
     assert move.agent == agent
-    assert -1.0 + 0.9 * move.bootstrap - move.q == pytest.approx(
+    assert -1.0 + policy.gamma * move.bootstrap - move.q == pytest.approx(
         float(expected), abs=1e-6
     )
 

@@ -76,16 +76,7 @@ class PolicySource:
             else:
                 new = self._load()
             if new is not None:
-                if new.model != self._latest.model:
-                    raise ValueError("policy architecture changed, restart player")
-                if new.env != self._latest.env:
-                    if self._env_override is None:
-                        raise ValueError("policy environment changed, restart player")
-                    from zoorkhaneh.model import actor_environment
-
-                    actor_environment(new.env, self._env_override)
-                if new.snapshot.gamma != self._latest.snapshot.gamma:
-                    raise ValueError("policy discount changed, restart player")
+                self._latest.validate_refresh(new, self._env_override)
                 self._latest = new
                 self._accepted_stamp = stamp
             if self._last_error is not None:

@@ -19,9 +19,9 @@ from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
 class Encoder(IdentityEncoder):
     pass
 
-def make_policy(observation_space, num_actions):
+def make_policy(observation_space, num_actions, *, gamma):
     return DiscretePolicy.create(num_actions, Encoder(observation_space.shape),
-        lambda e, z, a: DenseDecoder(e, z, a, (8,)), latent_dim=1)
+        lambda d, a: DenseDecoder((8,), d, a), gamma=gamma, latent_dim=1)
 '''
 
 
@@ -34,7 +34,7 @@ def test_direct_file_roundtrip_and_hash_even_with_cached_layout(tmp_path, monkey
     assert spec.module == str(path.resolve())
     assert spec.source_sha256 == sha256(path.read_bytes()).hexdigest()
     assert spec == ModelSpec.from_dict(json.loads(json.dumps(asdict(spec))))
-    policy = spec.build()
+    policy = spec.build(gamma=.99)
     params = policy.init(jax.random.key(0))
     payload = actor_io.dumps('example-v0', spec, ActorSnapshot(2, params, 0.99))
     # Consumers need not start from the trainer's cwd or put the file on sys.path.
@@ -44,17 +44,17 @@ def test_direct_file_roundtrip_and_hash_even_with_cached_layout(tmp_path, monkey
     cpu = jax.devices('cpu')[0]
     restored = actor_io.loads(payload, cpu)
     assert restored.model == spec
-    assert type(restored.model.build().encoder).__name__ == 'Encoder'
+    assert type(restored.build().encoder).__name__ == 'Encoder'
     x = np.zeros(4, np.float32)
     z = np.array([0.75], np.float32)
     np.testing.assert_array_equal(
-        restored.model.build().action_values(restored.snapshot.actor, x, z),
+        restored.build().action_values(restored.snapshot.actor, x, z),
         policy.action_values(jax.device_put(params, cpu), x, z),
     )
     # Even same-shape architectural edits must be detected on refresh.
     path.write_text(SOURCE.replace('latent_dim=1', 'latent_dim=1 + 0'))
     with pytest.raises(ValueError, match='source hash mismatch'):
-        spec.build()
+        spec.build(gamma=.99)
     with pytest.raises(ValueError, match='source hash mismatch'):
         actor_io.loads(payload, cpu)
     path.unlink()

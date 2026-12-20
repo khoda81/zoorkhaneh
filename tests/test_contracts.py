@@ -38,31 +38,34 @@ def test_action_space_contract(space):
 def test_model_factory_return_contract(monkeypatch):
     space = gym.spaces.Box(-1, 1, (4,))
     spec = model.ModelSpec.from_space("example", space, 2)
-    for result in (None, make_policy(space, 3)):
+    for result, error, message in (
+        (None, TypeError, "DiscretePolicy"),
+        (make_policy(space, 3, gamma=0.99), ValueError, "one value per action"),
+        (make_policy(space, 2, gamma=0.5), ValueError, "gamma"),
+    ):
         monkeypatch.setattr(
-            model, "import_module",
-            lambda _, result=result: SimpleNamespace(make_policy=lambda *_: result),
+            model,
+            "import_module",
+            lambda _, result=result: SimpleNamespace(
+                make_policy=lambda *_, gamma: result
+            ),
         )
-        with pytest.raises(AssertionError):
-            spec.build(space)
+        with pytest.raises(error, match=message):
+            spec.build(space, gamma=0.99)
 
 
-def test_model_rejects_wrong_action_value_shape(monkeypatch):
-    from dataclasses import replace
-
-    space = gym.spaces.Box(-1, 1, (4,))
-    spec = model.ModelSpec.from_space("example", space, 2)
-    policy = replace(make_policy(space, 2), decoder=make_policy(space, 3).decoder)
-    monkeypatch.setattr(model, "import_module",
-                        lambda _: SimpleNamespace(make_policy=lambda *_: policy))
-    with pytest.raises(ValueError, match="one value per action"):
-        spec.build()
+@pytest.mark.parametrize("gamma", [-0.01, 1.01, float("nan")])
+def test_policy_rejects_invalid_gamma(gamma):
+    with pytest.raises(ValueError, match="gamma"):
+        make_policy(gym.spaces.Box(-1, 1, (4,)), 2, gamma=gamma)
 
 
 def test_model_rejects_mismatched_observation_space():
-    spec = model.ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
+    spec = model.ModelSpec.from_space(
+        "zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2
+    )
     with pytest.raises(ValueError, match="observation space"):
-        spec.build(gym.spaces.Box(-1, 1, (3,)))
+        spec.build(gym.spaces.Box(-1, 1, (3,)), gamma=.99)
 
 
 @pytest.mark.parametrize("layer", [
@@ -84,10 +87,13 @@ def test_bundled_parameters_are_float32_with_x64_enabled(layer):
 def test_dense_decoder_composes_all_layers(hidden):
     decoder = DenseDecoder(hidden, 2, 1)
     params = decoder.init(jax.random.key(42))
-    features = jnp.array([1., -2.])
+    features = jnp.array([1.0, -2.0])
     expected = features
     if hidden:
         (w1, b1), (w2, b2), _ = params
         expected = jax.nn.silu(jax.nn.silu(features @ w1 + b1) @ w2 + b2)
     weights, bias = params[-1]
-    np.testing.assert_allclose(decoder.apply(params, features), expected @ weights + bias)
+    np.testing.assert_allclose(
+        decoder.apply(params, features[:1], features[1:], gamma=0.9),
+        expected @ weights + bias,
+    )

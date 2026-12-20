@@ -11,7 +11,7 @@ from zoorkhaneh import actor_io
 
 
 def evaluate(file, episodes=100):
-    policy = file.model.build()
+    policy = file.build()
     actor = file.snapshot.actor
     sample = jax.jit(policy.sample_batch)
     envs = [gym.make("CartPole-v1") for _ in range(episodes)]

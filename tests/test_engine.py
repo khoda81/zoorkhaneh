@@ -32,13 +32,13 @@ def make_engine(mutable=False):
     spec = ModelSpec.from_space(
         "zoorkhaneh.models.mlp", gym.spaces.Box(-np.inf, np.inf, (4,)), 2
     )
-    definition = spec.build()
+    definition = spec.build(gamma=.99)
     optimizer = optax.adam(.003)
     state = learner.init(definition, optimizer, jax.random.key(42))
     memory = HeadReplay.empty(10, spec.storage_spec(), (), jnp.int32,
                               seed=42, device=state.key.device, mutable=mutable)
     return Trainer(Policy(spec, definition, state.params), optimizer, state.optimizer,
-                   memory, state.key, gamma=.99, batch_size=8, temporal_size=3)
+                   memory, state.key, batch_size=8, temporal_size=3)
 
 
 @pytest.mark.parametrize("mutable", [False, True])
@@ -51,7 +51,7 @@ def test_engine_matches_functional_update_and_restarts(mutable):
     storage = engine.replay.snapshot()
     state = engine.state
     reference = learner.compile_updates(
-        engine.policy.definition, engine.optimizer, .99, 8, 2, 3,
+        engine.policy.definition, engine.optimizer, 8, 2, 3,
     )
     want_state, want_metrics = reference(state, storage)
     actual_state, actual_metrics = engine.update(2)

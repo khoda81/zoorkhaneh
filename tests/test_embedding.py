@@ -27,7 +27,7 @@ def trainer_args(tmp_path):
     )
     actor = tmp_path / "input.npz"
     with jax.default_device(cpu):
-        params = spec.build().init(jax.random.key(42))
+        params = spec.build(gamma=.99).init(jax.random.key(42))
     actor_io.save(actor, "example-v0", spec, ActorSnapshot(9, params, 0.99))
     return [
         "--capacity", "8", "--batch-size", "8", "--temporal-size", "2",
@@ -41,10 +41,16 @@ def test_native_trainer_reports_applied_config(trainer_args):
     engine, env_id, config = create_trainer(trainer_args)
     assert env_id == "example-v0"
     assert config.lr == .003 and config.optimizer == "adam"
-    assert config.gamma == engine.gamma == .99
+    assert config.gamma == engine.policy.definition.gamma == .99
     assert config.batch_size == engine.batch_size == 8
     assert config.temporal_size == engine.temporal_size == 2
     assert config.capacity == engine.replay.capacity == 8
+
+
+def test_new_run_can_reuse_actor_weights_with_a_new_discount(trainer_args):
+    trainer_args[trainer_args.index("--gamma") + 1] = "0.5"
+    engine, _, _ = create_trainer(trainer_args)
+    assert engine.policy.definition.gamma == 0.5
 
 
 def test_missing_seed_is_resolved_once(trainer_args, monkeypatch, capsys):
@@ -209,7 +215,7 @@ def test_native_io_policy_and_experience(trainer_args):
     address = io.experience_address()
     worker = PolicyWorker(
         io, (0, engine.policy.params),
-        lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, engine.gamma)),
+        lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, engine.policy.definition.gamma)),
         native.PolicyBytes,
     )
     worker.start()

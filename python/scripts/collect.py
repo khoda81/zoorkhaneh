@@ -123,16 +123,13 @@ def main():
             deadline = monotonic() + args.refresh_seconds
         elif deadline <= monotonic():
             new = download(args.policy_url, cpu)
-            if (args.env is None and new.env != current.env) or spec != new.model:
-                raise ValueError("trainer changed environment or model; restart collector")
-            if args.env is not None and new.env != current.env:
-                actor_environment(new.env, args.env)
+            current.validate_refresh(new, args.env)
             current = new
             deadline = monotonic() + args.refresh_seconds
         return current.snapshot
 
     with jax.default_device(cpu), ExitStack() as stack:
-        policy = spec.build()
+        policy = current.build()
         envs, streams = [], []
         for _ in range(args.envs):
             env = gym.make(env_id)

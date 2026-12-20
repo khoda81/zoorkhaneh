@@ -108,6 +108,7 @@ def test_policy_file_cache_retains_failure_until_compatible_refresh(tmp_path):
     from types import SimpleNamespace
 
     from scripts.play import PolicySource
+    from zoorkhaneh.actor_io import ActorFile
 
     valid_source = True
 
@@ -118,8 +119,7 @@ def test_policy_file_cache_retains_failure_until_compatible_refresh(tmp_path):
     model = SimpleNamespace(verify_source=verify_source)
 
     def policy(version, gamma):
-        return SimpleNamespace(model=model, env="CartPole-v1",
-                               snapshot=SimpleNamespace(version=version, gamma=gamma))
+        return ActorFile("CartPole-v1", model, SimpleNamespace(version=version, gamma=gamma))
 
     initial = policy(1, .99)
     incompatible = policy(2, .5)

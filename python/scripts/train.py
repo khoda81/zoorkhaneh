@@ -131,7 +131,6 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
                 spec.validate_environment(env)
             finally:
                 env.close()
-        definition = spec.build()
         params = jax.device_put(source.snapshot.actor, device)
     else:
         env_id = initialization.env
@@ -143,10 +142,10 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
             spec = ModelSpec.from_space(initialization.model, env.observation_space, int(env.action_space.n))
         finally:
             env.close()
-        definition = spec.build()
     if isinstance(args, DaemonConfig):
         args.validate_model_source(spec)
 
+    definition = spec.build(gamma=args.gamma)
     observation_spec = spec.storage_spec()
     # Reject unsupported wire dtypes/shapes before opening the server.
     ObservationCodec(observation_spec).header(spec.num_actions)
@@ -164,7 +163,7 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
         trainer = Trainer(
             Policy(spec, definition, state.params), optimizer, state.optimizer,
             memory, state.key,
-            gamma=args.gamma, batch_size=args.batch_size, temporal_size=args.temporal_size,
+            batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
     return trainer, env_id, args
 
@@ -180,12 +179,13 @@ def main() -> None:
     from zoorkhaneh.observation import ObservationCodec
 
     spec = trainer.policy.spec
+    gamma = trainer.policy.definition.gamma
     io = None
     try:
         io = native.Io(config.uri, config.database, config.experience_addr, config.policy_addr,
                        ObservationCodec(spec.storage_spec()).schema, spec.num_actions, trainer.replay.capacity)
         run(trainer, io, config,
-            lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, config.gamma)),
+            lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, gamma)),
             native.PolicyBytes)
         # The scheduler only returns after a requested, orderly shutdown.
         io.close()

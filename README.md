@@ -22,8 +22,8 @@ and two 256-wide dense layers. The MLP uses two 64-wide dense layers.
 Both use one Gaussian latent explicitly, defined in their model modules.
 The learner evaluates T+1 observations for T one-step residuals,
 masking invalid edges and suppressing bootstrap at termination.
-Loss is averaged over all candidate edges, including zero contributions
-from invalid ones. Undiscounted training is allowed, but zero-reward cycles
+Loss is averaged over valid edges. An empty sample advances the random
+stream and update counter while preserving weights and optimizer state. Undiscounted training is allowed, but zero-reward cycles
 can admit suboptimal zero-residual solutions.
 
 ## Module structure
@@ -34,7 +34,7 @@ learning implementation, and `scripts/` contains executable entry points. Existi
 - algorithms/discrete.py: single-example encoder/decoder contracts, action
   selection, latent sampling, and residual loss. Parameters are explicit pytrees.
 - models/: example Python model definitions, independently replaceable.
-  Supply any importable module with make_policy(observation_space, num_actions).
+  Supply any importable module with `make_policy(observation_space, num_actions, *, gamma)`.
 - engine/learner.py: compiled update chunks, gradients and optimizer state.
 - collectors/gymnasium.py: shared action coordinates and actor snapshots.
 - collectors/stream.py: experience transport.
@@ -56,9 +56,11 @@ Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in
 
 ## Model modules
 
-A model module exports make_policy(observation_space, num_actions) returning a DiscretePolicy, e.g.:
+A model module exports `make_policy(observation_space, num_actions, *, gamma)` returning a `DiscretePolicy`.
 
 ```python
+from functools import partial
+
 import gymnasium as gym
 from typeguard import typechecked
 
@@ -66,10 +68,11 @@ from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.models.layers import IdentityEncoder, DenseDecoder
 
 @typechecked
-def make_policy(observation_space: gym.spaces.Box, num_actions: int) -> DiscretePolicy:
+def make_policy(observation_space: gym.spaces.Box, num_actions: int, *, gamma: float) -> DiscretePolicy:
     return DiscretePolicy.create(
         num_actions, IdentityEncoder(observation_space.shape),
-        lambda embed_dim, latent_dim, n: DenseDecoder(embed_dim, latent_dim, n, (128, 128)),
+        partial(DenseDecoder, (128, 128)),
+        gamma=gamma,
         latent_dim=1,
     )
 ```
@@ -93,7 +96,18 @@ experience protocol or scheduler. The player and collector use the actor
 environment by default; `--env` overrides it with a warning and a space check.
 Loading an actor in the trainer likewise accepts `--initialization.env` as
 an optional override.
-Encoder and decoder each implement init(rng_key) and apply(params, ...).
+
+The policy owns the discount. Build a model with `spec.build(gamma=...)` or
+use `actor_file.build()` for inference with its saved discount. Starting a new
+training run from actor weights uses the new run's `--gamma`. Resuming a
+checkpoint requires a match.
+
+Encoders and decoders implement `init(rng_key)`. The encoder applies
+`apply(params, obs)`. The decoder factory receives the total input width and
+action count. Its result exposes `input_dim` and
+`apply(params, embedding, latent, *, gamma)`. The latent width is
+`decoder.input_dim - encoder.embed_dim`. Keeping the two inputs separate
+lets the Bellman table share its solve across observations with one latent.
 Single-example inputs use their natural shapes; batching is composed with
 jax.vmap. Do not mutate the policy definition while compiled operations
 use it. Keep model modules stable for snapshot compatibility.
@@ -102,7 +116,7 @@ Custom standalone Python files can be passed directly:
 
     --initialization.model ./experiments/my_model.py
 
-The file exports the same `make_policy(observation_space, num_actions)` factory.
+The file exports the same `make_policy(observation_space, num_actions, *, gamma)` factory.
 The launcher resolves its absolute path and records the SHA-256 of its source in
 the actor. Play, collect, and actor loading automatically resolve and verify that
 file, including on subsequent policy refreshes. The file must exist at the same
@@ -349,7 +363,7 @@ synchronization in the update loop. Only the Python scheduler owns mutable
 trainer and replay state.
 
 The engine imports no bundled algorithms or model factories. A custom algorithm
-only needs `init(key)` and `loss(params, batch, key, gamma)`, with arbitrary
+only needs `init(key)` and `loss(params, batch, key)`, with arbitrary
 JAX parameter pytrees and the shared temporal experience contract. The engine uses those methods directly, without a base class or protocol.
 The native CLI's model factory validates the concrete DiscretePolicy.
 The current learner remains scalar-loss/Optax based; algorithms requiring other

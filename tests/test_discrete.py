@@ -12,7 +12,7 @@ from zoorkhaneh.models.layers import CNNEncoder, DenseDecoder, IdentityEncoder
 def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
     encoder = CNNEncoder((obs_dim,), (16, 32, 64)) if cnn else IdentityEncoder((obs_dim,))
     policy = DiscretePolicy.create(
-        3, encoder, lambda e, d, n: DenseDecoder(e, d, n, (8, 8)), latent_dim
+        3, encoder, lambda d, n: DenseDecoder((8, 8), d, n), gamma=.99, latent_dim=latent_dim
     )
     params = policy.init(jax.random.key(0))
     obs = jax.random.normal(jax.random.key(1), (2, obs_dim))
@@ -30,7 +30,7 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
         return jnp.mean((batch.reward[:, 0] + .99 * jnp.where(batch.bootstrap[:, 0], next_values.max(-1), 0.)
                          - values[jnp.arange(2), batch.act[:, 0]])**2)
 
-    actual, grads = jax.jit(jax.value_and_grad(lambda p: policy.loss(p, batch, key, .99)))(params)
+    actual, grads = jax.jit(jax.value_and_grad(lambda p: policy.loss(p, batch, key)))(params)
     expected, ref_grads = jax.value_and_grad(reference)(params)
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
     for a, b in zip(jax.tree.leaves(grads), jax.tree.leaves(ref_grads)):
@@ -44,16 +44,24 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
 
 @pytest.mark.parametrize("num_actions,obs_shape,latent_dim", [(0, (4,), 1), (2, (0,), 1), (2, (4,), -1)])
 def test_invalid_policy_dimensions(num_actions, obs_shape, latent_dim):
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError):
         DiscretePolicy.create(
             num_actions, IdentityEncoder(obs_shape),
-            lambda e, d, n: DenseDecoder(e, d, n, (8, 8)), latent_dim,
+            lambda d, n: DenseDecoder((8, 8), d, n), gamma=.99, latent_dim=latent_dim,
+        )
+
+
+def test_decoder_cannot_silently_change_latent_width():
+    with pytest.raises(ValueError, match="input dimension"):
+        DiscretePolicy.create(
+            2, IdentityEncoder((4,)), lambda d, n: DenseDecoder((), d + 1, n),
+            gamma=1.0, latent_dim=0,
         )
 
 
 def test_temporal_gradient_matches_individual_masked_residuals():
     policy = DiscretePolicy.create(
-        3, IdentityEncoder((4,)), lambda e, d, n: DenseDecoder(e, d, n, (8, 8))
+        3, IdentityEncoder((4,)), lambda d, n: DenseDecoder((8, 8), d, n), gamma=.99, latent_dim=1
     )
     params = policy.init(jax.random.key(0))
     key = jax.random.key(1)
@@ -66,20 +74,21 @@ def test_temporal_gradient_matches_individual_masked_residuals():
     latents = policy.sample_latents(key, (2,), obs.dtype)
 
     def reference(p):
-        terms = [
-            policy.residual(p, obs[b, t], batch.act[b, t], batch.reward[b, t],
-                            batch.bootstrap[b, t], obs[b, t + 1], latents[b], .99)**2
-            for b, t in [(0, 0), (0, 1), (0, 3), (1, 0), (1, 1), (1, 2)]
-        ]
+        terms = []
+        for b, t in [(0, 0), (0, 1), (0, 3), (1, 0), (1, 1), (1, 2)]:
+            q = policy.action_values(p, obs[b, t], latents[b])
+            successor = policy.action_values(p, obs[b, t + 1], latents[b])
+            target = batch.reward[b, t] + .99 * batch.bootstrap[b, t] * successor.max()
+            terms.append((target - q[batch.act[b, t]]) ** 2)
         return sum(terms) / len(terms)
 
-    loss, grad = jax.jit(jax.value_and_grad(lambda p: policy.loss(p, batch, key, .99)))(params)
+    loss, grad = jax.jit(jax.value_and_grad(lambda p: policy.loss(p, batch, key)))(params)
     want, want_grad = jax.value_and_grad(reference)(params)
     np.testing.assert_allclose(loss, want, rtol=1e-5, atol=1e-6)
     for a, b in zip(jax.tree.leaves(grad), jax.tree.leaves(want_grad)):
         np.testing.assert_allclose(a, b, rtol=1e-4, atol=1e-6)
 
     empty = batch._replace(edge=jnp.zeros_like(batch.edge))
-    loss, grad = jax.value_and_grad(lambda p: policy.loss(p, empty, key, .99))(params)
+    loss, grad = jax.value_and_grad(lambda p: policy.loss(p, empty, key))(params)
     assert loss == 0
     assert all(np.all(np.asarray(x) == 0) for x in jax.tree.leaves(grad))
