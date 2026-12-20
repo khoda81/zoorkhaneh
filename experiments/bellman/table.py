@@ -10,6 +10,7 @@ from jax import lax, random
 from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
 
+# TODO: Rank should not be a fixed global integer...
 RANK = 16
 
 
@@ -86,7 +87,8 @@ def solve(p, slopes, alpha, action, terminal, gamma):
     return q, beta.T @ q[rows, action]
 
 
-# TODO: Use the zoorkhaneh replay buffer instead of a fixed pool
+# TODO: Give the decoder its own continuously updated replay buffer, separate
+# from trainer replay. Its insertion rule can also freeze the current contents.
 @dataclass(frozen=True, eq=False)
 class TableDecoder:
     query: DenseDecoder

@@ -52,7 +52,7 @@ pub fn report_state(
     ctx: &ReducerContext,
     target_updates: u64,
     lr: f64,
-    // TODO: gamma should probably use a different representation with more precision near 1 and no valid representation outside 0..=1
+    // TODO: Report p = 1 - gamma directly when the policy switches to p.
     gamma: f64,
     batch_size: u64,
     temporal_size: u64,

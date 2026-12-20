@@ -124,5 +124,7 @@ class DiscretePolicy:
         action = jnp.where(valid, batch.act, 0)
         source = jnp.take_along_axis(values[:, :-1], action[..., None], axis=-1)[..., 0]
         target = jnp.where(batch.bootstrap, values[:, 1:].max(-1), 0.0)
+        # TODO: Store p = 1 - gamma directly. To retain precision near p = 0,
+        # differentiate delta = (v - q) + (r - p * v) without reconstructing gamma.
         residual = jnp.where(valid, batch.reward + self.gamma * target - source, 0.0)
         return jnp.square(residual).sum() / jnp.maximum(valid.sum(), 1)
