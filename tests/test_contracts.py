@@ -68,7 +68,7 @@ def test_model_rejects_mismatched_observation_space():
 @pytest.mark.parametrize("layer", [
     SumEncoder(((4,),), 8),
     CNNEncoder((8, 8), (4,)),
-    DenseDecoder(4, 1, 2, (8,)),
+    DenseDecoder((8,), 5, 2),
 ])
 def test_bundled_parameters_are_float32_with_x64_enabled(layer):
     previous = jax.config.x64_enabled
@@ -78,3 +78,16 @@ def test_bundled_parameters_are_float32_with_x64_enabled(layer):
     finally:
         jax.config.update("jax_enable_x64", previous)
     assert all(leaf.dtype == jnp.float32 for leaf in jax.tree.leaves(params))
+
+
+@pytest.mark.parametrize("hidden", [(), (2, 2)])
+def test_dense_decoder_composes_all_layers(hidden):
+    decoder = DenseDecoder(hidden, 2, 1)
+    params = decoder.init(jax.random.key(42))
+    features = jnp.array([1., -2.])
+    expected = features
+    if hidden:
+        (w1, b1), (w2, b2), _ = params
+        expected = jax.nn.silu(jax.nn.silu(features @ w1 + b1) @ w2 + b2)
+    weights, bias = params[-1]
+    np.testing.assert_allclose(decoder.apply(params, features), expected @ weights + bias)
