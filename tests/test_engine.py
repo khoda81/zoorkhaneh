@@ -6,7 +6,7 @@ import optax
 import pytest
 from zoorkhaneh.engine import learner, replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
-from zoorkhaneh.engine.trainer import Policy, Trainer
+from zoorkhaneh.engine.trainer import Trainer
 from zoorkhaneh.experience import Message, Transition
 from zoorkhaneh.model import ModelSpec
 
@@ -32,13 +32,13 @@ def make_engine(mutable=False):
     spec = ModelSpec.from_space(
         "zoorkhaneh.models.mlp", gym.spaces.Box(-np.inf, np.inf, (4,)), 2
     )
-    definition = spec.build(p=.01)
+    init_key, key = jax.random.split(jax.random.key(42))
+    policy = spec.build(init_key, p=.01)
     optimizer = optax.adam(.003)
-    state = learner.init(definition, optimizer, jax.random.key(42))
+    state = learner.State(policy, optimizer.init(policy), key)
     memory = HeadReplay.empty(10, spec.storage_spec(), (), jnp.int32,
                               seed=42, device=state.key.device, mutable=mutable)
-    return Trainer(Policy(spec, definition, state.params), optimizer, state.optimizer,
-                   memory, state.key, batch_size=8, temporal_size=3)
+    return Trainer(spec, state, optimizer, memory, batch_size=8, temporal_size=3)
 
 
 @pytest.mark.parametrize("mutable", [False, True])
@@ -51,13 +51,13 @@ def test_engine_matches_functional_update_and_restarts(mutable):
     storage = engine.replay.snapshot()
     state = engine.state
     reference = learner.compile_updates(
-        engine.policy.definition, engine.optimizer, 8, 2, 3,
+        engine.optimizer, 8, 2, 3,
     )
     want_state, want_metrics = reference(state, storage)
     actual_state, actual_metrics = engine.update(2)
     assert_tree_equal(actual_state, want_state)
     assert_tree_equal(actual_metrics, want_metrics)
-    assert_tree_equal(engine.policy.params, want_state.params)
+    assert_tree_equal(engine.state.policy, want_state.policy)
     # Restore a consistent policy/optimizer/key without altering replay.
     engine.restore_policy(initial)
     assert_tree_equal(engine.state, state)
@@ -70,7 +70,7 @@ def test_engine_matches_functional_update_and_restarts(mutable):
     inference = engine.policy_snapshot()
     assert inference.optimization is None
     engine.restore_policy(inference)
-    assert_tree_equal(engine.optimizer_state, engine.optimizer.init(inference.params))
+    assert_tree_equal(engine.state.optimizer, engine.optimizer.init(inference.policy))
     assert_tree_equal(engine.state.key, key)
     with pytest.raises(ValueError, match="positive"):
         engine.update(0)
@@ -99,7 +99,7 @@ def test_empty_sample_preserves_model_and_optimizer_but_advances_counter(mutable
 
     engine.replay.sample_from = empty_sample
     after, metrics = jax.block_until_ready(engine.update(3))
-    assert_tree_equal(before.params, after.params)
+    assert_tree_equal(before.policy, after.policy)
     assert_tree_equal(before.optimizer, after.optimizer)
     assert engine.updates == count + 3
     expected_key = before.key

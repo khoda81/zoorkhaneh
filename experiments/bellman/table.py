@@ -1,6 +1,7 @@
 """CartPole tied replay table. The indexed context is fixed across actor snapshots."""
 
-from dataclasses import dataclass
+from functools import cache
+from typing import NamedTuple
 
 import gymnasium as gym
 import jax
@@ -14,6 +15,7 @@ from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
 RANK = 16
 
 
+@cache
 def context():
     """Complete unit-reward episodes. Source i bootstraps at i+1 unless terminal."""
     rng = np.random.default_rng(42)
@@ -89,43 +91,35 @@ def solve(base, slopes, alpha, action, terminal, p):
 
 # TODO: Give the decoder its own continuously updated replay buffer, separate
 # from trainer replay. Its insertion rule can also freeze the current contents.
-@dataclass(frozen=True, eq=False)
-class TableDecoder:
+class TableDecoder(NamedTuple):
+    base: jax.Array
+    slopes: jax.Array
     query: DenseDecoder
-    states: np.ndarray
-    actions: np.ndarray
-    terminal: np.ndarray
 
     @property
-    def input_dim(self):
+    def input_dim(self) -> int:
         return self.query.input_dim
 
-    def init(self, key):
-        p_key, query_key = random.split(key)
-        return (
-            random.normal(p_key, (len(self.states), 2)),
-            jnp.linspace(-1.0, 1.0, RANK),
-            self.query.init(query_key),
-        )
+    @property
+    def num_actions(self) -> int:
+        return self.base.shape[1]
 
-    def apply(self, params, embedding, latent, *, p):
-        base, slopes, query = params
-        states = jnp.asarray(self.states)
+    def decode(self, query: jax.Array, *, p: float) -> jax.Array:
+        observations, actions, terminal = context()
+        states = jnp.asarray(observations)
+        # This fixed CartPole experiment uses the identity encoder.
+        embedding, latent = jnp.split(query, [states.shape[1]])
         # A batched empty latent would replicate the same solve across windows.
         if not latent.size:
             latent = jnp.empty((0,), dtype=embedding.dtype)
 
         def weights(obs):
-            logits = self.query.apply(query, obs, latent, p=p)
+            logits = self.query.decode(jnp.concatenate((obs, latent)), p=p)
             return jax.nn.softmax(logits.reshape(2, RANK), axis=-1)
 
         table, pooled = solve(
-            base,
-            slopes,
-            jax.vmap(weights)(states),
-            jnp.asarray(self.actions),
-            jnp.asarray(self.terminal),
-            p,
+            self.base, self.slopes, jax.vmap(weights)(states),
+            jnp.asarray(actions), jnp.asarray(terminal), p,
         )
         matches = jnp.all(states == embedding, axis=1)
         return jnp.where(
@@ -133,14 +127,15 @@ class TableDecoder:
         )
 
 
-def make_policy(observation_space, num_actions, *, p, latent_dim=0):
-    if observation_space.shape != (4,) or num_actions != 2:
-        raise ValueError("Expected CartPole-v1")
-    return DiscretePolicy.create(
-        num_actions,
-        IdentityEncoder((4,)),
-        lambda features, actions: TableDecoder(
-            DenseDecoder((64, 64), features, actions * RANK), *context()
-        ),
-        p=p, latent_dim=latent_dim,
+def make_policy(key, observation_space, num_actions, *, p, latent_dim=0):
+    assert observation_space.shape == (4,), f"{observation_space.shape=}"
+    assert num_actions == 2, f"{num_actions=}"
+    _, decoder_key = random.split(key)
+    base_key, query_key = random.split(decoder_key)
+    encoder = IdentityEncoder(4)
+    decoder = TableDecoder(
+        random.normal(base_key, (len(context()[0]), num_actions)),
+        jnp.linspace(-1.0, 1.0, RANK),
+        DenseDecoder.create(query_key, encoder.embed_dim + latent_dim, (64, 64), num_actions * RANK),
     )
+    return DiscretePolicy(encoder, decoder, p)

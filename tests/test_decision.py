@@ -15,7 +15,7 @@ def snapshot():
     return ActorFile(
         "CartPole-v1",
         spec,
-        ActorSnapshot(2, spec.build(p=.01).init(jax.random.key(42)), 0.01),
+        ActorSnapshot(2, spec.build(jax.random.key(42), p=.01)),
     )
 
 
@@ -39,8 +39,8 @@ def test_sampling_boundaries_and_pinning(snapshot):
     assert actor.z == (-0.5,)
     np.testing.assert_allclose(
         actor.prediction[0],
-        snapshot.build().action_values(
-            snapshot.snapshot.actor, x, np.array([-0.5], np.float32)
+        snapshot.snapshot.actor.action_values(
+            x, np.array([-0.5], np.float32)
         ),
         atol=1e-6,
     )
@@ -57,10 +57,10 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
     old = actor.z
     agent = int(actor.prediction[0].argmax())
     action = 1 - agent
-    policy = snapshot.build()
+    policy = snapshot.snapshot.actor
     z = np.array(old, np.float32)
-    q = policy.action_values(snapshot.snapshot.actor, x, z)[action]
-    successor = policy.action_values(snapshot.snapshot.actor, y, z)
+    q = policy.action_values(x, z)[action]
+    successor = policy.action_values(y, z)
     expected = -1.0 + (1 - policy.p) * (0 if terminated else successor.max()) - q
     choice = actor.choose(action)
     assert choice == Choice(agent, action)
@@ -72,6 +72,16 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
     assert (move.bootstrap - move.q) + (-1.0 - policy.p * move.bootstrap) == pytest.approx(
         float(expected), abs=1e-6
     )
+
+
+def test_loaded_policy_changes_compiled_predictions(snapshot):
+    actor = Actor(snapshot, jax.devices("cpu")[0], 3, np.ones(4, np.float32), LatentMode.CONSTANT)
+    before = actor.prediction[0]
+    updated = snapshot.model.build(jax.random.key(17), p=snapshot.snapshot.actor.p)
+    actor.load(snapshot._replace(snapshot=ActorSnapshot(3, updated)))
+    expected = updated.action_values(actor.observation, np.zeros(1, np.float32))
+    assert not np.array_equal(before, expected)
+    np.testing.assert_allclose(actor.prediction[0], expected, atol=1e-6)
 
 
 def test_player_latent_mode(snapshot):

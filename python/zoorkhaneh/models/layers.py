@@ -1,139 +1,185 @@
-"""Reusable single-example encoders and decoders for the example models."""
+"""Initialized, single-example encoders and decoders."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import reduce
 from math import isqrt, prod
+from operator import add
+from typing import NamedTuple, Self
 
 import jax
 import jax.numpy as jnp
 from jax import random
 
+from ..experience import Observation
 
+
+class Linear(NamedTuple):
+    weight: jax.Array
+    bias: jax.Array
+
+    @classmethod
+    def create(
+        cls, key: jax.Array, inputs: int, outputs: int, *, scale: float = 6
+    ) -> Self:
+        assert 0 < inputs, f"{inputs=}"
+        assert 0 < outputs, f"{outputs=}"
+        limit = (scale / inputs) ** 0.5
+        weight = random.uniform(
+            key, (inputs, outputs), dtype=jnp.float32, minval=-limit, maxval=limit
+        )
+        return cls(weight, jnp.zeros(outputs, jnp.float32))
+
+    def __call__(self, x: jax.Array) -> jax.Array:
+        return x @ self.weight + self.bias
+
+
+@jax.tree_util.register_static
 @dataclass(frozen=True)
 class IdentityEncoder:
-    obs_shape: tuple[int, ...]
+    embed_dim: int
 
-    @property
-    def embed_dim(self) -> int:
-        return prod(self.obs_shape)
-
-    def init(self, rng_key):
-        return ()
-
-    def apply(self, params, obs):
+    def encode(self, obs: jax.Array) -> jax.Array:
         return jnp.asarray(obs, jnp.float32).reshape(-1)
 
 
+@jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class EmbeddingEncoder:
-    n: int
-    embed_dim: int
-    start: int = 0
+    table: jax.Array
+    start: int = field(default=0, metadata={"static": True})
 
-    def init(self, rng_key):
-        return random.normal(rng_key, (self.n, self.embed_dim), dtype=jnp.float32)
-
-    def apply(self, params, obs):
-        # Invalid replay slots contain zero, which need not be a valid category.
-        # Clip before subtracting the offset so even masked slots stay finite.
-        index = jnp.clip(jnp.asarray(obs, jnp.int32), self.start,
-                         self.start + self.n - 1) - self.start
-        return params[index]
-
-
-@dataclass(frozen=True)
-class SumEncoder:
-    """Independent nonlinear leaf embeddings summed in a common space."""
-
-    shapes: tuple[tuple[int, ...], ...]
-    embed_dim: int
-    categories: tuple[tuple[int, int] | None, ...] = ()
-
-    def init(self, rng_key):
-        params = []
-        categories = self.categories or (None,) * len(self.shapes)
-        for key, shape, category in zip(random.split(rng_key, len(self.shapes)), self.shapes, categories, strict=True):
-            if category is not None:
-                n, start = category
-                params.append(EmbeddingEncoder(n, self.embed_dim, start).init(key))
-                continue
-            size = prod(shape)
-            limit = (6 / size) ** .5
-            weights = random.uniform(key, (size, self.embed_dim), dtype=jnp.float32, minval=-limit, maxval=limit)
-            params.append((weights, jnp.zeros(self.embed_dim, jnp.float32)))
-        return tuple(params)
-
-    def apply(self, params, obs):
-        categories = self.categories or (None,) * len(self.shapes)
-        features = []
-        for x, p, category in zip(jax.tree.leaves(obs), params, categories, strict=True):
-            if category is None:
-                w, b = p
-                features.append(jax.nn.silu(jnp.asarray(x, jnp.float32).reshape(-1) @ w + b))
-            else:
-                n, start = category
-                features.append(EmbeddingEncoder(n, self.embed_dim, start).apply(p, x))
-        return sum(features)
-
-
-@dataclass(frozen=True)
-class CNNEncoder:
-    obs_shape: tuple[int, ...]
-    channels: tuple[int, ...]
+    @classmethod
+    def create(cls, key: jax.Array, n: int, embed_dim: int, start: int = 0) -> Self:
+        return cls(random.normal(key, (n, embed_dim), dtype=jnp.float32), start)
 
     @property
-    def side(self) -> int:
-        side = isqrt(prod(self.obs_shape))
+    def embed_dim(self) -> int:
+        return self.table.shape[1]
+
+    def encode(self, obs: jax.Array) -> jax.Array:
+        # Invalid replay slots contain zero, which need not be a valid category.
+        # Clip before subtracting the offset so even masked slots stay finite.
+        index = (
+            jnp.clip(
+                jnp.asarray(obs, jnp.int32),
+                self.start,
+                self.start + self.table.shape[0] - 1,
+            )
+            - self.start
+        )
+        return self.table[index]
+
+
+class SumEncoder(NamedTuple):
+    """Independent nonlinear leaf embeddings summed in a common space."""
+
+    layers: tuple[Linear | EmbeddingEncoder, ...]
+
+    @property
+    def embed_dim(self) -> int:
+        first = self.layers[0]
+        return (
+            first.embed_dim
+            if isinstance(first, EmbeddingEncoder)
+            else first.bias.shape[0]
+        )
+
+    def encode(self, obs: Observation[jax.Array]) -> jax.Array:
+        features = []
+        for x, layer in zip(jax.tree.leaves(obs), self.layers, strict=True):
+            if isinstance(layer, EmbeddingEncoder):
+                features.append(layer.encode(x))
+            else:
+                features.append(
+                    jax.nn.silu(layer(jnp.asarray(x, jnp.float32).reshape(-1)))
+                )
+        return reduce(add, features)
+
+
+class Conv(NamedTuple):
+    weight: jax.Array
+    bias: jax.Array
+
+
+@jax.tree_util.register_dataclass
+@dataclass(frozen=True)
+class CNNEncoder:
+    layers: tuple[Conv, ...]
+    side: int = field(metadata={"static": True})
+
+    @classmethod
+    def create(
+        cls, key: jax.Array, obs_shape: tuple[int, ...], channels: tuple[int, ...]
+    ) -> Self:
+        side = isqrt(prod(obs_shape))
         assert 8 <= side, "CNN requires at least an 8x8 image"
-        assert side * side == prod(self.obs_shape), "CNN requires square grayscale observations"
-        return side
+        assert side * side == prod(obs_shape), (
+            "CNN requires square grayscale observations"
+        )
+        assert channels
+        layers = []
+        for sub, source, target in zip(
+            random.split(key, len(channels)), (1, *channels), channels
+        ):
+            limit = (6 / (9 * source)) ** 0.5
+            weight = random.uniform(
+                sub,
+                (3, 3, source, target),
+                dtype=jnp.float32,
+                minval=-limit,
+                maxval=limit,
+            )
+            layers.append(Conv(weight, jnp.zeros(target, jnp.float32)))
+        return cls(tuple(layers), side)
 
     @property
     def embed_dim(self) -> int:
         side = self.side
-        for _ in self.channels:
+        for _ in self.layers:
             side = (side + 1) // 2
-        return side * side * self.channels[-1]
+        return side * side * self.layers[-1].bias.shape[0]
 
-    def init(self, rng_key):
-        layers = []
-        for key, source, target in zip(
-            random.split(rng_key, len(self.channels)), (1, *self.channels), self.channels
-        ):
-            limit = (6 / (9 * source)) ** .5
-            weights = random.uniform(key, (3, 3, source, target), dtype=jnp.float32, minval=-limit, maxval=limit)
-            layers.append((weights, jnp.zeros(target, jnp.float32)))
-        return tuple(layers)
-
-    def apply(self, params, obs):
+    def encode(self, obs: jax.Array) -> jax.Array:
         image = jnp.asarray(obs, jnp.float32).reshape(1, self.side, self.side, 1)
-        for weights, bias in params:
-            image = jax.nn.silu(jax.lax.conv_general_dilated(
-                image, weights, (2, 2), "SAME",
-                dimension_numbers=("NHWC", "HWIO", "NHWC"),
-            ) + bias)
+        for layer in self.layers:
+            image = jax.nn.silu(
+                jax.lax.conv_general_dilated(
+                    image,
+                    layer.weight,
+                    (2, 2),
+                    "SAME",
+                    dimension_numbers=("NHWC", "HWIO", "NHWC"),
+                )
+                + layer.bias
+            )
         return image.reshape(-1)
 
 
-@dataclass(frozen=True)
-class DenseDecoder:
-    hidden: tuple[int, ...]
-    input_dim: int
-    num_actions: int
+class DenseDecoder(NamedTuple):
+    hidden: tuple[Linear, ...]
+    output: Linear
 
-    def init(self, rng_key):
-        sizes = (self.input_dim, *self.hidden, self.num_actions)
-        layers = []
-        for i, (key, source, target) in enumerate(zip(
-            random.split(rng_key, len(sizes) - 1), sizes[:-1], sizes[1:]
-        )):
-            limit = (6 if i < len(sizes) - 2 else 1)**.5 / source**.5
-            weights = random.uniform(key, (source, target), dtype=jnp.float32, minval=-limit, maxval=limit)
-            layers.append((weights, jnp.zeros(target, jnp.float32)))
-        return tuple(layers)
+    @classmethod
+    def create(
+        cls, key: jax.Array, input_dim: int, hidden: tuple[int, ...], num_actions: int
+    ) -> Self:
+        *keys, output_key = random.split(key, len(hidden) + 1)
+        widths = (input_dim, *hidden)
+        layers = tuple(
+            Linear.create(k, src, dst) for k, src, dst in zip(keys, widths, hidden)
+        )
+        return cls(layers, Linear.create(output_key, widths[-1], num_actions, scale=1))
 
-    def apply(self, params, embedding, latent, *, p):
-        features = jnp.concatenate((embedding, latent))
-        for weights, bias in params[:-1]:
-            features = jax.nn.silu(features @ weights + bias)
-        weights, bias = params[-1]
-        return features @ weights + bias
+    @property
+    def input_dim(self) -> int:
+        first = self.hidden[0] if self.hidden else self.output
+        return first.weight.shape[0]
+
+    @property
+    def num_actions(self) -> int:
+        return self.output.bias.shape[0]
+
+    def decode(self, query: jax.Array, *, p: float) -> jax.Array:
+        for layer in self.hidden:
+            query = jax.nn.silu(layer(query))
+        return self.output(query)

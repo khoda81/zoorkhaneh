@@ -163,12 +163,12 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait, stopping=
         next_scan = trainer.update(count) if count and replay.size else None
         if in_flight is not None:
             state, metrics = jax.block_until_ready(in_flight)
-            offer_policy(submitted, state.params)
+            offer_policy(submitted, state.policy)
         in_flight = next_scan
 
         target_changed = target != last_target
         if target_changed:
-            io.report_state(target, config.lr, trainer.policy.definition.p, trainer.batch_size,
+            io.report_state(target, config.lr, trainer.state.policy.p, trainer.batch_size,
                             trainer.temporal_size, config.optimizer, config.update_chunk,
                             replay.capacity)
             last_target = target
@@ -186,7 +186,7 @@ def schedule(trainer, io, config, offer_policy, offer_telemetry, wait, stopping=
 
 def run(trainer, io, config, serialize, wrap_bytes):
     policy = PolicyWorker(
-        io, (trainer.updates, trainer.policy.params),
+        io, (trainer.updates, trainer.state.policy),
         serialize,
         wrap_bytes,
     )

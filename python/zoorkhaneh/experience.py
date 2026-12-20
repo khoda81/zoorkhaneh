@@ -1,6 +1,6 @@
 """Shared experience representation, independent of replay allocation."""
 
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
 import jax
 
@@ -11,12 +11,16 @@ LINK_BIT = 2
 BOOTSTRAP_BIT = 1
 
 
-class TemporalBatch[A = jax.Array](NamedTuple):
+type Observation[A] = A | dict[str, Observation[A]] | tuple[Observation[A], ...]
+
+
+class TemporalBatch[Obs = Observation[jax.Array]](NamedTuple):
     """B windows of T edges and T+1 observations."""
-    obs: Any
-    act: A
-    reward: A
-    edge: A
+
+    obs: Obs
+    act: jax.Array
+    reward: jax.Array
+    edge: jax.Array
 
     @property
     def valid(self):
@@ -29,12 +33,14 @@ class TemporalBatch[A = jax.Array](NamedTuple):
 
 class Transition[A = jax.Array](NamedTuple):
     """Incoming edge from the stream's preceding observation."""
+
     action: A
     reward: float
     is_terminal: bool
 
 
-class Message[A = jax.Array](NamedTuple):
+class Message[A = jax.Array, Obs = Observation[A]](NamedTuple):
     """A node and its incoming edge; None denotes Unlink."""
-    observation: Any
+
+    observation: Obs
     edge: Transition[A] | None = None

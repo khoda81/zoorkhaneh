@@ -29,7 +29,7 @@ class CollectConfig:
         parse_address(self.address)
 
 
-def collect(envs, streams, policy, get_actor, *, steps, seeds, key, episode_latent=False, progress=None, codec=None, prepare=lambda obs: obs):
+def collect(envs, streams, get_actor, *, steps, seeds, key, episode_latent=False, progress=None, codec=None, prepare=lambda obs: obs):
     """Batch inference across environments; each owns its independent stream."""
     import jax
     import numpy as np
@@ -39,15 +39,15 @@ def collect(envs, streams, policy, get_actor, *, steps, seeds, key, episode_late
         import jax.numpy as jnp
 
         @jax.jit
-        def act(params, obs, sub, previous, reset):
+        def act(policy, obs, sub, previous, reset):
             fresh = policy.sample_latents(sub, (len(envs),), jnp.float32)
             latent = jnp.where(reset[:, None], fresh, previous)
-            return jax.vmap(policy.act, in_axes=(None, 0, 0))(params, obs, latent), latent
+            return jax.vmap(policy.act)(obs, latent), latent
 
         reset = np.ones(len(envs), dtype=bool)
-        latent = jnp.zeros((len(envs), policy.latent_dim), dtype=jnp.float32)
+        latent = None
     else:
-        infer = jax.jit(policy.sample_batch)
+        infer = jax.jit(lambda policy, obs, key: policy.sample_batch(obs, key))
     copy = codec.copy if codec is not None else lambda obs: jax.tree.map(lambda x: np.array(x, copy=True), obs)
     observations = []
     for env, stream, seed in zip(envs, streams, seeds, strict=True):
@@ -62,6 +62,8 @@ def collect(envs, streams, policy, get_actor, *, steps, seeds, key, episode_late
         key, sub = jax.random.split(key)
         batch = jax.tree.map(lambda *xs: np.stack(xs), *observations)
         if episode_latent:
+            if latent is None:
+                latent = jnp.zeros((len(envs), snapshot.actor.latent_dim), dtype=jnp.float32)
             actions, latent = act(snapshot.actor, batch, sub, latent, reset)
         else:
             actions = infer(snapshot.actor, batch, sub)
@@ -129,7 +131,6 @@ def main():
         return current.snapshot
 
     with jax.default_device(cpu), ExitStack() as stack:
-        policy = current.build()
         envs, streams = [], []
         for _ in range(args.envs):
             env = gym.make(env_id)
@@ -149,7 +150,7 @@ def main():
                 )
                 bar.update(count - bar.n)
 
-            count, episodes = collect(envs, streams, policy, get_actor, steps=args.steps,
+            count, episodes = collect(envs, streams, get_actor, steps=args.steps,
                                       seeds=seeds, key=jax.random.key(key_seed),
                                       episode_latent=args.episode_latent,
                                       progress=progress, codec=codec,

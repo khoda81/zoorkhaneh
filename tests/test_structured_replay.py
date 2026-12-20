@@ -9,7 +9,7 @@ from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay, _StagedPatch
 from zoorkhaneh.engine.scheduler import stage_experience
 from zoorkhaneh.experience import Message, Transition
-from zoorkhaneh.models.layers import DenseDecoder, EmbeddingEncoder, SumEncoder
+from zoorkhaneh.models.layers import DenseDecoder, EmbeddingEncoder, Linear, SumEncoder
 from zoorkhaneh.observation import ObservationCodec
 
 SPEC = {'vector': jax.ShapeDtypeStruct((2,), np.float32),
@@ -69,28 +69,30 @@ def test_staged_collision_and_gather_share_indices(mutable, monkeypatch):
 
 
 def test_structured_policy_jitted_batch_loss_and_gradient():
-    policy = DiscretePolicy.create(2, SumEncoder(tuple(s.shape for s in jax.tree.leaves(SPEC)), 64),
-                                   lambda d, a: DenseDecoder((64, 64), d, a), p=.01, latent_dim=1)
-    params = policy.init(jax.random.key(42))
+    leaves = jax.tree.leaves(SPEC)
+    keys = jax.random.split(jax.random.key(42), len(leaves))
+    layers = tuple(Linear.create(k, int(np.prod(x.shape)), 64)
+                   for k, x in zip(keys, leaves, strict=True))
+    policy = DiscretePolicy(SumEncoder(layers), DenseDecoder.create(jax.random.key(43), 65, (64, 64), 2), .01)
     memory = HeadReplay(replay.flat_init(8, SPEC, (), np.int32), seed=0)
     memory.append([(1, Message(obs(1))), (1, Message(obs(2), Transition(0, 1., True)))])
     _, batch = memory.sample(jax.random.key(1), 32, 2)
-    loss, grad = jax.jit(jax.value_and_grad(policy.loss))(params, batch, jax.random.key(2))
+    loss, grad = jax.jit(jax.value_and_grad(DiscretePolicy.loss))(policy, batch, jax.random.key(2))
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grad))
-    assert int(jax.jit(policy.sample)(params, obs(1), jax.random.key(4))) in (0, 1)
+    assert int(jax.jit(DiscretePolicy.sample)(policy, obs(1), jax.random.key(4))) in (0, 1)
     batched = jax.tree.map(lambda a, b: jnp.stack((a, b)), obs(1), obs(2))
-    assert jax.jit(policy.sample_batch)(params, batched, jax.random.key(3)).shape == (2,)
+    assert jax.jit(DiscretePolicy.sample_batch)(policy, batched, jax.random.key(3)).shape == (2,)
 
 
 def test_mixed_categorical_encoder_with_existing_wire_and_replay():
     spec = {"direction": jax.ShapeDtypeStruct((), np.int32),
             "image": jax.ShapeDtypeStruct((2, 2), np.uint8)}
     codec = ObservationCodec(spec)
-    policy = DiscretePolicy.create(2, SumEncoder(((), (2, 2)), 64, ((4, 7), None)),
-                                   lambda d, a: DenseDecoder((64, 64), d, a), p=0., latent_dim=1)
-    params = policy.init(jax.random.key(42))
-    assert params.encoder[0].shape == (4, 64)
-    assert params.encoder[1][0].shape == (4, 64)
+    cat_key, image_key, dec_key = jax.random.split(jax.random.key(42), 3)
+    category = EmbeddingEncoder.create(cat_key, 4, 64, 7)
+    image = Linear.create(image_key, 4, 64)
+    encoder = SumEncoder((category, image))
+    policy = DiscretePolicy(encoder, DenseDecoder.create(dec_key, 65, (64, 64), 2), 0.)
     x = {"direction": np.int32(7), "image": np.ones((2, 2), np.uint8)}
     y = {"direction": np.int32(8), "image": np.zeros((2, 2), np.uint8)}
     memory = HeadReplay(replay.flat_init(8, spec, (), np.int32), seed=0)
@@ -98,25 +100,25 @@ def test_mixed_categorical_encoder_with_existing_wire_and_replay():
                               (1, codec.encode(y), 2, 1, 1.)])
     memory.commit_staged()
     _, batch = memory.sample(jax.random.key(1), 32, 2)
-    loss, grads = jax.jit(jax.value_and_grad(policy.loss))(params, batch, jax.random.key(2))
+    loss, grads = jax.jit(jax.value_and_grad(DiscretePolicy.loss))(policy, batch, jax.random.key(2))
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grads))
-    expected = params.encoder[0][0] + jax.nn.silu(
-        jnp.ones(4) @ params.encoder[1][0] + params.encoder[1][1])
-    np.testing.assert_allclose(jax.jit(policy.encoder.apply)(params.encoder, x), expected,
+    expected = category.table[0] + jax.nn.silu(
+        jnp.ones(4) @ image.weight + image.bias)
+    np.testing.assert_allclose(jax.jit(SumEncoder.encode)(encoder, x), expected,
                                rtol=1e-5, atol=1e-6)
 
 
 def test_root_discrete_encoder_and_scalar_replay():
     spec = jax.ShapeDtypeStruct((), np.int32)
     codec = ObservationCodec(spec)
-    policy = DiscretePolicy.create(2, EmbeddingEncoder(3, 64, start=-4),
-                                   lambda d, a: DenseDecoder((64, 64), d, a), p=0., latent_dim=1)
-    params = policy.init(jax.random.key(0))
+    enc_key, dec_key = jax.random.split(jax.random.key(0))
+    encoder = EmbeddingEncoder.create(enc_key, 3, 64, start=-4)
+    policy = DiscretePolicy(encoder, DenseDecoder.create(dec_key, 65, (64, 64), 2), 0.)
     memory = HeadReplay(replay.flat_init(8, spec, (), np.int32), seed=0)
     stage_experience(memory, [(1, codec.encode(np.int32(-4)), 0, 0, 0.),
                               (1, codec.encode(np.int32(-2)), 3, 1, 1.)])
     memory.commit_staged()
     _, batch = memory.sample(jax.random.key(1), 32, 2)
-    loss, grads = jax.jit(jax.value_and_grad(policy.loss))(params, batch, jax.random.key(2))
+    loss, grads = jax.jit(jax.value_and_grad(DiscretePolicy.loss))(policy, batch, jax.random.key(2))
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grads))
-    np.testing.assert_array_equal(policy.encoder.apply(params.encoder, np.int32(-2)), params.encoder[2])
+    np.testing.assert_array_equal(encoder.encode(np.int32(-2)), encoder.table[2])

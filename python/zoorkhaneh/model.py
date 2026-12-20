@@ -139,6 +139,8 @@ def _load_file(path, digest, source):
     # module identity also supports dataclasses and type annotations.
     name = "_zoorkhaneh_model_" + sha256((path + digest).encode()).hexdigest()
     spec = spec_from_file_location(name, path)
+    if spec is None:
+        raise ImportError(f"cannot create a module spec for {path}")
     module = module_from_spec(spec)
     sys.modules[name] = module
     try:
@@ -198,7 +200,7 @@ class ModelSpec:
                     self.module, env.observation_space, int(env.action_space.n))):
             raise ValueError("environment and policy spaces do not match")
 
-    def build(self, observation_space: gym.Space | None = None, *, p: float) -> DiscretePolicy:
+    def build(self, key: jax.Array, observation_space: gym.Space | None = None, *, p: float) -> DiscretePolicy:
         if observation_space is None:
             observation_space = self.observation_space()
         elif ObservationTree.from_space(observation_space) != self.obs_tree:
@@ -206,18 +208,19 @@ class ModelSpec:
         source = self.verify_source()
         module = (import_module(self.module) if source is None else
                   _load_file(self.module, self.source_sha256, source))
-        policy = module.make_policy(observation_space, self.num_actions, p=p)
+        policy = module.make_policy(key, observation_space, self.num_actions, p=p)
         if not isinstance(policy, DiscretePolicy):
             raise TypeError("make_policy must return a DiscretePolicy")
         if policy.p != p:
-            raise ValueError("model must use the requested p")
+            raise ValueError(f"model returned p={policy.p}, expected {p}")
         values = jax.eval_shape(
-            lambda key, obs, latent: policy.action_values(policy.init(key), obs, latent),
-            jax.random.key(0), self.storage_spec(),
+            policy.action_values, self.storage_spec(),
             jax.ShapeDtypeStruct((policy.latent_dim,), np.float32),
         )
-        if not isinstance(values, jax.ShapeDtypeStruct) or values.shape != (self.num_actions,):
-            raise ValueError("model must return one value per action")
+        if not isinstance(values, jax.ShapeDtypeStruct):
+            raise TypeError("model must return an array of action values")
+        if values.shape != (self.num_actions,):
+            raise ValueError(f"expected one value per action, got {values.shape} for {self.num_actions} actions")
         return policy
 
 

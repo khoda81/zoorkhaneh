@@ -119,7 +119,7 @@ def test_policy_file_cache_retains_failure_until_compatible_refresh(tmp_path):
     model = SimpleNamespace(verify_source=verify_source)
 
     def policy(version, p):
-        return ActorFile("CartPole-v1", model, SimpleNamespace(version=version, p=p))
+        return ActorFile("CartPole-v1", model, SimpleNamespace(version=version, actor=SimpleNamespace(p=p)))
 
     initial = policy(1, .01)
     incompatible = policy(2, .5)

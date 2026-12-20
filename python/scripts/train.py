@@ -6,7 +6,7 @@ import os
 import sys
 from dataclasses import field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
@@ -98,7 +98,7 @@ class DaemonConfig(TrainerConfig):
                 raise ValueError("cannot overwrite model source with an archive")
 
 
-def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
+def create_trainer[C: TrainerConfig](args: C) -> tuple[Trainer, str, C]:
     """Return validated startup settings alongside the live trainer."""
     import gymnasium as gym
     import jax
@@ -107,12 +107,13 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     from zoorkhaneh import actor_io, checkpoint
     from zoorkhaneh.engine import learner
     from zoorkhaneh.engine.replay_runtime import HeadReplay
-    from zoorkhaneh.engine.trainer import Policy, Trainer
+    from zoorkhaneh.engine.trainer import Trainer
     from zoorkhaneh.model import ModelSpec, actor_environment
     from zoorkhaneh.observation import ObservationCodec
     from zoorkhaneh.rng import resolve_seed
 
-    args = replace(args, seed=resolve_seed(args.seed))
+    seed = resolve_seed(args.seed)
+    args = replace(args, seed=seed)
     print(f"seed={args.seed}", flush=True)
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
@@ -121,7 +122,7 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     if isinstance(initialization, Resume):
         trainer, env_id = checkpoint.load(initialization.path, args, optimizer, device)
         if isinstance(args, DaemonConfig):
-            args.validate_model_source(trainer.policy.spec)
+            args.validate_model_source(trainer.spec)
         return trainer, env_id, args
     if isinstance(initialization, LoadActor):
         source = actor_io.load(initialization.path, cpu)
@@ -132,7 +133,6 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
                 spec.validate_environment(env)
             finally:
                 env.close()
-        params = jax.device_put(source.snapshot.actor, device)
     else:
         env_id = initialization.env
         env = gym.make(env_id)
@@ -146,24 +146,25 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     if isinstance(args, DaemonConfig):
         args.validate_model_source(spec)
 
-    definition = spec.build(p=args.p)
     observation_spec = spec.storage_spec()
     # Reject unsupported wire dtypes/shapes before opening the server.
     ObservationCodec(observation_spec).header(spec.num_actions)
     with jax.default_device(device):
-        key = jax.random.key(args.seed)
+        key = jax.random.key(seed)
         if isinstance(initialization, LoadActor):
-            state = learner.State(params, optimizer.init(params), key)
+            policy = jax.device_put(replace(source.snapshot.actor, p=args.p), device)
         else:
-            state = learner.init(definition, optimizer, key)
+            init_key, key = jax.random.split(key)
+            policy = spec.build(init_key, p=args.p)
+        # Optax's Params annotation omits custom registered JAX pytrees.
+        state = learner.State(policy, optimizer.init(cast(optax.Params, policy)), key)
         if args.load_replay is None:
             memory = HeadReplay.empty(args.capacity, observation_spec, (), np.int32,
-                                      seed=args.seed, device=device, mutable=args.mutable_replay)
+                                      seed=seed, device=device, mutable=args.mutable_replay)
         else:
             memory = checkpoint.load_replay(args.load_replay, env_id, spec, args, device)
         trainer = Trainer(
-            Policy(spec, definition, state.params), optimizer, state.optimizer,
-            memory, state.key,
+            spec, state, optimizer, memory,
             batch_size=args.batch_size, temporal_size=args.temporal_size,
         )
     return trainer, env_id, args
@@ -179,14 +180,13 @@ def main() -> None:
     from zoorkhaneh.engine.scheduler import run
     from zoorkhaneh.observation import ObservationCodec
 
-    spec = trainer.policy.spec
-    p = trainer.policy.definition.p
+    spec = trainer.spec
     io = None
     try:
         io = native.Io(config.uri, config.database, config.experience_addr, config.policy_addr,
                        ObservationCodec(spec.storage_spec()).schema, spec.num_actions, trainer.replay.capacity)
         run(trainer, io, config,
-            lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, p)),
+            lambda version, policy: actor_io.dumps(env_id, spec, ActorSnapshot(version, policy)),
             native.PolicyBytes)
         # The scheduler only returns after a requested, orderly shutdown.
         io.close()

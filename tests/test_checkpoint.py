@@ -119,7 +119,9 @@ def test_fresh_trainer_uses_learner_initialization():
     import optax
 
     trainer, _, config = create_trainer(settings())
-    expected = learner.init(trainer.policy.definition, optax.adam(config.lr), jax.random.key(config.seed))
+    init_key, key = jax.random.split(jax.random.key(config.seed))
+    policy = trainer.spec.build(init_key, p=config.p)
+    expected = learner.State(policy, optax.adam(config.lr).init(policy), key)
     assert_tree_equal(trainer.state, expected)
 
 

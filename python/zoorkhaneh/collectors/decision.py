@@ -31,10 +31,10 @@ class Actor:
     """Only stepping or selecting a sampling mode advances the random stream."""
 
     def __init__(self, snapshot, device, seed, obs, mode: LatentMode):
-        policy = snapshot.build()
-        self._evaluate = jax.jit(policy.action_values)
-        self._batch = jax.jit(jax.vmap(policy.action_values, in_axes=(None, 0, None)))
-        self._sample = jax.jit(lambda key: policy.sample_latents(key, (), np.float32))
+        policy = snapshot.snapshot.actor
+        self._evaluate = jax.jit(type(policy).action_values)
+        self._batch = jax.jit(jax.vmap(type(policy).action_values, in_axes=(None, 0, None)))
+        self._sample = jax.jit(lambda actor, key: actor.sample_latents(key, (), np.float32))
         self._obs = obs
         with jax.default_device(device):
             self._key = jax.random.key(seed)
@@ -44,7 +44,7 @@ class Actor:
         self.select(mode)
 
     def load(self, snapshot):
-        self._params = jax.device_put(snapshot.snapshot.actor, self.device)
+        self._policy = jax.device_put(snapshot.snapshot.actor, self.device)
         self.snapshot = snapshot
         self._prediction = None
 
@@ -61,7 +61,7 @@ class Actor:
         """Evaluate a saved path under one current snapshot and latent."""
         batch = jax.tree.map(lambda *leaves: np.stack(leaves), *observations)
         batch, z = jax.device_put((batch, self._z), self.device)
-        values = np.asarray(self._batch(self._params, batch, z))
+        values = np.asarray(self._batch(self._policy, batch, z))
         if not np.isfinite(values).all():
             raise ValueError("non-finite action values in trajectory")
         return values
@@ -78,7 +78,7 @@ class Actor:
         self._mode = mode
         if mode != LatentMode.CONSTANT:
             self._key, key = jax.random.split(self._key)
-            self._z = np.array(self._sample(key))
+            self._z = np.array(self._sample(self._policy, key))
             self._prediction = None
 
     def pin(self, coordinate, value):
@@ -93,7 +93,7 @@ class Actor:
         if self._prediction is None:
             start = perf_counter()
             obs, z = jax.device_put((self._obs, self._z), self.device)
-            values = np.asarray(self._evaluate(self._params, obs, z))
+            values = np.asarray(self._evaluate(self._policy, obs, z))
             latency_ms = (perf_counter() - start) * 1000
             if not np.isfinite(values).all():
                 raise ValueError("policy returned non-finite action values")
@@ -109,7 +109,8 @@ class Actor:
         self, choice: Choice | None, successor, terminated, truncated
     ) -> Estimate | None:
         """Bootstrap with the same weights and latent used to choose the action."""
-        values = self.prediction[0] if choice is not None else None
+        if choice is not None:
+            values = self.prediction[0]
         self._obs = successor
         self._prediction = None
         estimate = None

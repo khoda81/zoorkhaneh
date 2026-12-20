@@ -34,7 +34,7 @@ learning implementation, and `scripts/` contains executable entry points. Existi
 - algorithms/discrete.py: single-example encoder/decoder contracts, action
   selection, latent sampling, and residual loss. Parameters are explicit pytrees.
 - models/: example Python model definitions, independently replaceable.
-  Supply any importable module with `make_policy(observation_space, num_actions, *, p)`.
+  Supply any importable module with `make_policy(key, observation_space, num_actions, *, p)`.
 - engine/learner.py: compiled update chunks, gradients and optimizer state.
 - collectors/gymnasium.py: shared action coordinates and actor snapshots.
 - collectors/stream.py: experience transport.
@@ -56,25 +56,26 @@ Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in
 
 ## Model modules
 
-A model module exports `make_policy(observation_space, num_actions, *, p)` returning a `DiscretePolicy`.
+A model module exports `make_policy(key, observation_space, num_actions, *, p)` returning a `DiscretePolicy`.
 
 ```python
-from functools import partial
+from math import prod
 
 import gymnasium as gym
+import jax
 from typeguard import typechecked
 
 from zoorkhaneh.algorithms.discrete import DiscretePolicy
-from zoorkhaneh.models.layers import IdentityEncoder, DenseDecoder
+from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
+
 
 @typechecked
-def make_policy(observation_space: gym.spaces.Box, num_actions: int, *, p: float) -> DiscretePolicy:
-    return DiscretePolicy.create(
-        num_actions, IdentityEncoder(observation_space.shape),
-        partial(DenseDecoder, (128, 128)),
-        p=p,
-        latent_dim=1,
-    )
+def make_policy(
+    key: jax.Array, observation_space: gym.spaces.Box, num_actions: int, *, p: float
+) -> DiscretePolicy[jax.Array]:
+    encoder = IdentityEncoder(prod(observation_space.shape))
+    decoder = DenseDecoder.create(key, encoder.embed_dim + 1, (128, 128), num_actions)
+    return DiscretePolicy(encoder, decoder, p)
 ```
 
 The model factory receives the Gymnasium observation space, not just its shape.
@@ -109,26 +110,35 @@ $$
 
 This keeps the small correction explicit even when $1-p$ would round to one.
 Ordinary autodiff can still lose small contributions when gradients cancel.
-Build a model with `spec.build(p=...)` or use `actor_file.build()` for
-inference with its saved $p$. Starting a new
-training run from actor weights uses the new run's `--p`. Resuming a
-checkpoint requires a match.
+Build a policy with `spec.build(key, p=...)` or use `actor_file.snapshot.actor`
+for inference with its saved $p$. Starting a new training run from actor weights
+uses the new run's `--p`. Resuming a checkpoint requires a match.
 
-Encoders and decoders implement `init(rng_key)`. The encoder applies
-`apply(params, obs)`. The decoder factory receives the total input width and
-action count. Its result exposes `input_dim` and
-`apply(params, embedding, latent, *, p)`. The latent width is
-`decoder.input_dim - encoder.embed_dim`. Keeping the two inputs separate
-lets the Bellman table share its solve across observations with one latent.
-Single-example inputs use their natural shapes; batching is composed with
-jax.vmap. Do not mutate the policy definition while compiled operations
-use it. Keep model modules stable for snapshot compatibility.
+The initialized policy is a JAX pytree. Its leaves are trainable arrays.
+Register static metadata such as category offsets with JAX so it stays out of
+the optimizer. `DiscretePolicy[Obs]` accepts an encoder with `encode(obs)` and
+`embed_dim`. It concatenates the embedding and latent into a single query,
+then calls `decoder.decode(query, p=self.p)`. The decoder exposes `input_dim`
+and `num_actions`. The latent width is `decoder.input_dim - encoder.embed_dim`.
 
-Custom standalone Python files can be passed directly:
+Use `policy.action_values(obs, latent)` for one observation. Pass the policy
+explicitly to transformed functions so updates and actor refreshes supply the
+current weights.
+
+```python
+sample = jax.jit(DiscretePolicy.sample_batch)
+actions = sample(policy, observations, sample_key)
+loss, grads = jax.value_and_grad(DiscretePolicy.loss)(policy, batch, loss_key)
+```
+
+Actor files and learner checkpoints require matching model code and pytree
+layouts. Files created with the former separate parameter tuples are incompatible.
+
+Pass a standalone Python file with the model option.
 
     --initialization.model ./experiments/my_model.py
 
-The file exports the same `make_policy(observation_space, num_actions, *, p)` factory.
+The file exports the same `make_policy(key, observation_space, num_actions, *, p)` factory.
 The launcher resolves its absolute path and records the SHA-256 of its source in
 the actor. Play, collect, and actor loading automatically resolve and verify that
 file, including on subsequent policy refreshes. The file must exist at the same
@@ -355,7 +365,8 @@ valid sampled edges (zero loss for an empty finite batch), not all candidates.
 
 The Python engine can be constructed without creating an environment. It
 owns exactly one policy, optimizer (and optimizer state), and replay runtime.
-The policy owns the static model definition, model specification and weights.
+The trainer holds the model specification. Its state contains the initialized
+policy, optimizer state and PRNG key.
 Calls must be serialized by the engine's owner; device execution remains
 asynchronous and the compiled update scan still samples replay on-device.
 
@@ -377,8 +388,9 @@ synchronization in the update loop. Only the Python scheduler owns mutable
 trainer and replay state.
 
 The engine imports no bundled algorithms or model factories. A custom algorithm
-only needs `init(key)` and `loss(params, batch, key)`, with arbitrary
-JAX parameter pytrees and the shared temporal experience contract. The engine uses those methods directly, without a base class or protocol.
+supplies a JAX pytree with a scalar `loss(self, batch, key)` method using the
+shared temporal experience contract. Initialize it before constructing
+`learner.State(policy, optimizer.init(policy), key)`.
 The native CLI's model factory validates the concrete DiscretePolicy.
 The current learner remains scalar-loss/Optax based; algorithms requiring other
 update semantics are not yet supported.

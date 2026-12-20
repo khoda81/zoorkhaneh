@@ -1,61 +1,73 @@
-"""Example standalone model: categorical grid embeddings + existing decoder."""
+"""Example standalone model with categorical grid embeddings."""
 
-from dataclasses import dataclass
-from functools import partial
 from math import prod
+from typing import NamedTuple, TypedDict
 
 import jax
 import jax.numpy as jnp
 from jax import random
 from zoorkhaneh.algorithms.discrete import DiscretePolicy
-from zoorkhaneh.models.layers import DenseDecoder, EmbeddingEncoder
+from zoorkhaneh.models.layers import DenseDecoder, EmbeddingEncoder, Linear
 
 
-@dataclass(frozen=True)
-class DoorKeyEncoder:
-    grid_shape: tuple[int, ...]
-    cardinalities: tuple[int, ...]
+class DoorKeyObservation(TypedDict):
+    image: jax.Array
+    direction: jax.Array
+    carrying: jax.Array
+    time: jax.Array
+
+
+class DoorKeyEncoder(NamedTuple):
+    tables: tuple[jax.Array, ...]
+    grid: Linear
     direction: EmbeddingEncoder
     carrying: EmbeddingEncoder
-    cell_dim: int = 8
-    embed_dim: int = 64
+    time: jax.Array
 
-    def init(self, key):
-        k_obj, k_color, k_state, k_grid, k_dir, k_carry, k_time = random.split(key, 7)
-        tables = tuple(random.normal(k, (n, self.cell_dim), dtype=jnp.float32)
-                       for k, n in zip((k_obj, k_color, k_state), self.cardinalities, strict=True))
-        width = prod(self.grid_shape[:-1]) * self.cell_dim
-        limit = (6 / width) ** .5
-        grid = random.uniform(k_grid, (width, self.embed_dim), minval=-limit, maxval=limit,
-                              dtype=jnp.float32)
-        time = random.uniform(k_time, (1, self.embed_dim), minval=-1, maxval=1, dtype=jnp.float32)
-        return (tables, grid, jnp.zeros(self.embed_dim, jnp.float32),
-                self.direction.init(k_dir), self.carrying.init(k_carry), time)
+    @property
+    def embed_dim(self) -> int:
+        return self.grid.bias.shape[0]
 
-    def apply(self, params, obs):
-        tables, grid, bias, direction, carrying, time = params
+    def encode(self, obs: DoorKeyObservation) -> jax.Array:
         image = jnp.asarray(obs["image"], dtype=jnp.int32)
         # Preserve spatial positions, but treat the three channels as categories.
-        cells = sum(table[image[..., i]] for i, table in enumerate(tables))
+        obj, color, state = self.tables
+        cells = obj[image[..., 0]] + color[image[..., 1]] + state[image[..., 2]]
         return (
-            jax.nn.silu(cells.reshape(-1) @ grid + bias)
-            + self.direction.apply(direction, obs["direction"])
-            + self.carrying.apply(carrying, obs["carrying"])
-            + jnp.asarray(obs["time"], jnp.float32) @ time
+            jax.nn.silu(self.grid(cells.reshape(-1)))
+            + self.direction.encode(obs["direction"])
+            + self.carrying.encode(obs["carrying"])
+            + jnp.asarray(obs["time"], jnp.float32) @ self.time
         )
 
 
-def make_policy(observation_space, num_actions, *, p):
+def make_policy(
+    key, observation_space, num_actions, *, p: float
+) -> DiscretePolicy[DoorKeyObservation]:
     image = observation_space["image"]
-    if len(image.shape) != 3 or image.shape[-1] != 3:
-        raise ValueError("expected a three-channel symbolic MiniGrid image")
-    cardinalities = tuple(int(image.high[..., i].max()) + 1 for i in range(3))
+    assert len(image.shape) == 3, f"{image.shape=}"
+    assert image.shape[-1] == 3, f"{image.shape=}"
     direction = observation_space["direction"]
     carrying = observation_space["carrying"]
-    encoder = DoorKeyEncoder(tuple(image.shape), cardinalities,
-                             EmbeddingEncoder(int(direction.n), 64, int(direction.start)),
-                             EmbeddingEncoder(int(carrying.n), 64, int(carrying.start)))
-    return DiscretePolicy.create(
-        num_actions, encoder,
-        partial(DenseDecoder, (64, 64)), p=p, latent_dim=1,
+    enc_key, dec_key = random.split(key)
+    *channels, grid, direction_key, carrying_key, time = random.split(enc_key, 7)
+    cell_dim, embed_dim = 8, 64
+    tables = tuple(
+        random.normal(
+            k, (int(image.high[..., i].max()) + 1, cell_dim), dtype=jnp.float32
+        )
+        for i, k in enumerate(channels)
     )
+    encoder = DoorKeyEncoder(
+        tables,
+        Linear.create(grid, prod(image.shape[:-1]) * cell_dim, embed_dim),
+        EmbeddingEncoder.create(
+            direction_key, int(direction.n), embed_dim, int(direction.start)
+        ),
+        EmbeddingEncoder.create(
+            carrying_key, int(carrying.n), embed_dim, int(carrying.start)
+        ),
+        random.uniform(time, (1, embed_dim), minval=-1, maxval=1, dtype=jnp.float32),
+    )
+    decoder = DenseDecoder.create(dec_key, encoder.embed_dim + 1, (64, 64), num_actions)
+    return DiscretePolicy(encoder, decoder, p)

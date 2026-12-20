@@ -49,37 +49,35 @@ def test_discrete_metadata_replay_and_loss(nested):
     memory.commit_staged()
     assert memory.size == 1
     _, batch = memory.sample(jax.random.key(1), 32, 2)
-    policy = spec.build(p=0.)
-    params = policy.init(jax.random.key(2))
-    loss, grads = jax.jit(jax.value_and_grad(policy.loss))(params, batch, jax.random.key(3))
+    policy = spec.build(jax.random.key(2), p=0.)
+    loss, grads = jax.jit(jax.value_and_grad(type(policy).loss))(policy, batch, jax.random.key(3))
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grads))
-    assert int(jax.jit(policy.sample)(params, x, jax.random.key(4))) in (0, 1)
+    assert int(jax.jit(type(policy).sample)(policy, x, jax.random.key(4))) in (0, 1)
     cpu = jax.devices('cpu')[0]
-    snapshot = actor_io.loads(actor_io.dumps('example-v0', spec, ActorSnapshot(1, params, policy.p)), cpu)
+    snapshot = actor_io.loads(actor_io.dumps('example-v0', spec, ActorSnapshot(1, policy)), cpu)
     assert snapshot.model == spec
     z = np.array([0.75], np.float32)
     np.testing.assert_array_equal(
-        snapshot.build().action_values(snapshot.snapshot.actor, x, z),
-        policy.action_values(jax.device_put(params, cpu), x, z),
+        snapshot.snapshot.actor.action_values(x, z),
+        jax.device_put(policy, cpu).action_values(x, z),
     )
 
 
 def test_embedding_indexes_nonzero_start_and_safe_invalid_slots():
-    encoder = EmbeddingEncoder(4, 3, start=-5)
     params = jnp.arange(12, dtype=jnp.float32).reshape(4, 3)
-    np.testing.assert_array_equal(jax.jit(encoder.apply)(params, jnp.int32(-3)), params[2])
-    assert np.isfinite(encoder.apply(params, jnp.int32(0))).all()
+    encoder = EmbeddingEncoder(params, start=-5)
+    np.testing.assert_array_equal(jax.jit(EmbeddingEncoder.encode)(encoder, jnp.int32(-3)), params[2])
+    assert np.isfinite(encoder.encode(jnp.int32(0))).all()
 
 
 def test_tuple_category_and_box_order():
     space = gym.spaces.Tuple((gym.spaces.Discrete(3), gym.spaces.Box(-1, 1, (2,), np.float32)))
     spec = ModelSpec.from_space('zoorkhaneh.models.mlp', space, 2)
     obs = spec.prepare_observation((2, np.array([1, 0], np.float32)))
-    policy = spec.build(p=.01)
-    params = policy.init(jax.random.key(0))
-    assert params.encoder[0].shape == (3, 64)
-    assert params.encoder[1][0].shape == (2, 64)
-    assert jax.jit(policy.encoder.apply)(params.encoder, obs).shape == (64,)
+    policy = spec.build(jax.random.key(0), p=.01)
+    assert policy.encoder.layers[0].table.shape == (3, 64)
+    assert policy.encoder.layers[1].weight.shape == (2, 64)
+    assert jax.jit(type(policy.encoder).encode)(policy.encoder, obs).shape == (64,)
 
 
 def test_collect_converts_discrete_reset_and_step():
@@ -87,8 +85,8 @@ def test_collect_converts_discrete_reset_and_step():
 
     spec = ModelSpec.from_space('zoorkhaneh.models.mlp', gym.spaces.Discrete(3), 2)
     codec = ObservationCodec(spec.storage_spec())
-    policy = spec.build(p=.01)
-    snapshot = ActorSnapshot(0, policy.init(jax.random.key(0)), 0.01)
+    policy = spec.build(jax.random.key(0), p=.01)
+    snapshot = ActorSnapshot(0, policy)
 
     class Env:
         def reset(self, *, seed=None):
@@ -103,7 +101,7 @@ def test_collect_converts_discrete_reset_and_step():
         def send(self, message):
             messages.append(codec.decode(codec.encode(message.observation)))
 
-    assert collect([Env()], [Stream()], policy, lambda: snapshot, steps=1, seeds=[0],
+    assert collect([Env()], [Stream()], lambda: snapshot, steps=1, seeds=[0],
                    key=jax.random.key(1), codec=codec, prepare=spec.prepare_observation) == (1, 1)
     assert [int(x) for x in messages] == [1, 2, 1]
     assert all(x.dtype == np.int32 for x in messages)

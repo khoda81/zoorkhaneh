@@ -8,9 +8,9 @@ from pydantic import Field, NonNegativeInt, PositiveInt
 
 from . import archive
 from .config import Capacity, PositiveFinite, Probability
-from .engine import replay
+from .engine import learner, replay
 from .engine.replay_runtime import HeadReplay
-from .engine.trainer import Policy, Trainer
+from .engine.trainer import Trainer
 from .model import ModelSpec, ObservationTree
 from .observation import ObservationCodec
 
@@ -71,7 +71,7 @@ def _restore_memory(memory, meta, config, spec, device):
 
 
 def save_replay(path, trainer, env):
-    spec = trainer.policy.spec
+    spec = trainer.spec
     memory, rng = trainer.replay.export()
     meta = ReplayMetadata(
         env=env,
@@ -105,9 +105,9 @@ def save(path, trainer, env, config):
     memory, rng = trainer.replay.export()
     meta = CheckpointMetadata(
         env=env,
-        model=trainer.policy.spec,
+        model=trainer.spec,
         version=trainer.updates,
-        p=trainer.policy.definition.p,
+        p=state.policy.p,
         optimizer=config.optimizer,
         lr=config.lr,
         batch_size=trainer.batch_size,
@@ -120,7 +120,7 @@ def save(path, trainer, env, config):
     archive.save(
         path,
         meta,
-        policy=state.params,
+        policy=state.policy,
         optimizer=state.optimizer,
         key=jax.random.key_data(state.key),
         replay=memory,
@@ -144,10 +144,10 @@ def load(path, config, optimizer, device):
         key = jax.random.key(0)
         if str(jax.random.key_impl(key)) != meta.key_impl:
             raise ValueError("checkpoint PRNG implementation mismatch")
-        params = jax.eval_shape(meta.model.build(p=meta.p).init, key)
+        policy = jax.eval_shape(lambda k: meta.model.build(k, p=meta.p), key)
         return {
-            "policy": params,
-            "optimizer": jax.eval_shape(optimizer.init, params),
+            "policy": policy,
+            "optimizer": jax.eval_shape(optimizer.init, policy),
             "key": jax.random.key_data(key),
             "replay": _memory_layout(meta.model, meta.capacity) if meta.replay_initialized else None,
         }
@@ -155,13 +155,9 @@ def load(path, config, optimizer, device):
     with jax.default_device(device):
         meta, groups = archive.read(path, CheckpointMetadata, templates, device)
         memory = _restore_memory(groups["replay"], meta, config, meta.model, device)
-        policy = Policy(meta.model, meta.model.build(p=meta.p), groups["policy"])
+        state = learner.State(groups["policy"], groups["optimizer"], jax.random.wrap_key_data(groups["key"]))
         trainer = Trainer(
-            policy,
-            optimizer,
-            groups["optimizer"],
-            memory,
-            jax.random.wrap_key_data(groups["key"]),
+            meta.model, state, optimizer, memory,
             batch_size=meta.batch_size,
             temporal_size=meta.temporal_size,
             updates=meta.version,

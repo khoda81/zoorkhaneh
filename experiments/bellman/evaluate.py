@@ -11,9 +11,8 @@ from zoorkhaneh import actor_io
 
 
 def evaluate(file, episodes=100):
-    policy = file.build()
     actor = file.snapshot.actor
-    sample = jax.jit(policy.sample_batch)
+    sample = jax.jit(type(actor).sample_batch)
     envs = [gym.make("CartPole-v1") for _ in range(episodes)]
     returns = np.zeros(episodes)
     active = set(range(episodes))
@@ -39,16 +38,18 @@ def evaluate(file, episodes=100):
         "capped": int(np.sum(returns == 500)),
         "returns": returns.tolist(),
     }
-    decoder = policy.decoder
-    if hasattr(decoder, "terminal"):
-        values = jax.jit(jax.vmap(policy.action_values, in_axes=(None, 0, None)))
+    from experiments.bellman.table import TableDecoder, context
+
+    if isinstance(actor.decoder, TableDecoder):
+        states, actions, terminal = context()
+        values = jax.jit(jax.vmap(type(actor).action_values, in_axes=(None, 0, None)))
         errors = []
-        for z in [-1.0, 0.0, 1.0] if policy.latent_dim else [0.0]:
-            latent = np.full(policy.latent_dim, z, dtype=np.float32)
-            q = np.asarray(values(actor, decoder.states, latent))
-            v = np.where(decoder.terminal | (policy.p == 1), 0.0, np.roll(q.max(1), -1))
-            actual = q[np.arange(len(q)), decoder.actions]
-            residual = (v - actual) + (1 - policy.p * v)
+        for z in [-1.0, 0.0, 1.0] if actor.latent_dim else [0.0]:
+            latent = np.full(actor.latent_dim, z, dtype=np.float32)
+            q = np.asarray(values(actor, states, latent))
+            v = np.where(terminal | (actor.p == 1), 0.0, np.roll(q.max(1), -1))
+            actual = q[np.arange(len(q)), actions]
+            residual = (v - actual) + (1 - actor.p * v)
             errors.append(float(np.max(np.abs(residual))))
         result["anchor_error"] = max(errors)
     return result

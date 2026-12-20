@@ -27,8 +27,8 @@ def trainer_args(tmp_path):
     )
     actor = tmp_path / "input.npz"
     with jax.default_device(cpu):
-        params = spec.build(p=.01).init(jax.random.key(42))
-    actor_io.save(actor, "example-v0", spec, ActorSnapshot(9, params, 0.01))
+        params = spec.build(jax.random.key(42), p=.01)
+    actor_io.save(actor, "example-v0", spec, ActorSnapshot(9, params))
     return [
         "--capacity", "8", "--batch-size", "8", "--temporal-size", "2",
         "--p", "1e-2", "--lr", ".003", "--optimizer", "adam",
@@ -41,7 +41,7 @@ def test_native_trainer_reports_applied_config(trainer_args):
     engine, env_id, config = create_trainer(trainer_args)
     assert env_id == "example-v0"
     assert config.lr == .003 and config.optimizer == "adam"
-    assert config.p == engine.policy.definition.p == .01
+    assert config.p == engine.state.policy.p == .01
     assert config.batch_size == engine.batch_size == 8
     assert config.temporal_size == engine.temporal_size == 2
     assert config.capacity == engine.replay.capacity == 8
@@ -50,7 +50,7 @@ def test_native_trainer_reports_applied_config(trainer_args):
 def test_new_run_can_reuse_actor_weights_with_a_new_discount(trainer_args):
     trainer_args[trainer_args.index("--p") + 1] = "0.5"
     engine, _, _ = create_trainer(trainer_args)
-    assert engine.policy.definition.p == 0.5
+    assert engine.state.policy.p == 0.5
 
 
 def test_missing_seed_is_resolved_once(trainer_args, monkeypatch, capsys):
@@ -85,7 +85,7 @@ def test_loaded_actor_does_not_create_environment(trainer_args, monkeypatch):
     assert env_id == "example-v0"
     assert engine.replay.size == 0
     expected = actor_io.load(trainer_args[-1], jax.devices("cpu")[0])
-    for a, b in zip(jax.tree.leaves(expected.snapshot.actor), jax.tree.leaves(engine.policy.params)):
+    for a, b in zip(jax.tree.leaves(expected.snapshot.actor), jax.tree.leaves(engine.state.policy)):
         np.testing.assert_array_equal(a, b)
 
 
@@ -115,11 +115,11 @@ def test_fresh_actor_without_file(tmp_path, trainer_args):
     engine, env_id, _ = create_trainer(fresh)
     assert env_id == "CartPole-v1"
     assert engine.replay.size == 0
-    assert engine.policy.spec.num_actions == 2
-    assert engine.policy.spec.obs_tree.shape == (4,)
+    assert engine.spec.num_actions == 2
+    assert engine.spec.obs_tree.shape == (4,)
     again, _, _ = create_trainer(fresh)
-    for a, b in zip(jax.tree.leaves(engine.policy.params),
-                    jax.tree.leaves(again.policy.params)):
+    for a, b in zip(jax.tree.leaves(engine.state.policy),
+                    jax.tree.leaves(again.state.policy)):
         np.testing.assert_array_equal(a, b)
 
     path = tmp_path / "missing.npz"
@@ -141,10 +141,10 @@ def test_policy_bytes_match_current_weights(trainer_args):
                                            (1, None, 0, 0, 0.0)])
     engine.replay.commit_staged()
     engine.update(2)
-    encoded = actor_io.dumps(env_id, engine.policy.spec, ActorSnapshot(2, engine.policy.params, 0.01))
+    encoded = actor_io.dumps(env_id, engine.spec, ActorSnapshot(2, engine.state.policy))
     snapshot = actor_io.loads(encoded, jax.devices("cpu")[0])
     assert snapshot.env == env_id and snapshot.snapshot.version == 2
-    for a, b in zip(jax.tree.leaves(engine.policy.params),
+    for a, b in zip(jax.tree.leaves(engine.state.policy),
                     jax.tree.leaves(snapshot.snapshot.actor)):
         np.testing.assert_array_equal(a, b)
 
@@ -207,15 +207,15 @@ def test_native_io_policy_and_experience(trainer_args):
 
     native = load_native()
     engine, env_id, _ = create_trainer(trainer_args)
-    spec = engine.policy.spec
+    spec = engine.spec
     codec = ObservationCodec(spec.storage_spec())
     io = native.Io("http://127.0.0.1:1", "test", "127.0.0.1:0", "127.0.0.1:0",
                    codec.schema, spec.num_actions, engine.replay.capacity)
     policy_url = f"http://{io.policy_address()}/policy"
     address = io.experience_address()
     worker = PolicyWorker(
-        io, (0, engine.policy.params),
-        lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, engine.policy.definition.p)),
+        io, (0, engine.state.policy),
+        lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params)),
         native.PolicyBytes,
     )
     worker.start()
@@ -238,10 +238,10 @@ def test_native_io_policy_and_experience(trainer_args):
         engine.replay.commit_staged()
         assert engine.replay.size == 1
         state, _ = jax.block_until_ready(engine.update(1))
-        worker.offer(1, state.params)
+        worker.offer(1, state.policy)
         actual = actor_io.download(policy_url, jax.devices("cpu")[0])
         assert actual.snapshot.version == 1
-        for a, b in zip(jax.tree.leaves(state.params), jax.tree.leaves(actual.snapshot.actor)):
+        for a, b in zip(jax.tree.leaves(state.policy), jax.tree.leaves(actual.snapshot.actor)):
             np.testing.assert_array_equal(a, b)
     finally:
         worker.close()

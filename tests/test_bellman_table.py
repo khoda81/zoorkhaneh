@@ -13,41 +13,40 @@ from zoorkhaneh.experience import LINKED, TemporalBatch
 @pytest.mark.parametrize("latent_dim", [0, 1])
 def test_context_and_query(monkeypatch, latent_dim):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
-    from experiments.bellman.table import make_policy
+    from experiments.bellman.table import context, make_policy
 
     p = 0.1
 
     policy = make_policy(
+        jax.random.key(42),
         gym.spaces.Box(-1, 1, (4,)), 2, p=p, latent_dim=latent_dim
     )
-    params = policy.init(jax.random.key(42))
-    decoder = policy.decoder
-    obs = jnp.asarray(decoder.states)
+    states, action, terminal = context()
+    obs = jnp.asarray(states)
     latent = jnp.full((latent_dim,), 0.75)
-    read = jax.jit(jax.vmap(policy.action_values, in_axes=(None, 0, None)))
-    q = np.asarray(read(params, obs, latent))
+    read = jax.jit(jax.vmap(type(policy).action_values, in_axes=(None, 0, None)))
+    q = np.asarray(read(policy, obs, latent))
     ids = np.arange(len(obs))
-    action = decoder.actions
     observed = q[ids, action]
-    target = 1 + (1 - p) * np.where(decoder.terminal, 0.0, np.roll(q.max(1), -1))
+    target = 1 + (1 - p) * np.where(terminal, 0.0, np.roll(q.max(1), -1))
     np.testing.assert_allclose(observed, target, atol=3e-5, rtol=0)
 
-    base, slopes, query = params.decoder
+    base, slopes, query = policy.decoder
     beta = jax.nn.softmax(base[ids, action, None] * slopes, axis=0)
 
     def alpha(x):
         return jax.nn.softmax(
-            decoder.query.apply(query, x, latent, p=p).reshape(2, -1), -1
+            query.decode(jnp.concatenate((x, latent)), p=p).reshape(2, -1), -1
         )
 
     delta = observed - base[ids, action]
     free = base + jax.vmap(alpha)(obs) @ (beta.T @ delta)
     np.testing.assert_allclose(q[ids, 1 - action], free[ids, 1 - action], atol=5e-5)
     x = jnp.array([0.04, -0.03, 0.02, -0.01])
-    prediction = read(params, x[None], latent)[0]
+    prediction = read(policy, x[None], latent)[0]
     np.testing.assert_allclose(prediction, alpha(x) @ (beta.T @ observed), atol=3e-5)
     if latent_dim:
-        assert not np.allclose(prediction, read(params, x[None], -latent)[0])
+        assert not np.allclose(prediction, read(policy, x[None], -latent)[0])
 
     batch = TemporalBatch(
         jnp.stack([x, -x])[None],
@@ -55,7 +54,7 @@ def test_context_and_query(monkeypatch, latent_dim):
         jnp.ones((1, 1)),
         jnp.full((1, 1), LINKED),
     )
-    gradients = jax.jit(jax.grad(policy.loss))(params, batch, jax.random.key(11))
+    gradients = jax.jit(jax.grad(type(policy).loss))(policy, batch, jax.random.key(11))
     for group in gradients.decoder:
         norm = sum(float(jnp.linalg.norm(g)) for g in jax.tree.leaves(group))
         assert np.isfinite(norm) and 0 < norm

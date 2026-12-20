@@ -11,9 +11,8 @@ from zoorkhaneh import actor_io
 
 
 def control(file):
-    policy = file.build()
     params = file.snapshot.actor
-    infer = jax.jit(policy.sample_batch)
+    infer = jax.jit(type(file.snapshot.actor).sample_batch)
     envs = [gym.make(file.env) for _ in range(64)]
     obs = np.stack([env.reset(seed=810000 + i)[0] for i, env in enumerate(envs)])
     peak = obs[:, 0].copy()
@@ -59,7 +58,7 @@ def sea_probabilities(policy):
     k = np.arange(SIZE)
     obs[k, k, k] = 1.0
     z = policy.sample_latents(jax.random.key(810000), (16384,), np.float32)
-    all_obs = jax.vmap(policy.act, in_axes=(None, 0, None))
+    all_obs = jax.vmap(type(policy).act, in_axes=(None, 0, None))
     grid = jax.jit(jax.vmap(all_obs, in_axes=(None, None, 0)))
 
     def measure(params):
@@ -86,7 +85,7 @@ if __name__ == "__main__":
 
         last = load(paths[-1])
         if "DeepSea" in last.env:
-            measure = sea_probabilities(last.build())
+            measure = sea_probabilities(last.snapshot.actor)
             result = {path.stem: measure(load(path).snapshot.actor) for path in paths}
             print(folder, result[paths[-1].stem], flush=True)
         else:

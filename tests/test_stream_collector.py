@@ -26,8 +26,9 @@ class Stream:
         self.messages.append(message)
 
 
+@jax.tree_util.register_static
 class Policy:
-    def sample_batch(self, params, obs, key):
+    def sample_batch(self, obs, key):
         return jnp.zeros(obs.shape[0], dtype=jnp.int32)
 
 
@@ -35,7 +36,8 @@ def test_collector_terminal_and_truncated_messages_and_exact_budget():
     envs = [Env(), Env()]
     streams = [Stream(), Stream()]
     progress = []
-    count, episodes = collect(envs, streams, Policy(), lambda: ActorSnapshot(7, None, 0.01),
+    policy = Policy()
+    count, episodes = collect(envs, streams, lambda: ActorSnapshot(7, policy),
                               steps=5, seeds=[0, 1], key=jax.random.key(42),
                               progress=lambda *args: progress.append(args))
     assert progress == [(2, 2, 7), (4, 4, 7), (5, 4, 7)]
@@ -53,13 +55,14 @@ def test_collector_terminal_and_truncated_messages_and_exact_budget():
 
 
 def test_episode_latent_resets_per_stream_at_both_boundaries():
+    @jax.tree_util.register_static
     class LatentPolicy:
         latent_dim = 1
 
         def sample_latents(self, key, shape, dtype):
             return jax.random.randint(key, (*shape, 1), 0, 100000).astype(dtype)
 
-        def act(self, params, obs, latent):
+        def act(self, obs, latent):
             return latent[0].astype(jnp.int32)
 
     class Episodes:
@@ -76,7 +79,8 @@ def test_episode_latent_resets_per_stream_at_both_boundaries():
             return np.zeros(1, np.float32), 0., n == self.length, n == 2*self.length, {}
 
     envs = [Episodes(2), Episodes(3)]
-    collect(envs, [Stream(), Stream()], LatentPolicy(), lambda: ActorSnapshot(0, None, 0.01),
+    policy = LatentPolicy()
+    collect(envs, [Stream(), Stream()], lambda: ActorSnapshot(0, policy),
             steps=14, seeds=[0,1], key=jax.random.key(42), episode_latent=True)
     for env in envs:
         assert len(set(env.actions)) == 3

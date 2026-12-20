@@ -1,13 +1,13 @@
 """Shared Gymnasium action coordinates and immutable actor snapshots."""
 
-from typing import Any, SupportsInt, cast
+from typing import SupportsInt, cast
 
 import gymnasium as gym
 import numpy as np
 from numpy.typing import ArrayLike
 from pydantic.dataclasses import dataclass
 
-from ..config import CONFIG, Probability
+from ..config import CONFIG
 
 
 class ActionSpace:
@@ -52,7 +52,6 @@ class ActionSpace:
 
 
 @dataclass(frozen=True, config=CONFIG)
-class ActorSnapshot:
+class ActorSnapshot[Actor]:
     version: int
-    actor: Any
-    p: Probability
+    actor: Actor

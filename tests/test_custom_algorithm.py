@@ -9,6 +9,7 @@ def test_engine_without_bundled_algorithms():
     code = textwrap.dedent("""
         import sys
         from dataclasses import dataclass
+        from typing import NamedTuple
 
         import jax
         import jax.numpy as jnp
@@ -18,27 +19,25 @@ def test_engine_without_bundled_algorithms():
         from zoorkhaneh.experience import Message, Transition
         from zoorkhaneh.engine import learner, replay
         from zoorkhaneh.engine.replay_runtime import HeadReplay
-        from zoorkhaneh.engine.trainer import Policy, Trainer
+        from zoorkhaneh.engine.trainer import Trainer
 
         @dataclass(frozen=True)
         class Spec:
             def compatible(self, other):
                 return self == other
 
-        class CustomAlgorithm:
-            def init(self, key):
-                return {"weight": jnp.float32(0)}
+        class CustomAlgorithm(NamedTuple):
+            weight: jax.Array
 
-            def loss(self, params, batch, key):
-                error = params["weight"] - batch.reward
+            def loss(self, batch, key):
+                error = self.weight - batch.reward
                 return jnp.mean(jnp.where(batch.valid, error ** 2, 0))
 
-        algorithm = CustomAlgorithm()
+        algorithm = CustomAlgorithm(jnp.zeros(()))
         optimizer = optax.sgd(.1)
-        state = learner.init(algorithm, optimizer, jax.random.key(42))
+        state = learner.State(algorithm, optimizer.init(algorithm), jax.random.key(42))
         memory = HeadReplay(replay.flat_init(4, (1,), (), jnp.int32), seed=42)
-        trainer = Trainer(Policy(Spec(), algorithm, state.params), optimizer,
-                          state.optimizer, memory, state.key,
+        trainer = Trainer(Spec(), state, optimizer, memory,
                           batch_size=16, temporal_size=3)
         memory.append([
             (1, Message(np.zeros(1, np.float32))),
@@ -46,9 +45,9 @@ def test_engine_without_bundled_algorithms():
         ])
         snapshot = trainer.policy_snapshot(include_optimizer=True)
         trained, metrics = trainer.update(3)
-        assert float(trained.params["weight"]) > 0
+        assert 0 < float(trained.policy.weight)
         trainer.restore_policy(snapshot)
-        assert float(trainer.policy.params["weight"]) == 0
+        assert float(trainer.state.policy.weight) == 0
         assert not any(name.startswith(("zoorkhaneh.algorithms", "zoorkhaneh.models",
                                          "zoorkhaneh.collectors"))
                        for name in sys.modules)
