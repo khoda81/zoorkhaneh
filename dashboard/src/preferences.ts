@@ -3,7 +3,7 @@ export interface Welcome {
   devices: string[];
   defaultLimit: number | null;
   limitCeiling: number | null;
-  gamma: number;
+  p: number;
   fps: number;
   actions: number;
   latentDim: number;

@@ -37,29 +37,29 @@ def context():
     return np.stack(states), np.asarray(actions, np.int32), np.asarray(ends)
 
 
-def solve(p, slopes, alpha, action, terminal, gamma):
+def solve(base, slopes, alpha, action, terminal, p):
     """Solve y = c + H u, u = beta.T (y - raw), for a binary-action context."""
     n = len(action)
     rows = jnp.arange(n)
-    raw = p[rows, action]
+    raw = base[rows, action]
     beta = jax.nn.softmax(raw[:, None] * slopes, axis=0)
     other = 1 - action
-    free = p[rows, other]
+    free = base[rows, other]
     weights = alpha[rows, other]
-    # Distance t to an exit gives 1 + gamma + ... + gamma**(t-1).
-    # Precompute in float64 on the host to avoid cancellation near gamma=1.
-    powers = gamma ** np.arange(n + 1)
-    returns = jnp.asarray(np.cumsum(np.r_[0.0, powers[:-1]]), jnp.float32)
-    discounts = jnp.asarray(powers, jnp.float32)
+    # Exit distances are 1..n. Compute the unit-reward sums in host float64.
+    distance = np.arange(1, n + 1)
+    log_gain = distance * (np.log1p(-p) if p != 1 else -np.inf)
+    returns = jnp.asarray(distance if p == 0 else -np.expm1(log_gain) / p, jnp.float32)
+    discounts = jnp.asarray(np.exp(log_gain), jnp.float32)
 
     def evaluate(take_free):
         # e is the first edge whose successor is free, or a terminal edge.
         exit_here = terminal | jnp.roll(take_free, -1)
         e = lax.cummin(jnp.where(exit_here, rows, n), reverse=True)
-        steps = e - rows + 1
+        index = e - rows  # distance minus one
         successor = (e + 1) % n
-        gain = jnp.where(terminal[e], 0.0, discounts[steps])
-        c = returns[steps] + gain * free[successor]
+        gain = jnp.where(terminal[e], 0.0, discounts[index])
+        c = returns[index] + gain * free[successor]
         h = gain[:, None] * weights[successor]
         u = jnp.linalg.solve(jnp.eye(len(slopes)) - beta.T @ h, beta.T @ (c - raw))
         return c + h @ u, free + weights @ u
@@ -82,7 +82,7 @@ def solve(p, slopes, alpha, action, terminal, gamma):
     )
     # Only the final affine system participates in backpropagation.
     y, alternative = evaluate(policy)
-    q = jnp.zeros_like(p).at[rows, action].set(y).at[rows, other].set(alternative)
+    q = jnp.zeros_like(base).at[rows, action].set(y).at[rows, other].set(alternative)
     q = jnp.where(jnp.all(previous == policy), q, jnp.nan)
     return q, beta.T @ q[rows, action]
 
@@ -108,24 +108,24 @@ class TableDecoder:
             self.query.init(query_key),
         )
 
-    def apply(self, params, embedding, latent, *, gamma):
-        p, slopes, query = params
+    def apply(self, params, embedding, latent, *, p):
+        base, slopes, query = params
         states = jnp.asarray(self.states)
         # A batched empty latent would replicate the same solve across windows.
         if not latent.size:
             latent = jnp.empty((0,), dtype=embedding.dtype)
 
         def weights(obs):
-            logits = self.query.apply(query, obs, latent, gamma=gamma)
+            logits = self.query.apply(query, obs, latent, p=p)
             return jax.nn.softmax(logits.reshape(2, RANK), axis=-1)
 
         table, pooled = solve(
-            p,
+            base,
             slopes,
             jax.vmap(weights)(states),
             jnp.asarray(self.actions),
             jnp.asarray(self.terminal),
-            gamma,
+            p,
         )
         matches = jnp.all(states == embedding, axis=1)
         return jnp.where(
@@ -133,7 +133,7 @@ class TableDecoder:
         )
 
 
-def make_policy(observation_space, num_actions, *, gamma, latent_dim=0):
+def make_policy(observation_space, num_actions, *, p, latent_dim=0):
     if observation_space.shape != (4,) or num_actions != 2:
         raise ValueError("Expected CartPole-v1")
     return DiscretePolicy.create(
@@ -142,5 +142,5 @@ def make_policy(observation_space, num_actions, *, gamma, latent_dim=0):
         lambda features, actions: TableDecoder(
             DenseDecoder((64, 64), features, actions * RANK), *context()
         ),
-        gamma=gamma, latent_dim=latent_dim,
+        p=p, latent_dim=latent_dim,
     )

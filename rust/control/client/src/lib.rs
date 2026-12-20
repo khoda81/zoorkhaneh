@@ -19,7 +19,7 @@ use zoorkhaneh_runtime::{experience::{self, Event, Schema}, policy_http, Server,
 struct AppliedState {
     target: u64,
     lr: f64,
-    gamma: f64,
+    p: f64,
     batch_size: u64,
     temporal_size: u64,
     optimizer: String,
@@ -90,7 +90,7 @@ fn control(
                     if let Some(state) = report.state {
                         if last_state.as_ref() != Some(&state) {
                             if let Err(err) = conn.reducers.report_state(
-                                state.target, state.lr, state.gamma, state.batch_size,
+                                state.target, state.lr, state.p, state.batch_size,
                                 state.temporal_size, state.optimizer.clone(),
                                 state.update_chunk, state.replay_capacity,
                             ) {
@@ -252,10 +252,10 @@ impl Io {
         self.policy.lock().expect("policy lock").as_ref().map(|s| s.address().to_string())
     }
 
-    fn report_state(&self, target: u64, lr: f64, gamma: f64, batch_size: u64,
+    fn report_state(&self, target: u64, lr: f64, p: f64, batch_size: u64,
                     temporal_size: u64, optimizer: String, update_chunk: u64, replay_capacity: u64) {
         self.reports.lock().expect("reports lock").state = Some(AppliedState {
-            target, lr, gamma, batch_size, temporal_size, optimizer, update_chunk, replay_capacity,
+            target, lr, p, batch_size, temporal_size, optimizer, update_chunk, replay_capacity,
         });
     }
 

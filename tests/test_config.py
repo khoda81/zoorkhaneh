@@ -9,7 +9,7 @@ from zoorkhaneh.config import parse_config
 
 SETTINGS = {
     "initialization": CreateActor(env="CartPole-v1", model="zoorkhaneh.models.mlp"),
-    "capacity": 8, "batch_size": 4, "gamma": .99, "lr": .003, "optimizer": "adam", "seed": 0,
+    "capacity": 8, "batch_size": 4, "p": .01, "lr": .003, "optimizer": "adam", "seed": 0,
 }
 
 
@@ -18,13 +18,13 @@ SETTINGS = {
     ({"capacity": 2**31}, {"capacity"}),
     ({"batch_size": 0}, {"batch_size"}),
     ({"temporal_size": 0}, {"temporal_size"}),
-    ({"gamma": 2}, {"gamma"}),
+    ({"p": 2}, {"p"}),
     ({"lr": -1}, {"lr"}),
     ({"lr": float("inf")}, {"lr"}),
     ({"optimizer": "invalid"}, {"optimizer"}),
     ({"seed": -1}, {"seed"}),
     ({"seed": 2**32}, {"seed"}),
-    ({"batch_size": 0, "gamma": 2, "lr": -1}, {"batch_size", "gamma", "lr"}),
+    ({"batch_size": 0, "p": 2, "lr": -1}, {"batch_size", "p", "lr"}),
 ])
 def test_invalid_native_config_identifies_fields(kwargs, fields):
     with pytest.raises(ValidationError) as error:
@@ -41,8 +41,8 @@ def test_native_experiment_choices_are_required(field):
 
 
 def test_native_defaults_and_undiscounted():
-    args = TrainerConfig(**(SETTINGS | {"gamma": 1.0}))
-    assert args.gamma == 1
+    args = TrainerConfig(**(SETTINGS | {"p": 0.0}))
+    assert args.p == 0
     assert args.device is None and args.temporal_size == 1
     assert not args.mutable_replay
 
@@ -66,7 +66,7 @@ def test_new_entrypoint_configs():
 
     shared = [
         "--capacity", "8",
-        "--batch-size", "4", "--gamma", ".99", "--lr", ".003",
+        "--batch-size", "4", "--p", "1e-2", "--lr", ".003",
         "--optimizer", "adam", "--seed", "0", "--mutable-replay",
     ]
     args = parse_config(TrainerConfig, [
@@ -93,16 +93,18 @@ def test_new_entrypoint_configs():
     with pytest.raises(ValidationError):
         replace(play, port=0)
 
-def test_daemon_and_trainer_share_one_cli(monkeypatch):
+@pytest.mark.parametrize("value", ["1e-2", "1e-12", "0", "1"])
+def test_daemon_and_trainer_share_one_cli(monkeypatch, value):
     from scripts.train import DaemonConfig
     monkeypatch.setenv("ZOORKHANEH_DATABASE", "test-db")
     args = parse_config(DaemonConfig, [
         "--capacity", "8", "--uri", "http://localhost:3000",
-        "--batch-size", "4", "--gamma", ".99", "--lr", ".003",
+        "--batch-size", "4", "--p", value, "--lr", ".003",
         "--optimizer", "adam", "--update-chunk", "32",
         "initialization:create-actor", "--initialization.env", "CartPole-v1",
         "--initialization.model", "zoorkhaneh.models.mlp",
     ])
+    assert args.p == float(value)
     assert args.database == "test-db" and args.update_chunk == 32
     assert args.capacity == 8 and args.seed is None
 

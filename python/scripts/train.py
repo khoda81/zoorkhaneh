@@ -53,7 +53,8 @@ class TrainerConfig:
     capacity: Capacity
     batch_size: PositiveInt
     temporal_size: PositiveInt = 1
-    gamma: Probability
+    p: Probability
+    """Per-step discount probability, e.g. 1e-2. Zero is undiscounted. One uses only immediate rewards."""
     lr: PositiveFinite
     optimizer: Literal["adam", "sgd"]
     seed: Seed | None = None
@@ -145,7 +146,7 @@ def create_trainer(args: TrainerConfig) -> tuple[Trainer, str, TrainerConfig]:
     if isinstance(args, DaemonConfig):
         args.validate_model_source(spec)
 
-    definition = spec.build(gamma=args.gamma)
+    definition = spec.build(p=args.p)
     observation_spec = spec.storage_spec()
     # Reject unsupported wire dtypes/shapes before opening the server.
     ObservationCodec(observation_spec).header(spec.num_actions)
@@ -179,13 +180,13 @@ def main() -> None:
     from zoorkhaneh.observation import ObservationCodec
 
     spec = trainer.policy.spec
-    gamma = trainer.policy.definition.gamma
+    p = trainer.policy.definition.p
     io = None
     try:
         io = native.Io(config.uri, config.database, config.experience_addr, config.policy_addr,
                        ObservationCodec(spec.storage_spec()).schema, spec.num_actions, trainer.replay.capacity)
         run(trainer, io, config,
-            lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, gamma)),
+            lambda version, params: actor_io.dumps(env_id, spec, ActorSnapshot(version, params, p)),
             native.PolicyBytes)
         # The scheduler only returns after a requested, orderly shutdown.
         io.close()

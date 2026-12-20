@@ -40,24 +40,24 @@ def test_model_factory_return_contract(monkeypatch):
     spec = model.ModelSpec.from_space("example", space, 2)
     for result, error, message in (
         (None, TypeError, "DiscretePolicy"),
-        (make_policy(space, 3, gamma=0.99), ValueError, "one value per action"),
-        (make_policy(space, 2, gamma=0.5), ValueError, "gamma"),
+        (make_policy(space, 3, p=0.01), ValueError, "one value per action"),
+        (make_policy(space, 2, p=0.5), ValueError, "p"),
     ):
         monkeypatch.setattr(
             model,
             "import_module",
             lambda _, result=result: SimpleNamespace(
-                make_policy=lambda *_, gamma: result
+                make_policy=lambda *_, p: result
             ),
         )
         with pytest.raises(error, match=message):
-            spec.build(space, gamma=0.99)
+            spec.build(space, p=0.01)
 
 
-@pytest.mark.parametrize("gamma", [-0.01, 1.01, float("nan")])
-def test_policy_rejects_invalid_gamma(gamma):
-    with pytest.raises(ValueError, match="gamma"):
-        make_policy(gym.spaces.Box(-1, 1, (4,)), 2, gamma=gamma)
+@pytest.mark.parametrize("p", [-0.01, 1.01, float("nan")])
+def test_policy_rejects_invalid_p(p):
+    with pytest.raises(ValueError, match="p"):
+        make_policy(gym.spaces.Box(-1, 1, (4,)), 2, p=p)
 
 
 def test_model_rejects_mismatched_observation_space():
@@ -65,7 +65,7 @@ def test_model_rejects_mismatched_observation_space():
         "zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2
     )
     with pytest.raises(ValueError, match="observation space"):
-        spec.build(gym.spaces.Box(-1, 1, (3,)), gamma=.99)
+        spec.build(gym.spaces.Box(-1, 1, (3,)), p=.01)
 
 
 @pytest.mark.parametrize("layer", [
@@ -94,6 +94,6 @@ def test_dense_decoder_composes_all_layers(hidden):
         expected = jax.nn.silu(jax.nn.silu(features @ w1 + b1) @ w2 + b2)
     weights, bias = params[-1]
     np.testing.assert_allclose(
-        decoder.apply(params, features[:1], features[1:], gamma=0.9),
+        decoder.apply(params, features[:1], features[1:], p=0.1),
         expected @ weights + bias,
     )

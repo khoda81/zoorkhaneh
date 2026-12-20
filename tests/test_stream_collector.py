@@ -35,7 +35,7 @@ def test_collector_terminal_and_truncated_messages_and_exact_budget():
     envs = [Env(), Env()]
     streams = [Stream(), Stream()]
     progress = []
-    count, episodes = collect(envs, streams, Policy(), lambda: ActorSnapshot(7, None, 0.99),
+    count, episodes = collect(envs, streams, Policy(), lambda: ActorSnapshot(7, None, 0.01),
                               steps=5, seeds=[0, 1], key=jax.random.key(42),
                               progress=lambda *args: progress.append(args))
     assert progress == [(2, 2, 7), (4, 4, 7), (5, 4, 7)]
@@ -76,7 +76,7 @@ def test_episode_latent_resets_per_stream_at_both_boundaries():
             return np.zeros(1, np.float32), 0., n == self.length, n == 2*self.length, {}
 
     envs = [Episodes(2), Episodes(3)]
-    collect(envs, [Stream(), Stream()], LatentPolicy(), lambda: ActorSnapshot(0, None, .99),
+    collect(envs, [Stream(), Stream()], LatentPolicy(), lambda: ActorSnapshot(0, None, 0.01),
             steps=14, seeds=[0,1], key=jax.random.key(42), episode_latent=True)
     for env in envs:
         assert len(set(env.actions)) == 3

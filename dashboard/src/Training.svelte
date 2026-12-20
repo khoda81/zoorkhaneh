@@ -307,7 +307,7 @@
     <p id="configured">Configured target {fmt(target)} · remaining {fmt(remaining)}</p>
     <p id="active-settings">
       {#if applied}
-        {applied.optimizer} · lr {applied.lr} · γ {applied.gamma} · batch {applied.batchSize} · TD {applied.temporalSize}
+        {applied.optimizer} · lr {applied.lr} · p {applied.p} · batch {applied.batchSize} · TD {applied.temporalSize}
         · scan {applied.updateChunk} · capacity {fmt(applied.replayCapacity)}
       {:else}
         Applied settings —

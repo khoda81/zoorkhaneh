@@ -22,6 +22,7 @@ class _ReplayState(archive.Metadata):
 
 
 class ReplayMetadata(_ReplayState):
+    format = "zoorkhaneh/1"
     kind: Literal["replay"] = "replay"
     env: str
     observation: ObservationTree
@@ -35,7 +36,7 @@ class CheckpointMetadata(_ReplayState):
     env: str
     model: ModelSpec
     version: NonNegativeInt
-    gamma: Probability
+    p: Probability
     batch_size: PositiveInt
     temporal_size: PositiveInt
     optimizer: Literal["adam", "sgd"]
@@ -106,7 +107,7 @@ def save(path, trainer, env, config):
         env=env,
         model=trainer.policy.spec,
         version=trainer.updates,
-        gamma=trainer.policy.definition.gamma,
+        p=trainer.policy.definition.p,
         optimizer=config.optimizer,
         lr=config.lr,
         batch_size=trainer.batch_size,
@@ -136,14 +137,14 @@ def load(path, config, optimizer, device):
             "lr",
             "batch_size",
             "temporal_size",
-            "gamma",
+            "p",
         ):
             if getattr(config, name) != getattr(meta, name):
                 raise ValueError(f"checkpoint {name} mismatch")
         key = jax.random.key(0)
         if str(jax.random.key_impl(key)) != meta.key_impl:
             raise ValueError("checkpoint PRNG implementation mismatch")
-        params = jax.eval_shape(meta.model.build(gamma=meta.gamma).init, key)
+        params = jax.eval_shape(meta.model.build(p=meta.p).init, key)
         return {
             "policy": params,
             "optimizer": jax.eval_shape(optimizer.init, params),
@@ -154,7 +155,7 @@ def load(path, config, optimizer, device):
     with jax.default_device(device):
         meta, groups = archive.read(path, CheckpointMetadata, templates, device)
         memory = _restore_memory(groups["replay"], meta, config, meta.model, device)
-        policy = Policy(meta.model, meta.model.build(gamma=meta.gamma), groups["policy"])
+        policy = Policy(meta.model, meta.model.build(p=meta.p), groups["policy"])
         trainer = Trainer(
             policy,
             optimizer,

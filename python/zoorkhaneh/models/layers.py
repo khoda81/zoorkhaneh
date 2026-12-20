@@ -131,7 +131,7 @@ class DenseDecoder:
             layers.append((weights, jnp.zeros(target, jnp.float32)))
         return tuple(layers)
 
-    def apply(self, params, embedding, latent, *, gamma):
+    def apply(self, params, embedding, latent, *, p):
         features = jnp.concatenate((embedding, latent))
         for weights, bias in params[:-1]:
             features = jax.nn.silu(features @ weights + bias)

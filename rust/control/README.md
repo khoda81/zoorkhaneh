@@ -36,7 +36,7 @@ The generated bindings are deliberately not hand-written. The Python daemon
 imports the native extension from the Cargo target directory. Both Cargo.lock
 files are committed. To start from an existing actor with empty replay:
 
-    uv run --extra cuda zoorkhaneh --update-chunk 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
+    uv run --extra cuda zoorkhaneh --update-chunk 128 --capacity 65536 --batch-size 64 --temporal-size 8 --p 1e-2 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
 
 Tyro parses one unified configuration, including daemon and trainer options:
 
@@ -62,14 +62,17 @@ The client retains the last received target on disconnect, reconnects in its
 own thread, then reconciles against the current database target. Routine console logging is disabled. Changed status is coalesced in the control thread and published without a one-second throttle; reported_at is the database timestamp.
 
 The control plane separates `trainer_config` (desired target), `trainer_state`
-(applied target, learning rate, discount, batch and temporal sizes, optimizer,
+(applied target, learning rate, `p`, batch and temporal sizes, optimizer,
 scan size and replay capacity), and `trainer_telemetry` (latest counters and loss).
 Applied settings are reported on change, not appended to telemetry. Only the target
 has a controller-facing setter. Reporting reducers remain trusted-local, not
 access-controlled. The telemetry table is still a replaceable snapshot; event
 streaming and asynchronous raw tensor delivery are separate future changes.
 
-This schema replaces `trainer_status`. For an existing prototype database, publish
+The current `trainer_state` reports `p`, the fraction removed from the
+successor value each step. The previous schema interpreted this numeric
+field as the retained fraction. Use matching module, daemon and dashboard
+builds to avoid silently misreporting the discount. For an existing prototype database, publish
 to a fresh database name and regenerate both clients' bindings; the new database
 starts with target zero. The old database need not be deleted.
 
@@ -207,7 +210,7 @@ Future transports can carry the same node/edge representation. No shared memory 
 Start the daemon with empty replay and a fresh policy (or load an existing
 snapshot). For example:
 
-    uv run --extra cuda zoorkhaneh --update-chunk 128 --capacity 65536 --batch-size 64 --temporal-size 8 --gamma 0.99 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
+    uv run --extra cuda zoorkhaneh --update-chunk 128 --capacity 65536 --batch-size 64 --temporal-size 8 --p 1e-2 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
 
 In separate terminals:
 

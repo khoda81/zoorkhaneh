@@ -100,7 +100,7 @@ def run(task, mode, root, seed, seconds):
 
     trainer = launch(
         "scripts.train",
-        f"--capacity 1000000 --batch-size 512 --gamma 0.99 --lr 1e-3 --optimizer adam --seed {seed} --device gpu initialization:create-actor --initialization.env {env_id} --initialization.model {model}".split(),
+        f"--capacity 1000000 --batch-size 512 --p 1e-2 --lr 1e-3 --optimizer adam --seed {seed} --device gpu initialization:create-actor --initialization.env {env_id} --initialization.model {model}".split(),
         "trainer.log",
     )
     collector = None

@@ -140,7 +140,7 @@
 <div class="metrics">
   <div class="metric">
     <span class="label">TD residual</span>
-    <output id="td">{format(last ? residual(last, player.info.gamma) : null)}</output>
+    <output id="td">{format(last ? residual(last, player.info.p) : null)}</output>
   </div>
   <div class="metric">
     <span class="label">Action gap</span>

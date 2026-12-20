@@ -46,11 +46,10 @@ def evaluate(file, episodes=100):
         for z in [-1.0, 0.0, 1.0] if policy.latent_dim else [0.0]:
             latent = np.full(policy.latent_dim, z, dtype=np.float32)
             q = np.asarray(values(actor, decoder.states, latent))
-            target = 1 + file.snapshot.gamma * np.where(
-                decoder.terminal, 0.0, np.roll(q.max(1), -1)
-            )
+            v = np.where(decoder.terminal | (policy.p == 1), 0.0, np.roll(q.max(1), -1))
             actual = q[np.arange(len(q)), decoder.actions]
-            errors.append(float(np.max(np.abs(actual - target))))
+            residual = (v - actual) + (1 - policy.p * v)
+            errors.append(float(np.max(np.abs(residual))))
         result["anchor_error"] = max(errors)
     return result
 

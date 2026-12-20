@@ -17,9 +17,11 @@ export function maximum(q: number[]) {
   return q.reduce((best, value, i) => (q[best] < value ? i : best), 0);
 }
 
-export function residual(move: Move, gamma: number) {
+export function residual(move: Move, p: number) {
   const e = move.estimate;
-  return e && move.reward + gamma * e.bootstrap - e.q;
+  if (!e) return null;
+  const v = p === 1 ? 0 : e.bootstrap;
+  return (v - e.q) + (move.reward - p * v);
 }
 
 // Each edge is evaluated with one model and latent. The line uses the
@@ -35,7 +37,7 @@ export class Forecast {
   private weight = 1;
 
   constructor(
-    private readonly gamma: number,
+    private readonly p: number,
     initial: number | null = null,
   ) {
     this.values = [initial];
@@ -49,7 +51,7 @@ export class Forecast {
     const revision =
       e === null || before === null ? null : this.earned + this.weight * (e.q + e.gap) - before;
     this.earned += this.weight * move.reward;
-    const nextWeight = this.weight * this.gamma;
+    const nextWeight = this.weight - this.p * this.weight;
     const after =
       move.terminated || nextWeight === 0
         ? this.earned
@@ -64,7 +66,7 @@ export class Forecast {
     }
     this.values.push(after);
     this.expected.push(chosen);
-    this.surprise.push(e === null ? null : this.weight * residual(move, this.gamma)!);
+    this.surprise.push(e === null ? null : this.weight * residual(move, this.p)!);
     this.revaluation.push(revision);
     this.weight = nextWeight;
   }

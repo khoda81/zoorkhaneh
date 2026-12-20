@@ -2,7 +2,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
-from zoorkhaneh.algorithms.discrete import DiscretePolicy
+from zoorkhaneh.algorithms.discrete import DiscretePolicy, Parameters
 from zoorkhaneh.engine import replay
 from zoorkhaneh.models.layers import CNNEncoder, DenseDecoder, IdentityEncoder
 
@@ -12,7 +12,7 @@ from zoorkhaneh.models.layers import CNNEncoder, DenseDecoder, IdentityEncoder
 def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
     encoder = CNNEncoder((obs_dim,), (16, 32, 64)) if cnn else IdentityEncoder((obs_dim,))
     policy = DiscretePolicy.create(
-        3, encoder, lambda d, n: DenseDecoder((8, 8), d, n), gamma=.99, latent_dim=latent_dim
+        3, encoder, lambda d, n: DenseDecoder((8, 8), d, n), p=.01, latent_dim=latent_dim
     )
     params = policy.init(jax.random.key(0))
     obs = jax.random.normal(jax.random.key(1), (2, obs_dim))
@@ -47,7 +47,7 @@ def test_invalid_policy_dimensions(num_actions, obs_shape, latent_dim):
     with pytest.raises(ValueError):
         DiscretePolicy.create(
             num_actions, IdentityEncoder(obs_shape),
-            lambda d, n: DenseDecoder((8, 8), d, n), gamma=.99, latent_dim=latent_dim,
+            lambda d, n: DenseDecoder((8, 8), d, n), p=.01, latent_dim=latent_dim,
         )
 
 
@@ -55,13 +55,13 @@ def test_decoder_cannot_silently_change_latent_width():
     with pytest.raises(ValueError, match="input dimension"):
         DiscretePolicy.create(
             2, IdentityEncoder((4,)), lambda d, n: DenseDecoder((), d + 1, n),
-            gamma=1.0, latent_dim=0,
+            p=0.0, latent_dim=0,
         )
 
 
 def test_temporal_gradient_matches_individual_masked_residuals():
     policy = DiscretePolicy.create(
-        3, IdentityEncoder((4,)), lambda d, n: DenseDecoder((8, 8), d, n), gamma=.99, latent_dim=1
+        3, IdentityEncoder((4,)), lambda d, n: DenseDecoder((8, 8), d, n), p=.01, latent_dim=1
     )
     params = policy.init(jax.random.key(0))
     key = jax.random.key(1)
@@ -92,3 +92,35 @@ def test_temporal_gradient_matches_individual_masked_residuals():
     loss, grad = jax.value_and_grad(lambda p: policy.loss(p, empty, key))(params)
     assert loss == 0
     assert all(np.all(np.asarray(x) == 0) for x in jax.tree.leaves(grad))
+
+
+@pytest.mark.parametrize(
+    "p, q, v, expected",
+    [
+        (1e-4, 9999, 9999, 1e-4),
+        (1e-8, 5e7, 5e7, 0.5),
+        (0.0, 1e8, 1e8, 1.0),
+        (1.0, 0, 1e8, 1.0),
+    ],
+)
+def test_float32_loss_retains_small_reward_corrections(p, q, v, expected):
+    policy = DiscretePolicy.create(
+        1, IdentityEncoder((1,)), lambda d, n: DenseDecoder((), d, n), p=p
+    )
+    params = Parameters(
+        (), ((jnp.ones((1, 1), jnp.float32), jnp.zeros(1, jnp.float32)),)
+    )
+    batch = replay.TemporalBatch(
+        jnp.array([[[q], [v]]], jnp.float32),
+        jnp.zeros((1, 1), jnp.int32),
+        jnp.ones((1, 1), jnp.float32),
+        jnp.array([[replay.LINKED]], jnp.uint8),
+    )
+    loss, grad = jax.jit(jax.value_and_grad(policy.loss))(
+        params, batch, jax.random.key(42)
+    )
+    np.testing.assert_allclose(loss, expected**2, rtol=1e-3, atol=0)
+    if p == 1e-4:
+        np.testing.assert_allclose(
+            grad.decoder[0][1], -2 * p * expected, rtol=2e-3, atol=0
+        )

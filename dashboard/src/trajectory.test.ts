@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { Forecast, reevaluate, type Move } from "./trajectory";
+import { Forecast, reevaluate, residual, type Move } from "./trajectory";
 
-function forecast(moves: Move[], gamma: number, initial: number | null = null) {
-  const f = new Forecast(gamma, initial);
+function forecast(moves: Move[], p: number, initial: number | null = null) {
+  const f = new Forecast(p, initial);
   for (const move of moves) f.append(move);
   const { values, expected, surprise, revaluation, overrides } = f;
   return { values, expected, surprise, revaluation, overrides };
@@ -99,8 +99,8 @@ test("empty, terminal, truncated and zero-discount forecasts", () => {
     1,
   ]);
   expect(forecast([{ ...move, truncated: true }], 0.5).values).toEqual([6, 4]);
-  expect(forecast([move, move], 0).values).toEqual([6, 1, 1]);
-  expect(forecast([move, move], 0).surprise).toEqual([null, -3, -0]);
+  expect(forecast([move, move], 1).values).toEqual([6, 1, 1]);
+  expect(forecast([move, move], 1).surprise).toEqual([null, -3, -0]);
 });
 
 test("review keeps the actual actions and uses the real truncation successor", () => {
@@ -129,4 +129,12 @@ test("the first actual choice replaces the provisional forecast even when estima
   f.append(move);
   expect(f.expected).toEqual([null, null, 3]);
   expect(f.values).toEqual([null, null, 3]);
+});
+
+test("p preserves the residual for large common values and both endpoints", () => {
+  const high = { ...move, estimate: { ...move.estimate, q: 5e17, bootstrap: 5e17 } };
+  expect(residual(high, 1e-18)).toBe(0.5);
+  expect(residual(high, 0)).toBe(1);
+  expect(residual({ ...high, estimate: { ...high.estimate, q: 0 } }, 1)).toBe(1);
+  expect(forecast([move, move], 0).values).toEqual([6, 7, 8]);
 });

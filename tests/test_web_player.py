@@ -37,7 +37,7 @@ def player():
     snapshot = ActorFile(
         "CartPole-v1",
         spec,
-        ActorSnapshot(3, spec.build(gamma=.9).init(jax.random.key(42)), 0.9),
+        ActorSnapshot(3, spec.build(p=.1).init(jax.random.key(42)), 0.1),
     )
     actor = Actor(snapshot, jax.devices("cpu")[0], 4, obs, LatentMode.STEP)
 
@@ -193,7 +193,7 @@ def test_paused_frames_and_review(session):
 
     hello = session.welcome("CartPole-v1")
     assert hello["devices"] == [str(session.player.actor.device)]
-    assert hello["gamma"] == 0.9
+    assert hello["p"] == 0.1
     initial = configure(session)
     assert initial["history"] == []
     data = packet(initial, session.render(initial, 0))
@@ -271,7 +271,7 @@ def test_policy_triggers_run_independently_across_resets(session, monkeypatch):
         future = Future()
         requests.append(future)
         snapshot = initial._replace(
-            snapshot=ActorSnapshot(3 + len(requests), initial.snapshot.actor, 0.9)
+            snapshot=ActorSnapshot(3 + len(requests), initial.snapshot.actor, 0.1)
         )
         future.set_result((snapshot, None))
         return future
@@ -301,7 +301,7 @@ def test_disable_timer_discards_in_flight_policy(session, monkeypatch):
     configure(session, 0.07)
     initial = session.player.actor.snapshot
     pending.set_result(
-        (initial._replace(snapshot=ActorSnapshot(5, initial.snapshot.actor, 0.9)), None)
+        (initial._replace(snapshot=ActorSnapshot(5, initial.snapshot.actor, 0.1)), None)
     )
     assert session.advance(None, 0.15)["version"] == 3
 

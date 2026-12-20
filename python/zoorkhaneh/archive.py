@@ -4,19 +4,17 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Literal
+from typing import ClassVar
 from zipfile import BadZipFile
 
 import jax
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 
-FORMAT = "zoorkhaneh/1"
-
 
 class Metadata(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
-    format: Literal["zoorkhaneh/1"] = FORMAT
+    format: ClassVar[str] = "zoorkhaneh/2"
 
 
 def write(file, metadata: Metadata, **groups):
@@ -27,7 +25,7 @@ def write(file, metadata: Metadata, **groups):
         trees[name] = str(tree)
         for i, leaf in enumerate(leaves):
             arrays[f"{name}.{i}"] = np.asarray(leaf)
-    header = metadata.model_dump(mode="json") | {"trees": trees}
+    header = metadata.model_dump(mode="json") | {"format": metadata.format, "trees": trees}
     np.savez(
         file, metadata=json.dumps(header, allow_nan=False), allow_pickle=False, **arrays
     )
@@ -63,8 +61,8 @@ def read(path, schema, templates, device):
             if raw.shape or raw.dtype.kind != "U":
                 raise ValueError("expected a scalar JSON header")
             header = json.loads(raw.item(), object_pairs_hook=_unique)
-            if not isinstance(header, dict) or header.get("format") != FORMAT:
-                raise ValueError(f"unsupported archive format, expected {FORMAT}")
+            if not isinstance(header, dict) or header.pop("format", None) != schema.format:
+                raise ValueError(f"unsupported archive format, expected {schema.format}")
             trees = header.pop("trees", None)
             metadata = schema.model_validate_json(json.dumps(header, allow_nan=False))
             if metadata.model_dump(mode="json") != header:

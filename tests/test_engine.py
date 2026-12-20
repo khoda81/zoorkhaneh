@@ -32,7 +32,7 @@ def make_engine(mutable=False):
     spec = ModelSpec.from_space(
         "zoorkhaneh.models.mlp", gym.spaces.Box(-np.inf, np.inf, (4,)), 2
     )
-    definition = spec.build(gamma=.99)
+    definition = spec.build(p=.01)
     optimizer = optax.adam(.003)
     state = learner.init(definition, optimizer, jax.random.key(42))
     memory = HeadReplay.empty(10, spec.storage_spec(), (), jnp.int32,

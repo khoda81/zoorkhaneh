@@ -118,12 +118,12 @@ def test_policy_file_cache_retains_failure_until_compatible_refresh(tmp_path):
 
     model = SimpleNamespace(verify_source=verify_source)
 
-    def policy(version, gamma):
-        return ActorFile("CartPole-v1", model, SimpleNamespace(version=version, gamma=gamma))
+    def policy(version, p):
+        return ActorFile("CartPole-v1", model, SimpleNamespace(version=version, p=p))
 
-    initial = policy(1, .99)
+    initial = policy(1, .01)
     incompatible = policy(2, .5)
-    recovered = policy(3, .99)
+    recovered = policy(3, .01)
     path = tmp_path / "actor.npz"
     path.write_text("first")
     snapshots = {"first": initial, "incompatible": incompatible, "recovered": recovered}

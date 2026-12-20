@@ -70,7 +70,7 @@ def test_staged_collision_and_gather_share_indices(mutable, monkeypatch):
 
 def test_structured_policy_jitted_batch_loss_and_gradient():
     policy = DiscretePolicy.create(2, SumEncoder(tuple(s.shape for s in jax.tree.leaves(SPEC)), 64),
-                                   lambda d, a: DenseDecoder((64, 64), d, a), gamma=.99, latent_dim=1)
+                                   lambda d, a: DenseDecoder((64, 64), d, a), p=.01, latent_dim=1)
     params = policy.init(jax.random.key(42))
     memory = HeadReplay(replay.flat_init(8, SPEC, (), np.int32), seed=0)
     memory.append([(1, Message(obs(1))), (1, Message(obs(2), Transition(0, 1., True)))])
@@ -87,7 +87,7 @@ def test_mixed_categorical_encoder_with_existing_wire_and_replay():
             "image": jax.ShapeDtypeStruct((2, 2), np.uint8)}
     codec = ObservationCodec(spec)
     policy = DiscretePolicy.create(2, SumEncoder(((), (2, 2)), 64, ((4, 7), None)),
-                                   lambda d, a: DenseDecoder((64, 64), d, a), gamma=1., latent_dim=1)
+                                   lambda d, a: DenseDecoder((64, 64), d, a), p=0., latent_dim=1)
     params = policy.init(jax.random.key(42))
     assert params.encoder[0].shape == (4, 64)
     assert params.encoder[1][0].shape == (4, 64)
@@ -110,7 +110,7 @@ def test_root_discrete_encoder_and_scalar_replay():
     spec = jax.ShapeDtypeStruct((), np.int32)
     codec = ObservationCodec(spec)
     policy = DiscretePolicy.create(2, EmbeddingEncoder(3, 64, start=-4),
-                                   lambda d, a: DenseDecoder((64, 64), d, a), gamma=1., latent_dim=1)
+                                   lambda d, a: DenseDecoder((64, 64), d, a), p=0., latent_dim=1)
     params = policy.init(jax.random.key(0))
     memory = HeadReplay(replay.flat_init(8, spec, (), np.int32), seed=0)
     stage_experience(memory, [(1, codec.encode(np.int32(-4)), 0, 0, 0.),

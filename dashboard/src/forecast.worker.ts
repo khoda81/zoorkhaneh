@@ -24,7 +24,7 @@ Chart.register(
 export type PlotMessage =
   | { canvas: OffscreenCanvas }
   | { width: number; height: number; ratio: number }
-  | { gamma: number; initial: number | null; moves: Move[] }
+  | { p: number; initial: number | null; moves: Move[] }
   | { move: Move }
   | { hover: number | null }
   | { zoom: [number, number] | null };
@@ -165,9 +165,9 @@ self.onmessage = ({ data }: MessageEvent<PlotMessage>) => {
   if ("width" in data) {
     chart.options.devicePixelRatio = data.ratio;
     chart.resize(data.width, data.height);
-  } else if ("gamma" in data) {
+  } else if ("p" in data) {
     status = undefined;
-    series = new Forecast(data.gamma, data.initial);
+    series = new Forecast(data.p, data.initial);
     for (const move of data.moves) series.append(move);
     delete chart.options.scales!.x!.min;
     delete chart.options.scales!.x!.max;

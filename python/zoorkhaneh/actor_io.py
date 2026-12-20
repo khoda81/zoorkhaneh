@@ -19,13 +19,13 @@ class ActorFile(NamedTuple):
     snapshot: ActorSnapshot
 
     def build(self):
-        return self.model.build(gamma=self.snapshot.gamma)
+        return self.model.build(p=self.snapshot.p)
 
     def validate_refresh(self, new: "ActorFile", env_override: str | None) -> None:
         """Compiled inference can adopt new weights only for the same policy."""
         if new.model != self.model:
             raise ValueError("policy architecture changed, restart required")
-        if new.snapshot.gamma != self.snapshot.gamma:
+        if new.snapshot.p != self.snapshot.p:
             raise ValueError("policy discount changed, restart required")
         if new.env != self.env:
             if env_override is None:
@@ -38,12 +38,12 @@ class PolicyMetadata(archive.Metadata):
     env: str
     model: ModelSpec
     version: NonNegativeInt
-    gamma: Probability
+    p: Probability
 
 
 def _metadata(env, model, snapshot):
     return PolicyMetadata(
-        env=env, model=model, version=snapshot.version, gamma=snapshot.gamma
+        env=env, model=model, version=snapshot.version, p=snapshot.p
     )
 
 
@@ -58,10 +58,10 @@ def save(path, env: str, model: ModelSpec, snapshot: ActorSnapshot) -> None:
 
 
 @lru_cache(maxsize=16)
-def _layout(model: ModelSpec, gamma: float, cpu: jax.Device):
+def _layout(model: ModelSpec, p: float, cpu: jax.Device):
     # Reloading a snapshot need not execute random network initialization.
     with jax.default_device(cpu):
-        return jax.eval_shape(model.build(gamma=gamma).init, jax.random.key(0))
+        return jax.eval_shape(model.build(p=p).init, jax.random.key(0))
 
 
 def load(path, cpu: jax.Device) -> ActorFile:
@@ -69,11 +69,11 @@ def load(path, cpu: jax.Device) -> ActorFile:
 
     def templates(metadata):
         metadata.model.verify_source()
-        return {"policy": _layout(metadata.model, metadata.gamma, cpu)}
+        return {"policy": _layout(metadata.model, metadata.p, cpu)}
 
     meta, arrays = archive.read(path, PolicyMetadata, templates, cpu)
     return ActorFile(
-        meta.env, meta.model, ActorSnapshot(meta.version, arrays["policy"], meta.gamma)
+        meta.env, meta.model, ActorSnapshot(meta.version, arrays["policy"], meta.p)
     )
 
 

@@ -45,7 +45,7 @@ class DoorKeyEncoder:
         )
 
 
-def make_policy(observation_space, num_actions, *, gamma):
+def make_policy(observation_space, num_actions, *, p):
     image = observation_space["image"]
     if len(image.shape) != 3 or image.shape[-1] != 3:
         raise ValueError("expected a three-channel symbolic MiniGrid image")
@@ -57,5 +57,5 @@ def make_policy(observation_space, num_actions, *, gamma):
                              EmbeddingEncoder(int(carrying.n), 64, int(carrying.start)))
     return DiscretePolicy.create(
         num_actions, encoder,
-        partial(DenseDecoder, (64, 64)), gamma=gamma, latent_dim=1,
+        partial(DenseDecoder, (64, 64)), p=p, latent_dim=1,
     )

@@ -55,4 +55,4 @@ class ActionSpace:
 class ActorSnapshot:
     version: int
     actor: Any
-    gamma: Probability
+    p: Probability

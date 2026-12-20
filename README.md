@@ -34,7 +34,7 @@ learning implementation, and `scripts/` contains executable entry points. Existi
 - algorithms/discrete.py: single-example encoder/decoder contracts, action
   selection, latent sampling, and residual loss. Parameters are explicit pytrees.
 - models/: example Python model definitions, independently replaceable.
-  Supply any importable module with `make_policy(observation_space, num_actions, *, gamma)`.
+  Supply any importable module with `make_policy(observation_space, num_actions, *, p)`.
 - engine/learner.py: compiled update chunks, gradients and optimizer state.
 - collectors/gymnasium.py: shared action coordinates and actor snapshots.
 - collectors/stream.py: experience transport.
@@ -56,7 +56,7 @@ Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in
 
 ## Model modules
 
-A model module exports `make_policy(observation_space, num_actions, *, gamma)` returning a `DiscretePolicy`.
+A model module exports `make_policy(observation_space, num_actions, *, p)` returning a `DiscretePolicy`.
 
 ```python
 from functools import partial
@@ -68,11 +68,11 @@ from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.models.layers import IdentityEncoder, DenseDecoder
 
 @typechecked
-def make_policy(observation_space: gym.spaces.Box, num_actions: int, *, gamma: float) -> DiscretePolicy:
+def make_policy(observation_space: gym.spaces.Box, num_actions: int, *, p: float) -> DiscretePolicy:
     return DiscretePolicy.create(
         num_actions, IdentityEncoder(observation_space.shape),
         partial(DenseDecoder, (128, 128)),
-        gamma=gamma,
+        p=p,
         latent_dim=1,
     )
 ```
@@ -97,15 +97,27 @@ environment by default; `--env` overrides it with a warning and a space check.
 Loading an actor in the trainer likewise accepts `--initialization.env` as
 an optional override.
 
-The policy owns the discount. Build a model with `spec.build(gamma=...)` or
-use `actor_file.build()` for inference with its saved discount. Starting a new
-training run from actor weights uses the new run's `--gamma`. Resuming a
+The policy owns $p \in [0,1]$, the fraction removed from the successor value
+per step. Pass `--p 1e-2` to retain 99% of that value. Use `--p 0` for
+undiscounted returns or `--p 1` for immediate rewards only. Rewards keep
+their original scale. For a chosen action value $q$ and successor maximum
+$v$ (zero at termination), the learner computes
+
+$$
+\delta = (v-q) + (r-pv).
+$$
+
+This keeps the small correction explicit even when $1-p$ would round to one.
+Ordinary autodiff can still lose small contributions when gradients cancel.
+Build a model with `spec.build(p=...)` or use `actor_file.build()` for
+inference with its saved $p$. Starting a new
+training run from actor weights uses the new run's `--p`. Resuming a
 checkpoint requires a match.
 
 Encoders and decoders implement `init(rng_key)`. The encoder applies
 `apply(params, obs)`. The decoder factory receives the total input width and
 action count. Its result exposes `input_dim` and
-`apply(params, embedding, latent, *, gamma)`. The latent width is
+`apply(params, embedding, latent, *, p)`. The latent width is
 `decoder.input_dim - encoder.embed_dim`. Keeping the two inputs separate
 lets the Bellman table share its solve across observations with one latent.
 Single-example inputs use their natural shapes; batching is composed with
@@ -116,7 +128,7 @@ Custom standalone Python files can be passed directly:
 
     --initialization.model ./experiments/my_model.py
 
-The file exports the same `make_policy(observation_space, num_actions, *, gamma)` factory.
+The file exports the same `make_policy(observation_space, num_actions, *, p)` factory.
 The launcher resolves its absolute path and records the SHA-256 of its source in
 the actor. Play, collect, and actor loading automatically resolve and verify that
 file, including on subsequent policy refreshes. The file must exist at the same
@@ -233,8 +245,8 @@ WebSocket heartbeats detect the loss. A fresh session always starts paused.
   length and observation size. It is independent of sending experience to replay.
 
 The line forecasts total discounted return. With $G_t$ the discounted rewards
-earned before step $t$, each candle starts at $G_t + \gamma^t Q(s_t,a_t)$ and
-ends on the line at $G_{t+1} + \gamma^{t+1}V(s_{t+1})$. The signed difference
+earned before step $t$, each candle starts at $G_t + (1-p)^t Q(s_t,a_t)$ and
+ends on the line at $G_{t+1} + (1-p)^{t+1}V(s_{t+1})$. The signed difference
 is the discounted TD surprise. Both endpoints use the same policy and latent.
 Termination sets the bootstrap to zero. Truncation keeps the actual successor.
 Changes of evaluator and overrides can move the line independently of surprise.
@@ -292,9 +304,11 @@ short-lived relay credentials.
 
 ### Persistence
 
-Policy downloads and actor files use the same `zoorkhaneh/1` NPZ format.
+Policy downloads, actor files and checkpoints use the `zoorkhaneh/2` NPZ
+format with `p`. The loader rejects earlier actor and checkpoint files.
+Replay-only exports retain `zoorkhaneh/1` because they contain no discount.
 A typed JSON header identifies the artifact, environment, observation tree,
-model source, discount and update count. Readers require the exact schema,
+model source, `p` and update count. Readers require the exact schema,
 tree layout, array names, shapes and dtypes. Old formats 1–5 are rejected.
 Keep the original runtime for older experiments or export a new policy from
 a current trainer. Only load trusted files because model references identify
@@ -308,7 +322,7 @@ Add the following options before the initialization subcommand.
   finishes the current dispatch and includes staged replay patches before
   atomically replacing the destination. Resume with
   `initialization:resume --initialization.path run.npz` and the same optimizer,
-  learning rate, discount, batch size, temporal size and capacity.
+  learning rate, `p`, batch size, temporal size and capacity.
   The device and mutable replay setting may change. The database target
   remains an absolute update count.
 - `--save-replay experience.npz` exports just the ring and placement RNG.

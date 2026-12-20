@@ -15,7 +15,7 @@ pub struct TrainerState {
     pub id: u8,
     pub target_updates: u64,
     pub lr: f64,
-    pub gamma: f64,
+    pub p: f64,
     pub batch_size: u64,
     pub temporal_size: u64,
     pub optimizer: String,
@@ -52,22 +52,21 @@ pub fn report_state(
     ctx: &ReducerContext,
     target_updates: u64,
     lr: f64,
-    // TODO: Report p = 1 - gamma directly when the policy switches to p.
-    gamma: f64,
+    p: f64,
     batch_size: u64,
     temporal_size: u64,
     optimizer: String,
     update_chunk: u64,
     replay_capacity: u64,
 ) -> Result<(), String> {
-    if !lr.is_finite() || lr <= 0.0 || !(0.0..=1.0).contains(&gamma)
+    if !lr.is_finite() || lr <= 0.0 || !(0.0..=1.0).contains(&p)
         || batch_size == 0 || temporal_size == 0 || update_chunk == 0
         || replay_capacity < 2 || !matches!(optimizer.as_str(), "adam" | "sgd")
     {
         return Err("invalid trainer settings".into());
     }
     let row = TrainerState {
-        id: 0, target_updates, lr, gamma, batch_size, temporal_size,
+        id: 0, target_updates, lr, p, batch_size, temporal_size,
         optimizer, update_chunk, replay_capacity,
     };
     let table = ctx.db.trainer_state();

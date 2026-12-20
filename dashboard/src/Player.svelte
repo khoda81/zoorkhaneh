@@ -45,7 +45,7 @@
 
   function replacePlot(session: Playback, state: State) {
     graph ??= episodeChart(chart, (text) => (analysis = text));
-    graph.replace(session.info.gamma, initialForecast(state), review ?? moves);
+    graph.replace(session.info.p, initialForecast(state), review ?? moves);
   }
 
   function updateHistory(session: Playback, state: State) {

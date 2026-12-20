@@ -119,7 +119,7 @@ class Session:
             "defaultLimit": player.default_limit,
             "limitCeiling": player.limit_ceiling,
             "actions": actor.snapshot.model.num_actions,
-            "gamma": actor.snapshot.snapshot.gamma,
+            "p": actor.snapshot.snapshot.p,
             "fps": player.env.metadata.get("render_fps") or 30,
             "latentDim": len(actor.z),
             "observationBytes": player.codec.nbytes,

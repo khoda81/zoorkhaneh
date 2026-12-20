@@ -1,9 +1,16 @@
+import json
 from dataclasses import replace
 
 import jax
 import numpy as np
 import pytest
-from scripts.train import CreateActor, DaemonConfig, Resume, TrainerConfig, create_trainer
+from scripts.train import (
+    CreateActor,
+    DaemonConfig,
+    Resume,
+    TrainerConfig,
+    create_trainer,
+)
 from zoorkhaneh import actor_io, checkpoint
 from zoorkhaneh.engine import learner
 
@@ -18,7 +25,7 @@ def settings(**overrides):
         batch_size=4,
         temporal_size=2,
         seed=7,
-        gamma=0.99,
+        p=0.01,
         capacity=16,
         device="cpu",
     )
@@ -62,6 +69,8 @@ def test_artifact_kinds_and_settings_are_not_interchangeable(tmp_path):
     memory = tmp_path / "replay.npz"
     checkpoint.save(full, trainer, env, config)
     checkpoint.save_replay(memory, trainer, env)
+    with np.load(memory, allow_pickle=False) as data:
+        assert json.loads(data["metadata"].item())["format"] == "zoorkhaneh/1"
     replayed, _, _ = create_trainer(settings(load_replay=memory))
     assert replayed.updates == 0
     assert_tree_equal(trainer.replay.snapshot(), replayed.replay.snapshot())
@@ -71,7 +80,7 @@ def test_artifact_kinds_and_settings_are_not_interchangeable(tmp_path):
         {"lr": 0.1},
         {"optimizer": "sgd"},
         {"capacity": 17},
-        {"gamma": 0.5},
+        {"p": 0.5},
     ]:
         with pytest.raises(ValueError, match="mismatch"):
             create_trainer(settings(initialization=Resume(path=full), **wrong))

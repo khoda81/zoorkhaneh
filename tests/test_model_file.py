@@ -19,9 +19,9 @@ from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
 class Encoder(IdentityEncoder):
     pass
 
-def make_policy(observation_space, num_actions, *, gamma):
+def make_policy(observation_space, num_actions, *, p):
     return DiscretePolicy.create(num_actions, Encoder(observation_space.shape),
-        lambda d, a: DenseDecoder((8,), d, a), gamma=gamma, latent_dim=1)
+        lambda d, a: DenseDecoder((8,), d, a), p=p, latent_dim=1)
 '''
 
 
@@ -34,9 +34,9 @@ def test_direct_file_roundtrip_and_hash_even_with_cached_layout(tmp_path, monkey
     assert spec.module == str(path.resolve())
     assert spec.source_sha256 == sha256(path.read_bytes()).hexdigest()
     assert spec == ModelSpec.from_dict(json.loads(json.dumps(asdict(spec))))
-    policy = spec.build(gamma=.99)
+    policy = spec.build(p=.01)
     params = policy.init(jax.random.key(0))
-    payload = actor_io.dumps('example-v0', spec, ActorSnapshot(2, params, 0.99))
+    payload = actor_io.dumps('example-v0', spec, ActorSnapshot(2, params, 0.01))
     # Consumers need not start from the trainer's cwd or put the file on sys.path.
     elsewhere = tmp_path / 'elsewhere'
     elsewhere.mkdir()
@@ -54,7 +54,7 @@ def test_direct_file_roundtrip_and_hash_even_with_cached_layout(tmp_path, monkey
     # Even same-shape architectural edits must be detected on refresh.
     path.write_text(SOURCE.replace('latent_dim=1', 'latent_dim=1 + 0'))
     with pytest.raises(ValueError, match='source hash mismatch'):
-        spec.build(gamma=.99)
+        spec.build(p=.01)
     with pytest.raises(ValueError, match='source hash mismatch'):
         actor_io.loads(payload, cpu)
     path.unlink()

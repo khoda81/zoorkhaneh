@@ -33,7 +33,7 @@
         >
         <span id="version" class="meta">v{snapshot.version}</span>
       </div>
-      <span class="meta" id="discount">γ {player.info.gamma}</span>
+      <span class="meta" id="discount">p {player.info.p}</span>
       <select
         aria-label="Inference device"
         title="Inference device · F3"

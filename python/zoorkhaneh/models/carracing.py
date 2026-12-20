@@ -11,12 +11,12 @@ from .layers import CNNEncoder, DenseDecoder
 
 @typechecked
 def make_policy(
-    observation_space: gym.spaces.Box, num_actions: int, *, gamma: float
+    observation_space: gym.spaces.Box, num_actions: int, *, p: float
 ) -> DiscretePolicy:
     return DiscretePolicy.create(
         num_actions,
         CNNEncoder(observation_space.shape, (16, 32, 64)),
         partial(DenseDecoder, (256, 256)),
-        gamma=gamma,
+        p=p,
         latent_dim=1,
     )

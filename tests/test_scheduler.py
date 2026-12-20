@@ -20,7 +20,7 @@ def test_scheduler_dispatches_ahead_and_hits_exact_target(monkeypatch):
 
     class Trainer:
         updates = 0
-        policy = SimpleNamespace(definition=SimpleNamespace(gamma=.99))
+        policy = SimpleNamespace(definition=SimpleNamespace(p=.01))
         batch_size = 8
         temporal_size = 1
 
@@ -75,7 +75,7 @@ def test_idle_staged_upload_is_flushed_before_waiting(monkeypatch):
     replay = Replay()
     trainer = SimpleNamespace(
         replay=replay, updates=0, batch_size=8, temporal_size=1,
-        policy=SimpleNamespace(definition=SimpleNamespace(gamma=.99)),
+        policy=SimpleNamespace(definition=SimpleNamespace(p=.01)),
     )
     io = SimpleNamespace(clear_wake=lambda: None, target=lambda: 0,
                          drain_experience=list, report_state=lambda *args: None)
@@ -114,7 +114,7 @@ def test_idle_does_not_sleep_after_skipping_ingress(monkeypatch):
     monkeypatch.setattr(scheduler, "stage_experience", lambda _, frames, codec: received.extend(frames))
     trainer = SimpleNamespace(
         replay=replay, updates=0, batch_size=8, temporal_size=1,
-        policy=SimpleNamespace(definition=SimpleNamespace(gamma=.99)),
+        policy=SimpleNamespace(definition=SimpleNamespace(p=.01)),
     )
     io = SimpleNamespace(clear_wake=lambda: None, target=lambda: 0,
                          drain_experience=drain, report_state=lambda *args: None)

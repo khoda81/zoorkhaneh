@@ -14,21 +14,21 @@ def test_atomic_actor_snapshot_roundtrip(tmp_path, module, obs_dim):
     model = ModelSpec.from_space("zoorkhaneh.models." + module, space, 5)
     with jax.default_device(cpu):
         for version in (0, 42):
-            gamma = 0.0 if version == 0 else 0.99
-            actor = model.build(gamma=gamma).init(jax.random.key(version))
+            p = 1.0 if version == 0 else 1e-12
+            actor = model.build(p=p).init(jax.random.key(version))
             path = tmp_path / "actor.npz"
-            actor_io.save(path, "example-v0", model, collector.ActorSnapshot(version, actor, gamma))
+            actor_io.save(path, "example-v0", model, collector.ActorSnapshot(version, actor, p))
             loaded = actor_io.load(path, cpu)
             assert loaded.env == "example-v0"
             assert loaded.model == model
             assert loaded.snapshot.version == version
-            assert loaded.build().gamma == loaded.snapshot.gamma == gamma
+            assert loaded.build().p == loaded.snapshot.p == p
             for actual, expected in zip(jax.tree.leaves(loaded.snapshot.actor), jax.tree.leaves(actor)):
                 np.testing.assert_array_equal(actual, expected)
     assert list(tmp_path.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, "zoorkhaneh/2"])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, "zoorkhaneh/1", "zoorkhaneh/3"])
 def test_rejects_all_other_formats(tmp_path, version):
     import json
     path = tmp_path / "unsupported.npz"
@@ -50,7 +50,7 @@ def test_box_metadata_roundtrip():
     assert restored == spec
     assert hash(restored) == hash(spec)
     assert restored.observation_space() == space
-    assert restored.build(gamma=.99).encoder.embed_dim == 3
+    assert restored.build(p=.01).encoder.embed_dim == 3
     integer = gym.spaces.Box(0, 255, (2, 2), dtype=np.uint8)
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", integer, 2)
     assert spec.observation_space() == integer
@@ -64,14 +64,14 @@ def test_model_factory_receives_observation_space(monkeypatch):
     from zoorkhaneh.models.mlp import make_policy
 
     space = gym.spaces.Box(-1, 2, (4,), dtype=np.float32)
-    def factory(observation_space, num_actions, *, gamma):
+    def factory(observation_space, num_actions, *, p):
         assert observation_space is space
         assert num_actions == 2
-        return make_policy(observation_space, num_actions, gamma=gamma)
+        return make_policy(observation_space, num_actions, p=p)
 
     monkeypatch.setattr(model, "import_module", lambda _: SimpleNamespace(make_policy=factory))
     spec = ModelSpec.from_space("example_model", space, 2)
-    assert spec.build(space, gamma=.7).gamma == .7
+    assert spec.build(space, p=.7).p == .7
 
 
 def test_download_uses_existing_snapshot_format(monkeypatch):
@@ -81,8 +81,8 @@ def test_download_uses_existing_snapshot_format(monkeypatch):
     cpu = jax.devices("cpu")[0]
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
     with jax.default_device(cpu):
-        params = spec.build(gamma=.99).init(jax.random.key(42))
-    payload = actor_io.dumps("CartPole-v1", spec, collector.ActorSnapshot(17, params, 0.99))
+        params = spec.build(p=.01).init(jax.random.key(42))
+    payload = actor_io.dumps("CartPole-v1", spec, collector.ActorSnapshot(17, params, 0.01))
 
     def open_url(url, *, timeout):
         assert url == "http://localhost:8080/policy"
@@ -109,10 +109,10 @@ def test_structured_actor_metadata_and_environment_override():
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", space, 2)
     cpu = jax.devices("cpu")[0]
     with jax.default_device(cpu):
-        policy = spec.build(gamma=.99)
+        policy = spec.build(p=.01)
         params = policy.init(jax.random.key(42))
         loaded = actor_io.loads(actor_io.dumps("original-v0", spec,
-                               collector.ActorSnapshot(17, params, 0.99)), cpu)
+                               collector.ActorSnapshot(17, params, 0.01)), cpu)
         assert loaded.model == spec and hash(loaded.model) == hash(spec)
         assert loaded.model.observation_space() == space
         codec = ObservationCodec(spec.storage_spec())
@@ -134,14 +134,15 @@ def test_reject_incomplete_or_incompatible_archives(tmp_path):
 
     cpu = jax.devices("cpu")[0]
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,)), 2)
-    params = spec.build(gamma=.99).init(jax.random.key(42))
+    params = spec.build(p=.01).init(jax.random.key(42))
     path = tmp_path / "policy.npz"
-    actor_io.save(path, "example", spec, collector.ActorSnapshot(0, params, 0.99))
+    actor_io.save(path, "example", spec, collector.ActorSnapshot(0, params, 0.01))
     with np.load(path, allow_pickle=False) as archive:
         values = dict(archive)
     meta = json.loads(values["metadata"].item())
+    assert meta["format"] == "zoorkhaneh/2" and meta["p"] == 0.01
     for bad in [
-        {k: v for k, v in meta.items() if k != "gamma"},
+        {k: v for k, v in meta.items() if k != "p"},
         meta | {"version": -1},
         meta | {"model": meta["model"] | {"extra": "unexpected"}},
         meta | {"kind": "checkpoint"},

@@ -6,7 +6,7 @@ const info: Welcome = {
   devices: ["cpu:0"],
   defaultLimit: 200,
   limitCeiling: 300,
-  gamma: 0.99,
+  p: 0.01,
   fps: 50,
   actions: 2,
   latentDim: 1,

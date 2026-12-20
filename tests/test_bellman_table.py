@@ -15,10 +15,10 @@ def test_context_and_query(monkeypatch, latent_dim):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from experiments.bellman.table import make_policy
 
-    gamma = 0.9
+    p = 0.1
 
     policy = make_policy(
-        gym.spaces.Box(-1, 1, (4,)), 2, gamma=gamma, latent_dim=latent_dim
+        gym.spaces.Box(-1, 1, (4,)), 2, p=p, latent_dim=latent_dim
     )
     params = policy.init(jax.random.key(42))
     decoder = policy.decoder
@@ -29,19 +29,19 @@ def test_context_and_query(monkeypatch, latent_dim):
     ids = np.arange(len(obs))
     action = decoder.actions
     observed = q[ids, action]
-    target = 1 + gamma * np.where(decoder.terminal, 0.0, np.roll(q.max(1), -1))
+    target = 1 + (1 - p) * np.where(decoder.terminal, 0.0, np.roll(q.max(1), -1))
     np.testing.assert_allclose(observed, target, atol=3e-5, rtol=0)
 
-    p, slopes, query = params.decoder
-    beta = jax.nn.softmax(p[ids, action, None] * slopes, axis=0)
+    base, slopes, query = params.decoder
+    beta = jax.nn.softmax(base[ids, action, None] * slopes, axis=0)
 
     def alpha(x):
         return jax.nn.softmax(
-            decoder.query.apply(query, x, latent, gamma=gamma).reshape(2, -1), -1
+            decoder.query.apply(query, x, latent, p=p).reshape(2, -1), -1
         )
 
-    delta = observed - p[ids, action]
-    free = p + jax.vmap(alpha)(obs) @ (beta.T @ delta)
+    delta = observed - base[ids, action]
+    free = base + jax.vmap(alpha)(obs) @ (beta.T @ delta)
     np.testing.assert_allclose(q[ids, 1 - action], free[ids, 1 - action], atol=5e-5)
     x = jnp.array([0.04, -0.03, 0.02, -0.01])
     prediction = read(params, x[None], latent)[0]
@@ -67,31 +67,32 @@ def test_near_ties_do_not_cycle(monkeypatch):
 
     # Row 1 is terminal for action zero. Its other action differs by a few
     # float32 ulps, and strict policy changes used to oscillate.
-    p = jnp.array([[-1.3226997, -0.9972468], [0.39977422, -0.95646274]])
-    q, _ = jax.jit(solve, static_argnames="gamma")(
-        p,
+    base = jnp.array([[-1.3226997, -0.9972468], [0.39977422, -0.95646274]])
+    q, _ = jax.jit(solve, static_argnames="p")(
+        base,
         jnp.zeros(1),
         jnp.ones((2, 2, 1)),
         jnp.zeros(2, jnp.int32),
         jnp.array([False, True]),
-        gamma=0.99,
+        p=0.01,
     )
     np.testing.assert_allclose(q[:, 0], [1.99, 1.0], atol=1e-6)
 
 
-@pytest.mark.parametrize("gamma", [0.0, 1 - 1e-12, 1.0])
-def test_unit_reward_returns_at_discount_boundaries(monkeypatch, gamma):
+@pytest.mark.parametrize("p", [0.0, 1e-20, 1e-12, 0.2, 1.0])
+def test_unit_reward_returns_at_discount_boundaries(monkeypatch, p):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
     from experiments.bellman.table import solve
 
     # Start at the exact recorded values so the free action stays at zero.
-    expected = jnp.array([1 + gamma + gamma**2, 1 + gamma, 1.0])
+    keep = 1 - p
+    expected = jnp.array([1 + keep + keep**2, 1 + keep, 1.0])
     q, _ = solve(
         jnp.stack([expected, jnp.zeros(3)], axis=1),
         jnp.zeros(1),
         jnp.ones((3, 2, 1)),
         jnp.zeros(3, jnp.int32),
         jnp.array([False, False, True]),
-        gamma,
+        p,
     )
     np.testing.assert_allclose(q[:, 0], expected, atol=1e-6)

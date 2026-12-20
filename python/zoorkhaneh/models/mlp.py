@@ -19,7 +19,7 @@ def make_policy(
     | gym.spaces.Tuple,
     num_actions: int,
     *,
-    gamma: float,
+    p: float,
     latent_dim: int = 1,
 ) -> DiscretePolicy:
     if isinstance(observation_space, gym.spaces.Box):
@@ -35,6 +35,6 @@ def make_policy(
                                    for x in leaves))
     return DiscretePolicy.create(
         num_actions, encoder,
-        partial(DenseDecoder, (64, 64)), gamma=gamma,
+        partial(DenseDecoder, (64, 64)), p=p,
         latent_dim=latent_dim,
     )

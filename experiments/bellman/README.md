@@ -5,7 +5,7 @@ Run from the root of this jj workspace. The standard [local control plane](../..
 ```bash
 export PYTHONPATH="$PWD"
 uv run --offline --extra cuda --extra lunar zoorkhaneh \
-    --capacity 1000000 --batch-size 512 --gamma 0.99 \
+    --capacity 1000000 --batch-size 512 --p 1e-2 \
     --lr 1e-3 --optimizer adam --device gpu --seed 42 \
     initialization:create-actor --initialization.env CartPole-v1 \
     --initialization.model experiments.bellman.table
@@ -38,12 +38,12 @@ PYTHONPATH="$PWD" JAX_PLATFORMS=cpu uv run --offline --no-sync python -m experim
 
 The learner, optimizer, loss, sampling rule and online replay are Zoorkhaneh's. The table uses an additional fixed set of eight seeded, complete random CartPole trajectories (199 recorded pairs). The trainer and collector regenerate the same states at model construction with the locked Gymnasium version. This keeps trainable row identities stable across asynchronous snapshots. New collector samples train the model through the ordinary replay loss. They do not replace the 199 anchors. A new anchor set would require new table parameters and matching snapshot metadata.
 
-For recorded action $a_i$, key channel $j$ has logits $p_{i,a_i} w_j$ normalized over rows. The query MLP takes $(s,z)$ and produces two distributions over channels. A single latent draw is shared by the entire anchor solve and both sides of each temporal window. For a fixed policy the recorded values satisfy $y=c+Hu$, where $u$ is the pooled correction, distinct from the sampled latent $z$. The solver computes
+For recorded action $a_i$, key channel $j$ has logits $b_{i,a_i} w_j$ normalized over rows. The query MLP takes $(s,z)$ and produces two distributions over channels. A single latent draw is shared by the entire anchor solve and both sides of each temporal window. For a fixed policy the recorded values satisfy $y=c+Hu$, where $u$ is the pooled correction, distinct from the sampled latent $z$. The solver computes
 
 $$
-(I-\beta^\top H)u=\beta^\top(c-p_{\rm recorded}).
+(I-\beta^\top H)u=\beta^\top(c-b_{\rm recorded}).
 $$
 
 The first exit from each recorded path is found by a reverse cumulative minimum. The unit-reward geometric sum and terminal mask give its exact affine coefficients. Policy improvement ignores differences within eight float32 epsilons times the local value scale to prevent near-tie cycles. Failure to stabilize within 64 evaluations yields nonfinite values. Gradients flow through the final solve. At a stored state, both action values come from the corrected table. Other states use $\alpha(s,z)\beta^\top y$.
 
-This experiment assumes binary actions, unit rewards and true terminal ends. The example uses $\gamma=0.99$. Both the table solve and the residual use the policy discount. It uses the two 64-wide SiLU layers from the MLP for queries. The table's extra head and parameters mean the MLP and table have different parameter counts.
+This experiment assumes binary actions, unit rewards and true terminal ends. The example uses $p=0.01$. Both the table solve and the residual use the policy discount. The query network uses the two 64-wide SiLU layers from the MLP. The table's extra head and parameters mean the MLP and table have different parameter counts.

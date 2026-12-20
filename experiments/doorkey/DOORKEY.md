@@ -9,16 +9,16 @@ No Zoorkhaneh library changes are required after the discrete/custom-model patch
 ```sh
 env PYTHONPATH="$PWD" uv run --with minigrid --extra cuda zoorkhaneh \
   --update-chunk 16 --capacity 65536 --batch-size 512 \
-  --gamma 1.0 --lr 3e-4 --optimizer adam --device gpu \
+  --p 0 --lr 3e-4 --optimizer adam --device gpu \
   initialization:create-actor \
-  --initialization.env experiments.doorkey_env:Zoorkhaneh-DoorKey-8x8-v0 \
-  --initialization.model ./experiments/doorkey_model.py
+  --initialization.env experiments.doorkey.env:Zoorkhaneh-DoorKey-8x8-v0 \
+  --initialization.model ./experiments/doorkey/model.py
 ```
 
 For a baseline, substitute `zoorkhaneh.models.mlp` for the model path.
 Keep the environment identical across comparisons. The full-grid adapter drops
 only the fixed mission, adds key possession and elapsed time, and treats the
-intrinsic time limit as terminal (no bootstrap); rewards are unchanged.
+intrinsic time limit as terminal (no bootstrap); the adapter multiplies rewards by 100.
 This is a fully observed variant, not the default partially observed benchmark.
 
 ## Play and record

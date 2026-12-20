@@ -38,7 +38,7 @@ export function episodeChart(canvas: HTMLCanvasElement, onStatus: (status: strin
       observer.disconnect();
       worker.terminate();
     },
-    replace: (gamma: number, initial: number | null, moves: Move[]) => send({ gamma, initial, moves }),
+    replace: (p: number, initial: number | null, moves: Move[]) => send({ p, initial, moves }),
     append: (move: Move) => send({ move }),
   };
 }

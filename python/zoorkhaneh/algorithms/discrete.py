@@ -25,7 +25,7 @@ class Decoder(Protocol):
 
     def init(self, rng_key: jax.Array) -> Any: ...
     def apply(
-        self, params: Any, embedding: jax.Array, latent: jax.Array, *, gamma: float
+        self, params: Any, embedding: jax.Array, latent: jax.Array, *, p: float
     ) -> jax.Array: ...
 
 
@@ -47,13 +47,12 @@ class DiscretePolicy:
 
     encoder: Encoder
     decoder: Decoder
-    gamma: float
+    p: float
 
     def __post_init__(self):
-        if not 0 <= self.gamma <= 1:
-            raise ValueError("gamma must be in [0, 1]")
-        if self.encoder.embed_dim <= 0 or self.latent_dim < 0:
-            raise ValueError("invalid encoder or latent dimension")
+        assert 0 <= self.p <= 1
+        assert 0 <= self.encoder.embed_dim
+        assert 0 <= self.latent_dim
 
     @property
     def latent_dim(self) -> int:
@@ -66,7 +65,7 @@ class DiscretePolicy:
         encoder: Encoder,
         make_decoder: DecoderFactory,
         *,
-        gamma: float,
+        p: float,
         latent_dim: int = 0,
     ) -> "DiscretePolicy":
         if num_actions <= 0:
@@ -75,7 +74,7 @@ class DiscretePolicy:
         decoder = make_decoder(input_dim, num_actions)
         if decoder.input_dim != input_dim:
             raise ValueError("decoder must use the requested input dimension")
-        return cls(encoder, decoder, gamma)
+        return cls(encoder, decoder, p)
 
     def init(self, rng_key: jax.Array) -> Parameters:
         encoder_key, decoder_key = random.split(rng_key)
@@ -87,7 +86,7 @@ class DiscretePolicy:
         self, params: Parameters, obs: Any, latent: jax.Array
     ) -> jax.Array:
         embedding = self.encoder.apply(params.encoder, obs)
-        return self.decoder.apply(params.decoder, embedding, latent, gamma=self.gamma)
+        return self.decoder.apply(params.decoder, embedding, latent, p=self.p)
 
     def act(self, params: Parameters, obs: Any, latent: jax.Array) -> jax.Array:
         return self.action_values(params, obs, latent).argmax(-1).astype(jnp.int32)
@@ -123,8 +122,7 @@ class DiscretePolicy:
         valid = batch.valid
         action = jnp.where(valid, batch.act, 0)
         source = jnp.take_along_axis(values[:, :-1], action[..., None], axis=-1)[..., 0]
-        target = jnp.where(batch.bootstrap, values[:, 1:].max(-1), 0.0)
-        # TODO: Store p = 1 - gamma directly. To retain precision near p = 0,
-        # differentiate delta = (v - q) + (r - p * v) without reconstructing gamma.
-        residual = jnp.where(valid, batch.reward + self.gamma * target - source, 0.0)
+        # Keep the small discount correction separate from the value difference.
+        v = jnp.where(batch.bootstrap & (self.p != 1), values[:, 1:].max(-1), 0.0)
+        residual = jnp.where(valid, (v - source) + (batch.reward - self.p * v), 0.0)
         return jnp.square(residual).sum() / jnp.maximum(valid.sum(), 1)

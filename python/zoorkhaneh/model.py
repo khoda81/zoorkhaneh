@@ -198,7 +198,7 @@ class ModelSpec:
                     self.module, env.observation_space, int(env.action_space.n))):
             raise ValueError("environment and policy spaces do not match")
 
-    def build(self, observation_space: gym.Space | None = None, *, gamma: float) -> DiscretePolicy:
+    def build(self, observation_space: gym.Space | None = None, *, p: float) -> DiscretePolicy:
         if observation_space is None:
             observation_space = self.observation_space()
         elif ObservationTree.from_space(observation_space) != self.obs_tree:
@@ -206,11 +206,11 @@ class ModelSpec:
         source = self.verify_source()
         module = (import_module(self.module) if source is None else
                   _load_file(self.module, self.source_sha256, source))
-        policy = module.make_policy(observation_space, self.num_actions, gamma=gamma)
+        policy = module.make_policy(observation_space, self.num_actions, p=p)
         if not isinstance(policy, DiscretePolicy):
             raise TypeError("make_policy must return a DiscretePolicy")
-        if policy.gamma != gamma:
-            raise ValueError("model must use the requested gamma")
+        if policy.p != p:
+            raise ValueError("model must use the requested p")
         values = jax.eval_shape(
             lambda key, obs, latent: policy.action_values(policy.init(key), obs, latent),
             jax.random.key(0), self.storage_spec(),
