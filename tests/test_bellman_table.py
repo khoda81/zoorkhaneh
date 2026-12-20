@@ -1,0 +1,76 @@
+"""Numerical checks for the CartPole experiment using the actual policy API."""
+
+from pathlib import Path
+
+import gymnasium as gym
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from zoorkhaneh.experience import LINKED, TemporalBatch
+
+
+@pytest.mark.parametrize("latent_dim", [0, 1])
+def test_context_and_query(monkeypatch, latent_dim):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from experiments.bellman.table import GAMMA, make_policy
+
+    policy = make_policy(gym.spaces.Box(-1, 1, (4,)), 2, latent_dim=latent_dim)
+    params = policy.init(jax.random.key(42))
+    decoder = policy.decoder
+    obs = jnp.asarray(decoder.states)
+    latent = jnp.full((latent_dim,), 0.75)
+    read = jax.jit(jax.vmap(policy.action_values, in_axes=(None, 0, None)))
+    q = np.asarray(read(params, obs, latent))
+    ids = np.arange(len(obs))
+    action = decoder.actions
+    observed = q[ids, action]
+    target = 1 + GAMMA * np.where(decoder.terminal, 0.0, np.roll(q.max(1), -1))
+    np.testing.assert_allclose(observed, target, atol=3e-5, rtol=0)
+
+    p, slopes, query = params.decoder
+    beta = jax.nn.softmax(p[ids, action, None] * slopes, axis=0)
+
+    def alpha(x):
+        return jax.nn.softmax(decoder.query.apply(query, x, latent).reshape(2, -1), -1)
+
+    delta = observed - p[ids, action]
+    free = p + jax.vmap(alpha)(obs) @ (beta.T @ delta)
+    np.testing.assert_allclose(q[ids, 1 - action], free[ids, 1 - action], atol=5e-5)
+    x = jnp.array([0.04, -0.03, 0.02, -0.01])
+    prediction = read(params, x[None], latent)[0]
+    np.testing.assert_allclose(prediction, alpha(x) @ (beta.T @ observed), atol=3e-5)
+    if latent_dim:
+        assert not np.allclose(prediction, read(params, x[None], -latent)[0])
+
+    batch = TemporalBatch(
+        jnp.stack([x, -x])[None],
+        jnp.zeros((1, 1), jnp.int32),
+        jnp.ones((1, 1)),
+        jnp.full((1, 1), LINKED),
+    )
+    with pytest.raises(ValueError, match="gamma"):
+        policy.loss(params, batch, jax.random.key(11), 0.9)
+    gradients = jax.jit(jax.grad(policy.loss), static_argnums=3)(
+        params, batch, jax.random.key(11), GAMMA
+    )
+    for group in gradients.decoder:
+        norm = sum(float(jnp.linalg.norm(g)) for g in jax.tree.leaves(group))
+        assert np.isfinite(norm) and 0 < norm
+
+
+def test_near_ties_do_not_cycle(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from experiments.bellman.table import solve
+
+    # Row 1 is terminal for action zero. Its other action differs by a few
+    # float32 ulps, and strict policy changes used to oscillate.
+    p = jnp.array([[-1.3226997, -0.9972468], [0.39977422, -0.95646274]])
+    q, _ = jax.jit(solve)(
+        p,
+        jnp.zeros(1),
+        jnp.ones((2, 2, 1)),
+        jnp.zeros(2, jnp.int32),
+        jnp.array([False, True]),
+    )
+    np.testing.assert_allclose(q[:, 0], [1.99, 1.0], atol=1e-6)
