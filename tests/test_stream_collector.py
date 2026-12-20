@@ -50,3 +50,35 @@ def test_collector_terminal_and_truncated_messages_and_exact_budget():
         assert messages[3].edge is None
         np.testing.assert_array_equal(messages[3].observation, [20])
         assert len(messages) == (5 if i == 0 else 4)
+
+
+def test_episode_latent_resets_per_stream_at_both_boundaries():
+    class LatentPolicy:
+        latent_dim = 1
+
+        def sample_latents(self, key, shape, dtype):
+            return jax.random.randint(key, (*shape, 1), 0, 100000).astype(dtype)
+
+        def act(self, params, obs, latent):
+            return latent[0].astype(jnp.int32)
+
+    class Episodes:
+        def __init__(self, length):
+            self.length = length
+            self.actions = []
+
+        def reset(self, *, seed=None):
+            return np.zeros(1, np.float32), {}
+
+        def step(self, action):
+            self.actions.append(action)
+            n = len(self.actions)
+            return np.zeros(1, np.float32), 0., n == self.length, n == 2*self.length, {}
+
+    envs = [Episodes(2), Episodes(3)]
+    collect(envs, [Stream(), Stream()], LatentPolicy(), lambda: ActorSnapshot(0, None, .99),
+            steps=14, seeds=[0,1], key=jax.random.key(42), episode_latent=True)
+    for env in envs:
+        assert len(set(env.actions)) == 3
+        for start in range(0, 7, env.length):
+            assert len(set(env.actions[start:start+env.length])) == 1

@@ -19,6 +19,8 @@ class CollectConfig:
     address: str = "127.0.0.1:8081"
     envs: PositiveInt = 1
     steps: PositiveInt | None = None
+    # Keep one Gaussian latent per environment until termination or truncation.
+    episode_latent: bool = False
     # Zero polls before each subsequent inference batch.
     refresh_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 1.0
     seed: Seed | None = None
@@ -27,13 +29,25 @@ class CollectConfig:
         parse_address(self.address)
 
 
-def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=None, codec=None, prepare=lambda obs: obs):
+def collect(envs, streams, policy, get_actor, *, steps, seeds, key, episode_latent=False, progress=None, codec=None, prepare=lambda obs: obs):
     """Batch inference across environments; each owns its independent stream."""
     import jax
     import numpy as np
     from zoorkhaneh.experience import Message, Transition
 
-    infer = jax.jit(policy.sample_batch)
+    if episode_latent:
+        import jax.numpy as jnp
+
+        @jax.jit
+        def act(params, obs, sub, previous, reset):
+            fresh = policy.sample_latents(sub, (len(envs),), jnp.float32)
+            latent = jnp.where(reset[:, None], fresh, previous)
+            return jax.vmap(policy.act, in_axes=(None, 0, 0))(params, obs, latent), latent
+
+        reset = np.ones(len(envs), dtype=bool)
+        latent = jnp.zeros((len(envs), policy.latent_dim), dtype=jnp.float32)
+    else:
+        infer = jax.jit(policy.sample_batch)
     copy = codec.copy if codec is not None else lambda obs: jax.tree.map(lambda x: np.array(x, copy=True), obs)
     observations = []
     for env, stream, seed in zip(envs, streams, seeds, strict=True):
@@ -46,14 +60,21 @@ def collect(envs, streams, policy, get_actor, *, steps, seeds, key, progress=Non
     while steps is None or collected < steps:
         snapshot = get_actor()
         key, sub = jax.random.split(key)
-        actions = np.asarray(infer(snapshot.actor, jax.tree.map(lambda *xs: np.stack(xs), *observations), sub))
+        batch = jax.tree.map(lambda *xs: np.stack(xs), *observations)
+        if episode_latent:
+            actions, latent = act(snapshot.actor, batch, sub, latent, reset)
+        else:
+            actions = infer(snapshot.actor, batch, sub)
+        actions = np.asarray(actions)
         for i, (env, stream) in enumerate(zip(envs, streams, strict=True)):
-            if steps is not None and collected >= steps:
+            if steps is not None and steps <= collected:
                 break
             action = int(actions[i])
             obs, reward, terminated, truncated, _ = env.step(action)
             obs = prepare(obs)
             edge = Transition(action, float(reward), bool(terminated))
+            if episode_latent:
+                reset[i] = terminated or truncated
             if terminated:
                 # The terminal observation is never needed. Reset directly.
                 obs, _ = env.reset()
@@ -133,6 +154,7 @@ def main():
 
             count, episodes = collect(envs, streams, policy, get_actor, steps=args.steps,
                                       seeds=seeds, key=jax.random.key(key_seed),
+                                      episode_latent=args.episode_latent,
                                       progress=progress, codec=codec,
                                       prepare=spec.prepare_observation)
     print(f"sent {count} transitions, {episodes} completed episodes")
