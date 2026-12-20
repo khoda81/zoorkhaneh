@@ -128,11 +128,12 @@ class TableDecoder(NamedTuple):
 
 
 def make_policy(key, observation_space, num_actions, *, p, latent_dim=0):
-    assert observation_space.shape == (4,), f"{observation_space.shape=}"
-    assert num_actions == 2, f"{num_actions=}"
+    assert len(observation_space.shape) == 1, f"{observation_space.shape=}"
+    obs_dim, = observation_space.shape
+
     _, decoder_key = random.split(key)
     base_key, query_key = random.split(decoder_key)
-    encoder = IdentityEncoder(4)
+    encoder = IdentityEncoder(obs_dim)
     decoder = TableDecoder(
         random.normal(base_key, (len(context()[0]), num_actions)),
         jnp.linspace(-1.0, 1.0, RANK),
