@@ -20,6 +20,7 @@ from .algorithms.discrete import Policy
 from .config import CONFIG
 
 
+# TODO: Ok but couldn't we have just pickled the space itself?
 @dataclass(frozen=True)
 class ObservationTree:
     """Immutable Gym space metadata; the learner only receives its layout."""

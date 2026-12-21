@@ -21,7 +21,7 @@ class Linear(NamedTuple):
     def create(
         cls, key: jax.Array, inputs: int, outputs: int, *, scale: float = 6
     ) -> Self:
-        assert 0 < inputs, f"{inputs=}"
+        assert 0 <= inputs, f"{inputs=}"
         assert 0 < outputs, f"{outputs=}"
         limit = (scale / inputs) ** 0.5
         weight = random.uniform(

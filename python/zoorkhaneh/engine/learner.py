@@ -20,6 +20,7 @@ class State[P](NamedTuple):
 type Update = Callable[[State, replay.Memory], tuple[State, dict[str, jax.Array]]]
 
 
+# TODO: Why do we still have this? Doesn't the policy own it's own training?
 def _partition(policy):
     """Policies with dynamic non-trainable state select their differentiable subtree."""
     if hasattr(policy, "partition"):

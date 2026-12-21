@@ -6,6 +6,7 @@ import gymnasium as gym
 import numpy as np
 
 
+# TODO: This should probably be moved to examples or experiments
 def car_racing(**kwargs: Any) -> gym.Env:
     """Discrete CarRacing with 32x32 grayscale observations, flattened for replay."""
     env = gym.make("CarRacing-v3", continuous=False, max_episode_steps=2000, **kwargs)

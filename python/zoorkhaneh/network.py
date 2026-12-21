@@ -1,5 +1,8 @@
 """Network endpoint validation shared by client entry points and transport."""
 
+# TODO: A whole module just to parse a port is crazy XD
+
+# TODO: Really? Why are we manually parsing addresses now?
 def parse_address(address: str) -> tuple[str, int]:
     host, separator, port = address.rpartition(":")
     if not separator or not host or not port.isascii() or not port.isdecimal():

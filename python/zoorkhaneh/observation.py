@@ -10,6 +10,8 @@ import numpy as np
 DTYPES = tuple(map(np.dtype, ('bool', 'uint8', 'int8', 'uint16', 'int16',
                              'uint32', 'int32', 'float16', 'float32', 'float64',
                              'uint64', 'int64')))
+
+# TODO: Ok but why tho? Will packets over 1MB form a black hole?
 MAX_BYTES = 1024 * 1024
 
 
