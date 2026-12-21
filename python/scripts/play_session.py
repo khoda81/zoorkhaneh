@@ -85,7 +85,7 @@ class Session:
         self.player = player
         self.source = source
         self.devices = devices
-        self.settings = None
+        self.settings: Settings | None = None
         self.observations = None
         self.history = []
         self.error = None
@@ -133,11 +133,17 @@ class Session:
             else min(self.next_step, self.next_policy)
         )
 
+    @property
+    def _active_settings(self) -> Settings:
+        # advance() requires a successful configuration before playback.
+        assert self.settings is not None
+        return self.settings
+
     def _arm_policy(self, now):
-        ms = self.settings.refreshMs
+        ms = self._active_settings.refreshMs
         self.next_policy = inf if ms is None else now + ms / 1000
 
-    def configure(self, settings, now):
+    def configure(self, settings: Settings, now):
         player = self.player
         actor = player.actor
         old = self.settings
@@ -157,12 +163,12 @@ class Session:
             elif actor.mode != latent:
                 actor.select(LatentMode(latent))
         self.settings = settings
-        if not self.attached or old.refreshMs != settings.refreshMs:
+        if old is None or not self.attached or old.refreshMs != settings.refreshMs:
             self.pending = None
             self._arm_policy(now)
         if old is None or old.refreshSteps != settings.refreshSteps:
             self.steps_since_refresh = 0
-        if self.mode != "paused":
+        if old is not None and self.mode != "paused":
             if self.done and not settings.autoReset:
                 self.pause()
             elif old.rate != settings.rate:
@@ -182,25 +188,27 @@ class Session:
         self._adopt(self.source.request())
 
     def _reset(self):
+        settings = self._active_settings
         self.player.reset()
         self.history.clear()
         self.observations = (
             [self.player.codec.copy(self.player.actor.observation)]
-            if self.settings.remember
+            if settings.remember
             else None
         )
-        if self.settings.refreshEpisode:
+        if settings.refreshEpisode:
             self._refresh()
 
     def _step(self, action):
+        settings = self._active_settings
         if self.done:
-            if self.settings.autoReset:
+            if settings.autoReset:
                 self._reset()
             return None
         actor = self.player.actor
         version, z = actor.snapshot.snapshot.version, actor.z
         estimate, reward, terminated, truncated = self.player.advance(
-            action, self.settings.recording, evaluate=self.settings.preview
+            action, settings.recording, evaluate=settings.preview
         )
         move = {
             "override": action,
@@ -214,12 +222,12 @@ class Session:
         self.history.append(move)
         if self.observations is not None:
             self.observations.append(self.player.codec.copy(actor.observation))
-        if self.settings.refreshSteps is not None:
+        if settings.refreshSteps is not None:
             self.steps_since_refresh += 1
-            if self.settings.refreshSteps <= self.steps_since_refresh:
+            if settings.refreshSteps <= self.steps_since_refresh:
                 self.steps_since_refresh = 0
                 self._refresh()
-        if self.done and not self.settings.autoReset:
+        if self.done and not settings.autoReset:
             self.pause()
         return move
 
@@ -243,7 +251,7 @@ class Session:
                 state["history"] = self.history
                 self.attached = True
         elif op in ("play", "turbo"):
-            if not self.done or self.settings.autoReset:
+            if not self.done or self._active_settings.autoReset:
                 self.mode = op
                 self.next_step = self.next_video = now
         elif op == "pause":
@@ -279,7 +287,7 @@ class Session:
                 self.next_step = (
                     now
                     if self.mode == "turbo"
-                    else _next_tick(self.next_step, now, self.settings.rate)
+                    else _next_tick(self.next_step, now, self._active_settings.rate)
                 )
                 move = self._step(
                     self.override if self.override is not None else self.tap
@@ -301,7 +309,7 @@ class Session:
 
         q, ms = (
             actor.prediction
-            if self.settings.preview and not self.done
+            if self._active_settings.preview and not self.done
             else (None, None)
         )
         state.update(
@@ -336,7 +344,9 @@ class Session:
         elif now < self.next_video:
             return None
         else:
-            self.next_video = _next_tick(self.next_video, now, self.settings.videoFps)
+            self.next_video = _next_tick(
+                self.next_video, now, self._active_settings.videoFps
+            )
         start = perf_counter()
         frame = self.player.env.render()
         if frame is None:

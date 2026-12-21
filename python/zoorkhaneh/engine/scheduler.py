@@ -14,6 +14,8 @@ import jax
 
 from ..observation import ObservationCodec
 
+log = logging.getLogger(__name__)
+
 
 def stage_experience(replay, frames: list[tuple[int, bytes | None, int, int, float]], codec=None) -> None:
     """Decode ordered TCP events and stage their upload without applying it."""
@@ -26,7 +28,7 @@ def stage_experience(replay, frames: list[tuple[int, bytes | None, int, int, flo
     replay.stage(
         (stream, None if obs is None else
          Message(codec.decode(obs),
-                 None if edge == 0 else Transition(np.int32(action), np.float32(reward), edge == 2)))
+                 None if edge == 0 else Transition(np.int32(action), reward, edge == 2)))
         for stream, obs, edge, action, reward in frames
     )
 
@@ -106,7 +108,7 @@ class PolicyWorker:
                     cached_version = version
                 batch.reply(cached)
             except Exception:
-                logging.exception("policy serialization failed")
+                log.exception("policy serialization failed")
                 batch.fail()
 
 
@@ -118,7 +120,7 @@ def telemetry_worker(io, mailbox):
                                 report.elapsed_micros,
                                 loss if loss is not None and isfinite(loss) else None)
         except Exception:
-            logging.exception("telemetry delivery failed")
+            log.exception("telemetry delivery failed")
 
 
 def schedule(trainer, io, config, offer_policy, offer_telemetry, wait, stopping=lambda: False):

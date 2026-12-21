@@ -39,7 +39,7 @@ class ObservationCodec:
                 return struct.pack('<BH', 2, len(node)) + b''.join(
                     describe(child, depth + 1) for child in node)
             if not isinstance(node, jax.ShapeDtypeStruct):
-                raise ValueError('observation leaves must be ShapeDtypeStruct')
+                raise TypeError(f'expected a ShapeDtypeStruct leaf, got {type(node).__name__}')
             dtype = np.dtype(node.dtype).newbyteorder('=')
             if dtype not in DTYPES or np.dtype(jax.dtypes.canonicalize_dtype(dtype)) != dtype:
                 raise ValueError(f'unsupported observation dtype: {dtype}')

@@ -21,6 +21,11 @@ def obs(i):
             'nested': (np.full((2, 2), i, np.uint8), np.int16(i))}
 
 
+def test_codec_rejects_an_array_in_place_of_a_leaf_spec():
+    with pytest.raises(TypeError, match="ShapeDtypeStruct.*ndarray"):
+        ObservationCodec({"image": np.zeros((2, 2), np.uint8)})
+
+
 def test_codec_canonical_order_native_dtype_and_readonly_views():
     codec = ObservationCodec(SPEC)
     assert codec.schema == ObservationCodec(dict(reversed(list(SPEC.items())))).schema

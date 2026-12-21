@@ -12,7 +12,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "jax>=0.5,<1",
-    "optax>=0.2.4,<1",
+    "optax>=0.2.5,<1",
     "numpy>=2,<3",
     "pydantic>=2,<3",
     "gymnasium>=1,<2",
@@ -27,8 +27,8 @@ lunar = ["gymnasium[box2d]>=1,<2"]
 human = [
     "aiortc>=1.14,<2",
     "gymnasium[classic-control]>=1,<2",
-    "pillow>=12,<13",
-    "websockets>=16,<18",
+    "pillow>=13,<14",
+    "websockets>=17,<18",
 ]
 wandb = ["wandb"]
 

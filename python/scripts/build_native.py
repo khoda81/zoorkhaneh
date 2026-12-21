@@ -42,6 +42,8 @@ def load_native():
         raise SystemExit("Native I/O extension missing. Run: uv run python -m scripts.build_native")
     loader = importlib.machinery.ExtensionFileLoader("_native", str(path))
     spec = importlib.util.spec_from_file_location("_native", path, loader=loader)
+    if spec is None:
+        raise ImportError(f"cannot create a native module spec for {path}")
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module

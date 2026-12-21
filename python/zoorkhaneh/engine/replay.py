@@ -119,7 +119,7 @@ def patch_ref(memory: FlatReplay[jax.Ref], writes: Patch) -> None:
     s.reward[...] = s.reward[...].at[writes.sources].set(writes.reward, mode="drop")
 
 
-def as_refs(memory: Memory):
+def as_refs(memory: FlatReplay[jax.Array]) -> FlatReplay[jax.Ref]:
     """Convert the ring to mutable buffers on the observation storage device."""
     device = memory.edge.device
     # Uncommitted arrays can migrate to the ambient default device when
@@ -129,7 +129,7 @@ def as_refs(memory: Memory):
 
 
 @jax.jit
-def snapshot_refs(memory: Memory):
+def snapshot_refs(memory: FlatReplay[jax.Ref]) -> FlatReplay[jax.Array]:
     """Materialize an immutable snapshot for export, outside the hot path."""
     return jax.tree.map(lambda ref: ref[...], memory)
 

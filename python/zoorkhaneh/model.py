@@ -144,7 +144,7 @@ def _load_file(path, digest, source):
     module = module_from_spec(spec)
     sys.modules[name] = module
     try:
-        exec(compile(source, path, "exec"), module.__dict__)
+        exec(compile(source, path, "exec"), module.__dict__)  # noqa: S102 - trusted model, verified bytes
     except BaseException:
         sys.modules.pop(name, None)
         raise

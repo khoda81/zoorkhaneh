@@ -1,7 +1,7 @@
 """Single-owner replay runtime; device operations remain in replay.py."""
 
 from collections import deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -265,7 +265,7 @@ class HeadReplay:
             return replay.snapshot_refs(self.storage)
         return jax.tree.map(lambda x: x.copy(), self.storage)
 
-    def export(self) -> tuple[replay.FlatReplay | None, dict]:
+    def export(self) -> tuple[replay.FlatReplay | None, Mapping[str, Any]]:
         """Include staged writes. Transport stream IDs and open heads die on restart."""
         self.commit_staged()
         return self.snapshot(), self._rng.bit_generator.state

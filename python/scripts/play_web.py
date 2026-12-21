@@ -24,6 +24,7 @@ from PIL import Image
 from websockets.asyncio.server import serve
 from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
+from websockets.typing import Origin
 
 from scripts.play_session import IceCandidate, Message, Offer, Session, commands
 
@@ -166,9 +167,9 @@ async def run(ws, session, ice):
 async def serve_dashboard(factory, source, args, env, devices):
     servers = json.loads(os.getenv("ZOORKHANEH_ICE_SERVERS", "[]"))
     ice = [RTCIceServer(**item) for item in servers]
-    origins = ["http://localhost:8090", "http://127.0.0.1:8090"]
+    origins = [Origin("http://localhost:8090"), Origin("http://127.0.0.1:8090")]
     if args.origin:
-        origins.append(args.origin)
+        origins.append(Origin(args.origin))
     if args.host not in ("127.0.0.1", "::1", "localhost"):
         log.warning("Player is not bound to loopback; origin checking is not authentication")
     active = {}

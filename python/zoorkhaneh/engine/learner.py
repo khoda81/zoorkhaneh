@@ -39,7 +39,7 @@ def compile_updates(
         policy = optax.apply_updates(state.policy, updates)
         return state._replace(policy=policy, optimizer=opt), (
             loss,
-            optax.global_norm(grads),
+            optax.tree.norm(grads),
         )
 
     def update(state: State, memory: replay.Memory):
