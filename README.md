@@ -56,7 +56,7 @@ Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in
 
 ## Model modules
 
-A model module exports `make_policy(key, observation_space, num_actions, *, p)` returning a `DiscretePolicy` or [`BellmanPolicy`](experiments/bellman/README.md).
+A model module exports `make_policy(key, observation_space, num_actions, *, p)`. The bundled `DiscretePolicy` and [`BellmanPolicy`](experiments/bellman/README.md) implement the same rollout interface.
 
 ```python
 from math import prod
@@ -121,15 +121,23 @@ the optimizer. `DiscretePolicy[Obs]` accepts an encoder with `encode(obs)` and
 then calls `decoder.decode(query, p=self.p)`. The decoder exposes `input_dim`
 and `num_actions`. The latent width is `decoder.input_dim - encoder.embed_dim`.
 
-Use `policy.action_values(obs, latent)` for one observation. Pass the policy
-explicitly to transformed functions so updates and actor refreshes supply the
-current weights.
+Each rollout carries its own latent pytree. Its structure, shapes and dtypes
+must stay constant. Pass the policy explicitly to transformed functions so
+actor refreshes supply the current weights.
 
 ```python
-sample = jax.jit(DiscretePolicy.sample_batch)
-actions = sample(policy, observations, sample_key)
-loss, grads = jax.value_and_grad(DiscretePolicy.loss)(policy, batch, loss_key)
+latent = policy.initial_latent(key)
+step = jax.jit(type(policy).action_values)
+values, next_latent = step(policy, observation, latent)
+action = values.argmax()
 ```
+
+Commit `next_latent` after the step. The collector resets each environment’s
+state on termination or truncation. Both current policies carry a Gaussian
+vector and the key for the next draw. The collector’s `--episode-latent`
+option holds the initial state for the episode. For diagnostics, pinned
+playback and training, `policy.values_at(obs, z)` evaluates a fixed vector
+without advancing state. The loss shares one draw across a temporal window.
 
 Actor files and learner checkpoints require matching model code and pytree
 layouts. Files created with the former separate parameter tuples are incompatible.
@@ -394,7 +402,7 @@ shared temporal experience contract. Initialize it before constructing
 The learner optimizes the full pytree by default. A policy with additional
 state can return `(weights, bind)` from `partition()` so the learner can rebuild
 the policy with new weights. This keeps the Bellman policy's replay out of
-Optax. The native CLI accepts `DiscretePolicy` and `BellmanPolicy`.
+Optax. The native model loader checks the rollout interface. The player’s latent controls currently require Gaussian vectors.
 The current learner remains scalar-loss/Optax based; algorithms requiring other
 update semantics are not yet supported.
 

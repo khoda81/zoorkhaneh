@@ -84,7 +84,9 @@ def test_structured_policy_jitted_batch_loss_and_gradient():
     _, batch = memory.sample(jax.random.key(1), 32, 2)
     loss, grad = jax.jit(jax.value_and_grad(DiscretePolicy.loss))(policy, batch, jax.random.key(2))
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grad))
-    assert int(jax.jit(DiscretePolicy.sample)(policy, obs(1), jax.random.key(4))) in (0, 1)
+    latent = policy.initial_latent(jax.random.key(4))
+    values, _ = jax.jit(DiscretePolicy.action_values)(policy, obs(1), latent)
+    assert values.shape == (2,)
     batched = jax.tree.map(lambda a, b: jnp.stack((a, b)), obs(1), obs(2))
     assert jax.jit(DiscretePolicy.sample_batch)(policy, batched, jax.random.key(3)).shape == (2,)
 

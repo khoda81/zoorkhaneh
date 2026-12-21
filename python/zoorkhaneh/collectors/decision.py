@@ -32,8 +32,8 @@ class Actor:
 
     def __init__(self, snapshot, device, seed, obs, mode: LatentMode):
         policy = snapshot.snapshot.actor
-        self._evaluate = jax.jit(type(policy).action_values)
-        self._batch = jax.jit(jax.vmap(type(policy).action_values, in_axes=(None, 0, None)))
+        self._evaluate = jax.jit(type(policy).values_at)
+        self._batch = jax.jit(jax.vmap(type(policy).values_at, in_axes=(None, 0, None)))
         self._sample = jax.jit(lambda actor, key: actor.sample_latents(key, (), np.float32))
         self._obs = obs
         with jax.default_device(device):

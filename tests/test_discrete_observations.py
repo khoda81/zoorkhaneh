@@ -8,12 +8,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from zoorkhaneh import actor_io
+from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
 from zoorkhaneh.engine.scheduler import stage_experience
 from zoorkhaneh.model import ModelSpec
-from zoorkhaneh.models.layers import EmbeddingEncoder
+from zoorkhaneh.models.layers import EmbeddingEncoder, Linear, SumEncoder
 from zoorkhaneh.observation import ObservationCodec
 
 
@@ -28,7 +29,7 @@ def test_discrete_metadata_replay_and_loss(nested):
     assert spec == restored and spec.observation_space() == space
     assert spec != ModelSpec.from_space(spec.module,
         gym.spaces.Dict({'direction': gym.spaces.Discrete(5, start=7),
-                         'image': space['image']}) if nested else gym.spaces.Discrete(5, start=7), 2)
+                         'image': space['image']}) if isinstance(space, gym.spaces.Dict) else gym.spaces.Discrete(5, start=7), 2)
     codec = ObservationCodec(spec.storage_spec())
 
     def obs(category):
@@ -50,16 +51,20 @@ def test_discrete_metadata_replay_and_loss(nested):
     assert memory.size == 1
     _, batch = memory.sample(jax.random.key(1), 32, 2)
     policy = spec.build(jax.random.key(2), p=0.)
+    assert isinstance(policy, DiscretePolicy)
     loss, grads = jax.jit(jax.value_and_grad(type(policy).loss))(policy, batch, jax.random.key(3))
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grads))
-    assert int(jax.jit(type(policy).sample)(policy, x, jax.random.key(4))) in (0, 1)
+    latent = policy.initial_latent(jax.random.key(4))
+    values, _ = jax.jit(type(policy).action_values)(policy, x, latent)
+    assert int(values.argmax()) in (0, 1)
     cpu = jax.devices('cpu')[0]
     snapshot = actor_io.loads(actor_io.dumps('example-v0', spec, ActorSnapshot(1, policy)), cpu)
     assert snapshot.model == spec
-    z = np.array([0.75], np.float32)
+    assert isinstance(snapshot.snapshot.actor, DiscretePolicy)
+    z = jax.device_put(np.array([0.75], np.float32), cpu)
     np.testing.assert_array_equal(
-        snapshot.snapshot.actor.action_values(x, z),
-        jax.device_put(policy, cpu).action_values(x, z),
+        snapshot.snapshot.actor.values_at(x, z),
+        jax.device_put(policy, cpu).values_at(x, z),
     )
 
 
@@ -75,8 +80,11 @@ def test_tuple_category_and_box_order():
     spec = ModelSpec.from_space('zoorkhaneh.models.mlp', space, 2)
     obs = spec.prepare_observation((2, np.array([1, 0], np.float32)))
     policy = spec.build(jax.random.key(0), p=.01)
-    assert policy.encoder.layers[0].table.shape == (3, 64)
-    assert policy.encoder.layers[1].weight.shape == (2, 64)
+    assert isinstance(policy, DiscretePolicy)
+    assert isinstance(policy.encoder, SumEncoder)
+    category, image = policy.encoder.layers
+    assert isinstance(category, EmbeddingEncoder) and category.table.shape == (3, 64)
+    assert isinstance(image, Linear) and image.weight.shape == (2, 64)
     assert jax.jit(type(policy.encoder).encode)(policy.encoder, obs).shape == (64,)
 
 

@@ -120,7 +120,7 @@ def test_c1_readout_and_frozen_reward_transfer():
     assert isinstance(policy.replay, replay.FlatReplay)
     latent = jnp.array([0.75])
     solution = policy.solve(latent)
-    values = jax.jit(jax.vmap(policy.action_values, in_axes=(0, None)))(
+    values = jax.jit(jax.vmap(policy.values_at, in_axes=(0, None)))(
         jnp.arange(5), latent
     )
     # Node 2 follows a terminal, with no outgoing transition. Node 4 is live.
@@ -132,9 +132,7 @@ def test_c1_readout_and_frozen_reward_transfer():
     unseen = jnp.int32(6)
     query = jnp.concatenate((policy.encoder.encode(unseen), latent))
     expected = jax.nn.softmax(query) @ solution.pooled
-    np.testing.assert_allclose(
-        policy.action_values(unseen, latent), expected, atol=1e-6
-    )
+    np.testing.assert_allclose(policy.values_at(unseen, latent), expected, atol=1e-6)
     storage = policy.replay.storage
     changed = replace(
         policy,
@@ -142,7 +140,7 @@ def test_c1_readout_and_frozen_reward_transfer():
             storage=storage._replace(reward=storage.reward.at[1].add(5))
         ),
     )
-    assert not np.allclose(changed.action_values(unseen, latent), expected)
+    assert not np.allclose(changed.values_at(unseen, latent), expected)
 
 
 def test_gradients_and_replacement():
@@ -202,7 +200,7 @@ def test_snapshot_contains_replay_and_weights(monkeypatch):
     policy = spec.build(jax.random.key(3), p=0.05)
     assert isinstance(policy, BellmanPolicy)
     z = jnp.empty((0,))
-    np.testing.assert_array_equal(policy.action_values(jnp.ones(2), z), jnp.zeros(3))
+    np.testing.assert_array_equal(policy.values_at(jnp.ones(2), z), jnp.zeros(3))
     writer = ReplayWriter(policy.replay, seed=42)
     patch = writer.plan(
         [(1, Message(np.ones(2))), (1, Message(np.zeros(2), Transition(1, -3.0, True)))]
@@ -210,7 +208,8 @@ def test_snapshot_contains_replay_and_weights(monkeypatch):
     policy, _ = policy.insert(patch, jax.random.key(5))
     data = actor_io.dumps("example", spec, ActorSnapshot(2, policy))
     restored = actor_io.loads(data, jax.devices("cpu")[0]).snapshot.actor
-    np.testing.assert_array_equal(restored.action_values(jnp.ones(2), z)[1], -3.0)
+    assert isinstance(restored, BellmanPolicy)
+    np.testing.assert_array_equal(restored.values_at(jnp.ones(2), z)[1], -3.0)
     for x, y in zip(jax.tree.leaves(policy), jax.tree.leaves(restored), strict=True):
         np.testing.assert_array_equal(x, y)
 

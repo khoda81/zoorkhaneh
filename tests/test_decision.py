@@ -39,7 +39,7 @@ def test_sampling_boundaries_and_pinning(snapshot):
     assert actor.z == (-0.5,)
     np.testing.assert_allclose(
         actor.prediction[0],
-        snapshot.snapshot.actor.action_values(
+        snapshot.snapshot.actor.values_at(
             x, np.array([-0.5], np.float32)
         ),
         atol=1e-6,
@@ -59,8 +59,8 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
     action = 1 - agent
     policy = snapshot.snapshot.actor
     z = np.array(old, np.float32)
-    q = policy.action_values(x, z)[action]
-    successor = policy.action_values(y, z)
+    q = policy.values_at(x, z)[action]
+    successor = policy.values_at(y, z)
     expected = -1.0 + (1 - policy.p) * (0 if terminated else successor.max()) - q
     choice = actor.choose(action)
     assert choice == Choice(agent, action)
@@ -68,6 +68,7 @@ def test_override_residual_uses_previous_latent_and_actual_successor(
     if terminated or truncated:
         actor.reset(x)
     assert actor.z != old
+    assert move is not None
     assert move.agent == agent
     assert (move.bootstrap - move.q) + (-1.0 - policy.p * move.bootstrap) == pytest.approx(
         float(expected), abs=1e-6
@@ -79,7 +80,7 @@ def test_loaded_policy_changes_compiled_predictions(snapshot):
     before = actor.prediction[0]
     updated = snapshot.model.build(jax.random.key(17), p=snapshot.snapshot.actor.p)
     actor.load(snapshot._replace(snapshot=ActorSnapshot(3, updated)))
-    expected = updated.action_values(actor.observation, np.zeros(1, np.float32))
+    expected = updated.values_at(actor.observation, np.zeros(1, np.float32))
     assert not np.array_equal(before, expected)
     np.testing.assert_allclose(actor.prediction[0], expected, atol=1e-6)
 

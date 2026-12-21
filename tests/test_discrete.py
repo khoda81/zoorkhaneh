@@ -31,8 +31,8 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
     latents = jax.random.normal(key, (2, latent_dim))
 
     def reference(p):
-        values = jax.vmap(p.action_values)(obs, latents)
-        next_values = jax.vmap(p.action_values)(-obs, latents)
+        values = jax.vmap(p.values_at)(obs, latents)
+        next_values = jax.vmap(p.values_at)(-obs, latents)
         return jnp.mean(
             (
                 batch.reward[:, 0]
@@ -51,10 +51,14 @@ def test_full_residual_and_batching(cnn, obs_dim, latent_dim):
         np.testing.assert_allclose(a, b, rtol=1e-4, atol=1e-6)
     actions = jax.jit(DiscretePolicy.sample_batch)(policy, obs, key)
     np.testing.assert_array_equal(actions, jax.vmap(policy.act)(obs, latents))
-    z = policy.sample_latents(key, (), jnp.float32)
-    np.testing.assert_array_equal(
-        policy.sample(obs[0], key), policy.action_values(obs[0], z).argmax()
-    )
+    latent = policy.initial_latent(key)
+    step = jax.jit(DiscretePolicy.action_values)
+    values, successor = step(policy, obs[0], latent)
+    np.testing.assert_allclose(values, policy.values_at(obs[0], latent.z), atol=1e-6)
+    assert not np.array_equal(latent.z, successor.z)
+    repeated, again = step(policy, obs[0], latent)
+    np.testing.assert_array_equal(values, repeated)
+    np.testing.assert_array_equal(successor.z, again.z)
 
 
 def test_policy_dimensions_and_query():
@@ -71,11 +75,11 @@ def test_policy_dimensions_and_query():
     for width in range(4):
         policy = DiscretePolicy(IdentityEncoder(width), decoder, 0.01)
         np.testing.assert_array_equal(
-            policy.action_values(query[:width], query[width:]),
+            policy.values_at(query[:width], query[width:]),
             decoder.decode(query, p=0.01),
         )
         with pytest.raises(AssertionError, match="latent.shape"):
-            policy.action_values(query[:width], jnp.ones(4))
+            policy.values_at(query[:width], jnp.ones(4))
 
 
 def test_temporal_gradient_matches_individual_masked_residuals():
@@ -95,8 +99,8 @@ def test_temporal_gradient_matches_individual_masked_residuals():
     def reference(p):
         terms = []
         for b, t in [(0, 0), (0, 1), (0, 3), (1, 0), (1, 1), (1, 2)]:
-            q = p.action_values(obs[b, t], latents[b])
-            successor = p.action_values(obs[b, t + 1], latents[b])
+            q = p.values_at(obs[b, t], latents[b])
+            successor = p.values_at(obs[b, t + 1], latents[b])
             target = batch.reward[b, t] + 0.99 * batch.bootstrap[b, t] * successor.max()
             terms.append((target - q[batch.act[b, t]]) ** 2)
         return sum(terms) / len(terms)

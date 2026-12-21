@@ -39,7 +39,10 @@ def test_model_factory_return_contract(monkeypatch):
     space = gym.spaces.Box(-1, 1, (4,))
     spec = model.ModelSpec.from_space("example", space, 2)
     for result, error, message in (
-        (None, TypeError, "DiscretePolicy"),
+        (None, TypeError, "Policy"),
+        (SimpleNamespace(p=.01, initial_latent=lambda key: jnp.zeros(1),
+                         action_values=lambda obs, z: (jnp.zeros(2), jnp.zeros(2))),
+         TypeError, "latent"),
         (make_policy(jax.random.key(0), space, 3, p=0.01), ValueError, "one value per action"),
         (make_policy(jax.random.key(0), space, 2, p=0.5), ValueError, "p"),
     ):

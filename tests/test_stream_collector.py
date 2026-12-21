@@ -28,8 +28,11 @@ class Stream:
 
 @jax.tree_util.register_static
 class Policy:
-    def sample_batch(self, obs, key):
-        return jnp.zeros(obs.shape[0], dtype=jnp.int32)
+    def initial_latent(self, key):
+        return ()
+
+    def action_values(self, obs, latent):
+        return jnp.zeros(1), latent
 
 
 def test_collector_terminal_and_truncated_messages_and_exact_budget():
@@ -57,13 +60,11 @@ def test_collector_terminal_and_truncated_messages_and_exact_budget():
 def test_episode_latent_resets_per_stream_at_both_boundaries():
     @jax.tree_util.register_static
     class LatentPolicy:
-        latent_dim = 1
+        def initial_latent(self, key):
+            return jax.random.randint(key, (), 0, 512)
 
-        def sample_latents(self, key, shape, dtype):
-            return jax.random.randint(key, (*shape, 1), 0, 100000).astype(dtype)
-
-        def act(self, obs, latent):
-            return latent[0].astype(jnp.int32)
+        def action_values(self, obs, latent):
+            return jax.nn.one_hot(latent, 512), latent + 1
 
     class Episodes:
         def __init__(self, length):
@@ -86,3 +87,37 @@ def test_episode_latent_resets_per_stream_at_both_boundaries():
         assert len(set(env.actions)) == 3
         for start in range(0, 7, env.length):
             assert len(set(env.actions[start:start+env.length])) == 1
+
+
+def test_collector_carries_structured_state_across_refresh_and_resets_per_env():
+    @jax.tree_util.register_static
+    class Counter:
+        def initial_latent(self, key):
+            return {"count": jnp.int32(0), "history": jnp.zeros(2)}
+
+        def action_values(self, obs, latent):
+            n = latent["count"]
+            return jax.nn.one_hot(n, 5), {
+                "count": n + 1,
+                "history": latent["history"] + obs,
+            }
+
+    class Episodes:
+        def __init__(self, length):
+            self.length = length
+            self.actions = []
+
+        def reset(self, *, seed=None):
+            return np.ones(2, np.float32), {}
+
+        def step(self, action):
+            self.actions.append(action)
+            n = len(self.actions)
+            return np.ones(2, np.float32), 0., n == self.length, n == 2 * self.length, {}
+
+    envs = [Episodes(2), Episodes(3)]
+    versions = iter(range(7))
+    collect(envs, [Stream(), Stream()], lambda: ActorSnapshot(next(versions), Counter()),
+            steps=14, seeds=[0, 1], key=jax.random.key(42))
+    assert envs[0].actions == [0, 1, 0, 1, 0, 1, 2]
+    assert envs[1].actions == [0, 1, 2, 0, 1, 2, 0]

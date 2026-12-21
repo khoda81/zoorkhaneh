@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import field, replace
+from dataclasses import field, is_dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -152,7 +152,12 @@ def create_trainer[C: TrainerConfig](args: C) -> tuple[Trainer, str, C]:
     with jax.default_device(device):
         key = jax.random.key(seed)
         if isinstance(initialization, LoadActor):
-            policy = jax.device_put(replace(source.snapshot.actor, p=args.p), device)
+            actor = source.snapshot.actor
+            if actor.p != args.p:
+                if not is_dataclass(actor) or isinstance(actor, type):
+                    raise TypeError("loading an actor with a new p requires a dataclass policy")
+                actor = replace(actor, p=args.p)
+            policy = jax.device_put(actor, device)
         else:
             init_key, key = jax.random.split(key)
             policy = spec.build(init_key, p=args.p)

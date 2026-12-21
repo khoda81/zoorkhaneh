@@ -1,6 +1,6 @@
 """State attention with scalar Bellman corrections on disjoint replay chains."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import NamedTuple, Self
 
 import jax
@@ -9,8 +9,8 @@ import numpy as np
 from jax import lax, random
 
 from ..engine import replay
-from ..experience import LINK_BIT, LINKED, TemporalBatch
-from .discrete import Encoder, residual_loss
+from ..experience import LINK_BIT, LINKED
+from .discrete import Encoder, GaussianPolicy
 
 
 class Solution(NamedTuple):
@@ -115,11 +115,8 @@ class BellmanTable(NamedTuple):
 
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
-class BellmanPolicy[Obs]:
-    encoder: Encoder[Obs]
-    decoder: BellmanTable
+class BellmanPolicy[Obs](GaussianPolicy[Obs, BellmanTable]):
     replay: replay.FlatReplay
-    p: float = field(metadata={"static": True})
 
     @classmethod
     def create(
@@ -143,15 +140,7 @@ class BellmanPolicy[Obs]:
             jnp.zeros((capacity, num_actions), jnp.float32),
         )
         memory = replay.flat_init(capacity, observation_spec, action_dtype=jnp.int32)
-        return cls(encoder, decoder, memory, float(p))
-
-    @property
-    def latent_dim(self) -> int:
-        return self.decoder.input_dim - self.encoder.embed_dim
-
-    @property
-    def num_actions(self) -> int:
-        return self.decoder.num_actions
+        return cls(encoder, decoder, float(p), memory)
 
     def partition(self):
         """Pass only the encoder and decoder to grad and Optax."""
@@ -228,30 +217,5 @@ class BellmanPolicy[Obs]:
             jax.nn.softmax(query) @ solution.pooled,
         )
 
-    def action_values(self, obs: Obs, latent: jax.Array) -> jax.Array:
+    def values_at(self, obs: Obs, latent: jax.Array) -> jax.Array:
         return self._read(self.solve(latent), obs, latent)
-
-    def act(self, obs: Obs, latent: jax.Array) -> jax.Array:
-        return self.action_values(obs, latent).argmax(-1).astype(jnp.int32)
-
-    def sample_latents(
-        self, rng_key: jax.Array, batch_shape: tuple[int, ...], dtype
-    ) -> jax.Array:
-        return random.normal(rng_key, (*batch_shape, self.latent_dim), dtype=dtype)
-
-    def sample(self, obs: Obs, rng_key: jax.Array) -> jax.Array:
-        return self.act(obs, self.sample_latents(rng_key, (), jnp.float32))
-
-    def sample_batch(self, obs: Obs, rng_key: jax.Array) -> jax.Array:
-        n = len(jax.tree.leaves(obs)[0])
-        latents = self.sample_latents(rng_key, (n,), jnp.float32)
-        return jax.vmap(self.act)(obs, latents)
-
-    def loss(self, batch: TemporalBatch[Obs], rng_key: jax.Array) -> jax.Array:
-        latents = self.sample_latents(rng_key, (len(batch.edge),), jnp.float32)
-
-        def window(obs, latent):
-            solution = self.solve(latent)
-            return jax.vmap(lambda x: self._read(solution, x, latent))(obs)
-
-        return residual_loss(jax.vmap(window)(batch.obs, latents), batch, self.p)

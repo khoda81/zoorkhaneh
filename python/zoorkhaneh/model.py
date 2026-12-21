@@ -16,8 +16,7 @@ import jax
 import numpy as np
 from pydantic import PositiveInt, TypeAdapter
 
-from .algorithms.bellman import BellmanPolicy
-from .algorithms.discrete import DiscretePolicy
+from .algorithms.discrete import Policy
 from .config import CONFIG
 
 
@@ -201,7 +200,7 @@ class ModelSpec:
                     self.module, env.observation_space, int(env.action_space.n))):
             raise ValueError("environment and policy spaces do not match")
 
-    def build(self, key: jax.Array, observation_space: gym.Space | None = None, *, p: float) -> DiscretePolicy | BellmanPolicy:
+    def build(self, key: jax.Array, observation_space: gym.Space | None = None, *, p: float) -> Policy:
         if observation_space is None:
             observation_space = self.observation_space()
         elif ObservationTree.from_space(observation_space) != self.obs_tree:
@@ -210,14 +209,17 @@ class ModelSpec:
         module = (import_module(self.module) if source is None else
                   _load_file(self.module, self.source_sha256, source))
         policy = module.make_policy(key, observation_space, self.num_actions, p=p)
-        if not isinstance(policy, (DiscretePolicy, BellmanPolicy)):
-            raise TypeError("make_policy must return a DiscretePolicy or BellmanPolicy")
+        if not isinstance(policy, Policy):
+            raise TypeError("make_policy must return a Policy")
         if policy.p != p:
             raise ValueError(f"model returned p={policy.p}, expected {p}")
-        values = jax.eval_shape(
-            policy.action_values, self.storage_spec(),
-            jax.ShapeDtypeStruct((policy.latent_dim,), np.float32),
-        )
+        latent = jax.eval_shape(policy.initial_latent, key)
+        values, successor = jax.eval_shape(policy.action_values, self.storage_spec(), latent)
+        if jax.tree.structure(latent) != jax.tree.structure(successor) or not all(
+            x.shape == y.shape and x.dtype == y.dtype
+            for x, y in zip(jax.tree.leaves(latent), jax.tree.leaves(successor), strict=True)
+        ):
+            raise TypeError("action_values must preserve the latent pytree, shapes and dtypes")
         if not isinstance(values, jax.ShapeDtypeStruct):
             raise TypeError("model must return an array of action values")
         if values.shape != (self.num_actions,):

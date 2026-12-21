@@ -3,6 +3,7 @@ import jax
 import numpy as np
 import pytest
 from zoorkhaneh import actor_io
+from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.collectors import gymnasium as collector
 from zoorkhaneh.model import ModelSpec
 
@@ -50,7 +51,9 @@ def test_box_metadata_roundtrip():
     assert restored == spec
     assert hash(restored) == hash(spec)
     assert restored.observation_space() == space
-    assert restored.build(jax.random.key(0), p=.01).encoder.embed_dim == 3
+    policy = restored.build(jax.random.key(0), p=.01)
+    assert isinstance(policy, DiscretePolicy)
+    assert policy.encoder.embed_dim == 3
     integer = gym.spaces.Box(0, 255, (2, 2), dtype=np.uint8)
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", integer, 2)
     assert spec.observation_space() == integer
@@ -116,10 +119,12 @@ def test_structured_actor_metadata_and_environment_override():
         assert loaded.model.observation_space() == space
         codec = ObservationCodec(spec.storage_spec())
         obs = codec.normalize(space.sample())
-        z = np.array([0.75], np.float32)
+        assert isinstance(policy, DiscretePolicy)
+        assert isinstance(loaded.snapshot.actor, DiscretePolicy)
+        z = jax.device_put(np.array([0.75], np.float32), cpu)
         np.testing.assert_array_equal(
-            loaded.snapshot.actor.action_values(obs, z),
-            policy.action_values(obs, z),
+            loaded.snapshot.actor.values_at(obs, z),
+            policy.values_at(obs, z),
         )
         with pytest.warns(UserWarning, match="overriding actor environment"):
             assert actor_environment(loaded.env, "new-v0") == "new-v0"
@@ -147,7 +152,7 @@ def test_reject_incomplete_or_incompatible_archives(tmp_path):
         meta | {"kind": "checkpoint"},
         meta | {"trees": {}},
     ]:
-        np.savez(path, **(values | {"metadata": json.dumps(bad)}))
+        np.savez(path, allow_pickle=False, **(values | {"metadata": json.dumps(bad)}))
         with pytest.raises(ValueError):
             actor_io.load(path, cpu)
     for bad in [
@@ -156,7 +161,7 @@ def test_reject_incomplete_or_incompatible_archives(tmp_path):
         values | {"other": 1},
         {k: v for k, v in values.items() if k != "policy.0"},
     ]:
-        np.savez(path, **bad)
+        np.savez(path, allow_pickle=False, **bad)
         with pytest.raises(ValueError):
             actor_io.load(path, cpu)
 

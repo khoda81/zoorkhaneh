@@ -35,19 +35,20 @@ def collect(envs, streams, get_actor, *, steps, seeds, key, episode_latent=False
     import numpy as np
     from zoorkhaneh.experience import Message, Transition
 
-    if episode_latent:
-        import jax.numpy as jnp
+    @jax.jit
+    def infer(policy, obs, keys, previous, reset):
+        # The collector only batches the state. Its structure belongs to the policy.
+        latent = jax.vmap(policy.initial_latent)(keys)
+        if previous is not None:
+            def select(fresh, old):
+                return jax.vmap(jax.lax.select)(reset, fresh, old)
 
-        @jax.jit
-        def act(policy, obs, sub, previous, reset):
-            fresh = policy.sample_latents(sub, (len(envs),), jnp.float32)
-            latent = jnp.where(reset[:, None], fresh, previous)
-            return jax.vmap(policy.act)(obs, latent), latent
+            latent = jax.tree.map(select, latent, previous)
+        values, successor = jax.vmap(policy.action_values)(obs, latent)
+        return values.argmax(-1), latent if episode_latent else successor
 
-        reset = np.ones(len(envs), dtype=bool)
-        latent = None
-    else:
-        infer = jax.jit(lambda policy, obs, key: policy.sample_batch(obs, key))
+    reset = np.ones(len(envs), dtype=bool)
+    latent = None
     copy = codec.copy if codec is not None else lambda obs: jax.tree.map(lambda x: np.array(x, copy=True), obs)
     observations = []
     for env, stream, seed in zip(envs, streams, seeds, strict=True):
@@ -61,12 +62,7 @@ def collect(envs, streams, get_actor, *, steps, seeds, key, episode_latent=False
         snapshot = get_actor()
         key, sub = jax.random.split(key)
         batch = jax.tree.map(lambda *xs: np.stack(xs), *observations)
-        if episode_latent:
-            if latent is None:
-                latent = jnp.zeros((len(envs), snapshot.actor.latent_dim), dtype=jnp.float32)
-            actions, latent = act(snapshot.actor, batch, sub, latent, reset)
-        else:
-            actions = infer(snapshot.actor, batch, sub)
+        actions, latent = infer(snapshot.actor, batch, jax.random.split(sub, len(envs)), latent, reset)
         actions = np.asarray(actions)
         for i, (env, stream) in enumerate(zip(envs, streams, strict=True)):
             if steps is not None and steps <= collected:
@@ -75,8 +71,7 @@ def collect(envs, streams, get_actor, *, steps, seeds, key, episode_latent=False
             obs, reward, terminated, truncated, _ = env.step(action)
             obs = prepare(obs)
             edge = Transition(action, float(reward), bool(terminated))
-            if episode_latent:
-                reset[i] = terminated or truncated
+            reset[i] = terminated or truncated
             if terminated:
                 # The terminal observation is never needed. Reset directly.
                 obs, _ = env.reset()

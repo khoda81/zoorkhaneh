@@ -8,6 +8,7 @@ import jax
 import numpy as np
 import pytest
 from zoorkhaneh import actor_io
+from zoorkhaneh.algorithms.discrete import DiscretePolicy
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.model import ModelSpec
 
@@ -47,12 +48,13 @@ def test_direct_file_roundtrip_and_hash_even_with_cached_layout(tmp_path, monkey
     cpu = jax.devices('cpu')[0]
     restored = actor_io.loads(payload, cpu)
     assert restored.model == spec
+    assert isinstance(restored.snapshot.actor, DiscretePolicy)
     assert type(restored.snapshot.actor.encoder).__name__ == 'Encoder'
     x = np.zeros(4, np.float32)
-    z = np.array([0.75], np.float32)
+    z = jax.device_put(np.array([0.75], np.float32), cpu)
     np.testing.assert_array_equal(
-        restored.snapshot.actor.action_values(x, z),
-        jax.device_put(policy, cpu).action_values(x, z),
+        restored.snapshot.actor.values_at(x, z),
+        jax.device_put(policy, cpu).values_at(x, z),
     )
     # Even same-shape architectural edits must be detected on refresh.
     path.write_text(SOURCE.replace('latent_dim = 1', 'latent_dim = 1 + 0'))
