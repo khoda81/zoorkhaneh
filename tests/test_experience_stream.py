@@ -25,7 +25,7 @@ def test_wire_decode_and_ordered_close():
     assert r.size == 0
     r.commit_staged()
     assert r.size == 4
-    assert not r._heads
+    assert not r._writer._heads
     snapshot = r.snapshot()
     edge = np.asarray(snapshot.edge)
     src = np.flatnonzero(edge & replay.LINK_BIT)

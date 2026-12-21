@@ -142,7 +142,9 @@ def test_restore_preserves_nonfinite_observations(tmp_path, full):
     restore = (settings(initialization=Resume(path=path)) if full
                else settings(load_replay=path))
     restored, _, _ = create_trainer(restore)
-    obs = np.asarray(restored.replay.snapshot().storage.obs)
+    memory = restored.replay.snapshot()
+    assert memory is not None
+    obs = np.asarray(memory.storage.obs)
     assert np.isnan(obs[0, 0])
     assert np.isposinf(obs[0, 1])
 
@@ -170,3 +172,29 @@ def test_empty_replay_round_trip(tmp_path, full, mutable, has_head):
         assert any(name.startswith("replay.") for name in arrays.files) == has_head
     restored.replay.append(experience())
     assert restored.replay.size == 3
+
+
+def test_bellman_checkpoint_separates_policy_and_training_replay(tmp_path, monkeypatch):
+    from zoorkhaneh.engine.replay_runtime import ReplayWriter
+
+    monkeypatch.syspath_prepend(".")
+    trainer, env, config = create_trainer(
+        settings(initialization=CreateActor(env="CartPole-v1", model="experiments.bellman.c1"))
+    )
+    policy, optimizer, key = trainer.state
+    writer = ReplayWriter(policy.replay, seed=3)
+    key, sub = jax.random.split(key)
+    policy, optimizer = policy.insert(writer.plan(experience()), sub, optimizer)
+    trainer.state = learner.State(policy, optimizer, key)
+    assert np.count_nonzero(policy.replay.edge) == 3
+    assert trainer.replay.size == 0
+    trainer.replay.append(experience()[:2])
+    path = tmp_path / "bellman.npz"
+    checkpoint.save(path, trainer, env, config)
+    restored, _, _ = create_trainer(replace(config, initialization=Resume(path=path)))
+    assert_tree_equal(restored.state, trainer.state)
+    assert_tree_equal(restored.replay.snapshot(), trainer.replay.snapshot())
+    # Trace the learner, including the optimizer update, without running training.
+    step = learner.compile_updates(restored.optimizer, 2, 1)
+    result, _ = jax.eval_shape(step, restored.state, restored.replay.snapshot())
+    assert jax.tree.structure(result) == jax.tree.structure(restored.state)

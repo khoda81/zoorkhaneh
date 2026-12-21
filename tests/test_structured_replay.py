@@ -50,7 +50,7 @@ def test_staged_collision_and_gather_share_indices(mutable, monkeypatch):
         values = iter((0, 1, 3))
         def integers(self, _):
             return next(self.values)
-    r._rng = Positions()
+    monkeypatch.setattr(r._writer, "_rng", Positions())
     codec = ObservationCodec(SPEC)
     def frame(stream, i, edge):
         return (stream, codec.encode(obs(i)), edge, 0, 1.)
@@ -126,4 +126,4 @@ def test_root_discrete_encoder_and_scalar_replay():
     _, batch = memory.sample(jax.random.key(1), 32, 2)
     loss, grads = jax.jit(jax.value_and_grad(DiscretePolicy.loss))(policy, batch, jax.random.key(2))
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grads))
-    np.testing.assert_array_equal(encoder.encode(np.int32(-2)), encoder.table[2])
+    np.testing.assert_array_equal(encoder.encode(jnp.int32(-2)), encoder.table[2])

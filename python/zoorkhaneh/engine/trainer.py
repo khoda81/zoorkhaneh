@@ -106,7 +106,7 @@ class Trainer[S, P]:
         device = self.state.key.device
         policy = jax.device_put(snapshot.policy, device)
         if snapshot.optimization is None:
-            opt = self.optimizer.init(policy)
+            opt = learner.init_optimizer(self.optimizer, policy)
             key = self.state.key
             self.updates = 0
         else:

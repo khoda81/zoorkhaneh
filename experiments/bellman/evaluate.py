@@ -8,6 +8,8 @@ import gymnasium as gym
 import jax
 import numpy as np
 from zoorkhaneh import actor_io
+from zoorkhaneh.algorithms.bellman import BellmanPolicy
+from zoorkhaneh.experience import LINK_BIT, LINKED
 
 
 def evaluate(file, episodes=100):
@@ -38,20 +40,25 @@ def evaluate(file, episodes=100):
         "capped": int(np.sum(returns == 500)),
         "returns": returns.tolist(),
     }
-    from experiments.bellman.table import TableDecoder, context
-
-    if isinstance(actor.decoder, TableDecoder):
-        states, actions, terminal = context()
-        values = jax.jit(jax.vmap(type(actor).action_values, in_axes=(None, 0, None)))
+    if isinstance(actor, BellmanPolicy):
+        edge = np.asarray(actor.replay.edge)
+        rows = np.flatnonzero(edge & LINK_BIT)
+        actions = np.asarray(actor.replay.storage.act)[rows]
+        rewards = np.asarray(actor.replay.storage.reward)[rows]
         errors = []
-        for z in [-1.0, 0.0, 1.0] if actor.latent_dim else [0.0]:
-            latent = np.full(actor.latent_dim, z, dtype=np.float32)
-            q = np.asarray(values(actor, states, latent))
-            v = np.where(terminal | (actor.p == 1), 0.0, np.roll(q.max(1), -1))
-            actual = q[np.arange(len(q)), actions]
-            residual = (v - actual) + (1 - actor.p * v)
-            errors.append(float(np.max(np.abs(residual))))
-        result["anchor_error"] = max(errors)
+        if rows.size:
+            solve = jax.jit(BellmanPolicy.solve)
+            for z in [-1.0, 0.0, 1.0] if actor.latent_dim else [0.0]:
+                latent = np.full(actor.latent_dim, z, dtype=np.float32)
+                q = np.asarray(solve(actor, latent).values)
+                v = np.where(
+                    (edge[rows] == LINKED) & (actor.p != 1),
+                    q[(rows + 1) % len(q)].max(1),
+                    0.0,
+                )
+                residual = (v - q[rows, actions]) + (rewards - actor.p * v)
+                errors.append(float(np.max(np.abs(residual))))
+        result["constraint_error"] = max(errors, default=None)
     return result
 
 

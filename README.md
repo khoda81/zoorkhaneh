@@ -56,7 +56,7 @@ Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in
 
 ## Model modules
 
-A model module exports `make_policy(key, observation_space, num_actions, *, p)` returning a `DiscretePolicy`.
+A model module exports `make_policy(key, observation_space, num_actions, *, p)` returning a `DiscretePolicy` or [`BellmanPolicy`](experiments/bellman/README.md).
 
 ```python
 from math import prod
@@ -114,7 +114,7 @@ Build a policy with `spec.build(key, p=...)` or use `actor_file.snapshot.actor`
 for inference with its saved $p$. Starting a new training run from actor weights
 uses the new run's `--p`. Resuming a checkpoint requires a match.
 
-The initialized policy is a JAX pytree. Its leaves are trainable arrays.
+The initialized `DiscretePolicy` is a JAX pytree. Its leaves are trainable arrays.
 Register static metadata such as category offsets with JAX so it stays out of
 the optimizer. `DiscretePolicy[Obs]` accepts an encoder with `encode(obs)` and
 `embed_dim`. It concatenates the embedding and latent into a single query,
@@ -390,8 +390,11 @@ trainer and replay state.
 The engine imports no bundled algorithms or model factories. A custom algorithm
 supplies a JAX pytree with a scalar `loss(self, batch, key)` method using the
 shared temporal experience contract. Initialize it before constructing
-`learner.State(policy, optimizer.init(policy), key)`.
-The native CLI's model factory validates the concrete DiscretePolicy.
+`learner.State(policy, learner.init_optimizer(optimizer, policy), key)`.
+The learner optimizes the full pytree by default. A policy with additional
+state can return `(weights, bind)` from `partition()` so the learner can rebuild
+the policy with new weights. This keeps the Bellman policy's replay out of
+Optax. The native CLI accepts `DiscretePolicy` and `BellmanPolicy`.
 The current learner remains scalar-loss/Optax based; algorithms requiring other
 update semantics are not yet supported.
 

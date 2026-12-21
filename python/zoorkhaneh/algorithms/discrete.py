@@ -97,10 +97,17 @@ class DiscretePolicy[Obs]:
             return jax.vmap(self.action_values, in_axes=(0, None))(obs, latent)
 
         values = jax.vmap(window)(batch.obs, latents)
-        valid = batch.valid
-        action = jnp.where(valid, batch.act, 0)
-        source = jnp.take_along_axis(values[:, :-1], action[..., None], axis=-1)[..., 0]
-        # Keep the small discount correction separate from the value difference.
-        v = jnp.where(batch.bootstrap & (self.p != 1), values[:, 1:].max(-1), 0.0)
-        residual = jnp.where(valid, (v - source) + (batch.reward - self.p * v), 0.0)
-        return jnp.square(residual).sum() / jnp.maximum(valid.sum(), 1)
+        return residual_loss(values, batch, self.p)
+
+
+def residual_loss[Obs](
+    values: jax.Array, batch: TemporalBatch[Obs], p: float
+) -> jax.Array:
+    """Full Bellman residual over the valid edges in a batch of windows."""
+    valid = batch.valid
+    action = jnp.where(valid, batch.act, 0)
+    source = jnp.take_along_axis(values[:, :-1], action[..., None], axis=-1)[..., 0]
+    # Keep the small discount correction separate from the value difference.
+    v = jnp.where(batch.bootstrap & (p != 1), values[:, 1:].max(-1), 0.0)
+    residual = jnp.where(valid, (v - source) + (batch.reward - p * v), 0.0)
+    return jnp.square(residual).sum() / jnp.maximum(valid.sum(), 1)

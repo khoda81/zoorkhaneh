@@ -6,7 +6,7 @@ import os
 import sys
 from dataclasses import field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import PositiveInt
 from pydantic.dataclasses import dataclass
@@ -156,8 +156,7 @@ def create_trainer[C: TrainerConfig](args: C) -> tuple[Trainer, str, C]:
         else:
             init_key, key = jax.random.split(key)
             policy = spec.build(init_key, p=args.p)
-        # Optax's Params annotation omits custom registered JAX pytrees.
-        state = learner.State(policy, optimizer.init(cast(optax.Params, policy)), key)
+        state = learner.State(policy, learner.init_optimizer(optimizer, policy), key)
         if args.load_replay is None:
             memory = HeadReplay.empty(args.capacity, observation_spec, (), np.int32,
                                       seed=seed, device=device, mutable=args.mutable_replay)

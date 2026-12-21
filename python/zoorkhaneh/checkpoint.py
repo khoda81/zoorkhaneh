@@ -147,7 +147,7 @@ def load(path, config, optimizer, device):
         policy = jax.eval_shape(lambda k: meta.model.build(k, p=meta.p), key)
         return {
             "policy": policy,
-            "optimizer": jax.eval_shape(optimizer.init, policy),
+            "optimizer": jax.eval_shape(lambda model: learner.init_optimizer(optimizer, model), policy),
             "key": jax.random.key_data(key),
             "replay": _memory_layout(meta.model, meta.capacity) if meta.replay_initialized else None,
         }

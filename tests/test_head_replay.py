@@ -11,7 +11,7 @@ def start(obs):
 
 
 def step(obs, action=1, reward=1, terminal=False):
-    return Message(np.array([obs], np.float32), Transition(np.int32(action), np.float32(reward), terminal))
+    return Message(np.array([obs], np.float32), Transition(np.int32(action), float(reward), terminal))
 
 
 def make(capacity, seed=42, mutable=False):
@@ -46,27 +46,26 @@ class Positions:
 @pytest.mark.parametrize("mutable", [False, True])
 def test_random_allocation_collision_and_relocation(mutable):
     r = make(8, mutable=mutable)
-    r._rng = Positions(0, 1, 3)
+    r._writer._rng = Positions(0, 1, 3)
     a, b = 1, 2
     r.append([(a, start(10)), (b, start(20)),
               (a, step(11, reward=2)), (a, step(12, reward=3))])
-    assert r._heads[b].position == 5
-    assert r._heads[b].observation.item() == 20
-    assert r._owners == {2: a, 5: b}
+    assert r._writer._heads[b].position == 5
+    assert r._writer._heads[b].observation.item() == 20
+    assert r._writer._owners == {2: a, 5: b}
     r.append([(b, step(21, reward=7))])
     # A overwrote B's head. B was relocated immediately.
     assert rows(r) == [(10, 1, 2, True, 11), (11, 1, 3, True, 12),
                        (20, 1, 7, True, 21)]
-    assert r._heads[a].position == 2 and r._heads[b].position == 6
-    r.close_stream(a)
-    r.close_stream(b)
-    assert r.size == 3 and not r._heads and not r._owners
+    assert r._writer._heads[a].position == 2 and r._writer._heads[b].position == 6
+    r.append([(a, None), (b, None)])
+    assert r.size == 3 and not r._writer._heads and not r._writer._owners
 
 
 @pytest.mark.parametrize("mutable", [False, True])
 def test_terminal_incoming_edge_is_invalidated_by_overwrite(mutable):
     r = make(6, mutable=mutable)
-    r._rng = Positions(0, 1)
+    r._writer._rng = Positions(0, 1)
     a, b = 1, 2
     r.append([(a, start(10)), (a, step(20, reward=3, terminal=True)), (a, None)])
     assert rows(r) == [(10, 1, 3, False, 0)]
@@ -76,7 +75,7 @@ def test_terminal_incoming_edge_is_invalidated_by_overwrite(mutable):
 
 def test_wraparound_terminal_truncation_and_unlink():
     r = make(8)
-    r._rng = Positions(6)
+    r._writer._rng = Positions(6)
     a = 1
     r.append([(a, start(0)), (a, step(1, reward=2)),
               (a, step(10, reward=3, terminal=True)),
@@ -124,14 +123,14 @@ def test_coalesced_matches_sequential_and_never_invents_edges(capacity, mutable)
         bulk.append(messages)
         assert set(rows(bulk)) <= evidence
         assert rows(bulk) == rows(serial)
-        assert bulk._owners == serial._owners
+        assert bulk._writer._owners == serial._writer._owners
         for a, b in zip(jax.tree.leaves(bulk.snapshot()), jax.tree.leaves(serial.snapshot())):
             np.testing.assert_array_equal(a, b)
         topology = np.asarray(bulk.snapshot().edge)
-        assert len(bulk._heads) == len(bulk._owners) == len(previous)
+        assert len(bulk._writer._heads) == len(bulk._writer._owners) == len(previous)
         snapshot = bulk.snapshot()
-        for pos, stream in bulk._owners.items():
-            head = bulk._heads[stream]
+        for pos, stream in bulk._writer._owners.items():
+            head = bulk._writer._heads[stream]
             assert head.position == pos
             assert topology[pos] == replay.EMPTY
             np.testing.assert_array_equal(np.asarray(snapshot.storage.obs)[pos], head.observation)
@@ -141,14 +140,14 @@ def test_coalesced_matches_sequential_and_never_invents_edges(capacity, mutable)
 @pytest.mark.parametrize("mutable", [False, True])
 def test_first_message_close_and_snapshot_ownership(mutable):
     r = make(16, mutable=mutable)
-    r._rng = Positions(0, 5)
+    r._writer._rng = Positions(0, 5)
     a, b = 1, 2
     # Connecting/closing without sending a node never creates a head.
     r.append([(99, None)])
-    assert not r._heads and not r._owners
+    assert not r._writer._heads and not r._writer._owners
     with pytest.raises(ValueError, match="first message"):
         r.append([(a, step(1))])
-    assert not r._heads and r.size == 0
+    assert not r._writer._heads and r.size == 0
     r.append([(a, start(0)), (a, step(1)), (a, None)])
     snapshot = r.snapshot()
     expected = jax.tree.map(lambda x: np.array(x, copy=True), snapshot)
@@ -167,14 +166,14 @@ def test_spare_cell_and_ordered_close(mutable):
     assert rows(r) == [(10, 1, 1, True, 11)]
     r.append([(1, None), (2, start(20)), (2, step(21)), (2, None)])
     assert rows(r) == [(20, 1, 1, True, 21)]
-    assert not r._heads and not r._owners
+    assert not r._writer._heads and not r._writer._owners
 
 
 @pytest.mark.parametrize("mutable", [False, True])
 def test_immediate_rewards_preserve_precision_without_relocation(mutable):
     r = make(8, mutable=mutable)
     # Only one placement: even an overflowing sum must not relocate the head.
-    r._rng = Positions(0)
+    r._writer._rng = Positions(0)
     big = np.finfo(np.float32).max
     small = np.float32(0.125)
     r.append([(1, start(10)), (1, step(11, reward=big)),
@@ -182,7 +181,7 @@ def test_immediate_rewards_preserve_precision_without_relocation(mutable):
               (1, step(14, reward=-small))])
     assert rows(r) == [(10, 1, big, True, 11), (11, 1, big, True, 12),
                        (12, 1, small, True, 13), (13, 1, -small, True, 14)]
-    assert r._heads[1].position == 4
+    assert r._writer._heads[1].position == 4
     snapshot = r.snapshot()
     np.testing.assert_array_equal(np.asarray(snapshot.storage.reward)[:5],
                                   [big, big, small, -small, 0])
@@ -191,7 +190,7 @@ def test_immediate_rewards_preserve_precision_without_relocation(mutable):
 @pytest.mark.parametrize("mutable", [False, True])
 def test_overwrite_clears_old_outgoing_rewards(mutable):
     r = make(4, mutable=mutable)
-    r._rng = Positions(0, 1)
+    r._writer._rng = Positions(0, 1)
     r.append([(1, start(0)), (1, step(1, reward=2.5)),
               (1, step(2, reward=-3.25)), (1, None)])
     # Overwriting node 1 removes both incident edges and their payloads.
@@ -206,7 +205,7 @@ def test_staged_uploads_commit_in_order_without_exposing_unready_data(mutable, m
     from zoorkhaneh.engine.replay_runtime import _StagedPatch
 
     r = make(8, mutable=mutable)
-    r._rng = Positions(0)
+    r._writer._rng = Positions(0)
     r.append([(1, start(0)), (1, step(1, reward=2))])
     r.stage([(1, step(2, reward=3))])
     r.stage([(1, step(3, reward=4, terminal=True)), (1, None)])
@@ -230,13 +229,13 @@ def test_staged_uploads_commit_in_order_without_exposing_unready_data(mutable, m
     assert rows(r) == [(0, 1, 2, True, 1), (1, 1, 3, True, 2),
                        (2, 1, 4, False, 0)]
     assert not r.commit_ready()
-    assert not r._heads
+    assert not r._writer._heads
 
 
 @pytest.mark.parametrize("mutable", [False, True])
 def test_staged_eviction_and_close_only(mutable):
     r = make(2, mutable=mutable)
-    r._rng = Positions(0, 1)
+    r._writer._rng = Positions(0, 1)
     r.append([(1, start(0)), (1, step(1))])
     r.stage([(1, None)])
     assert r.can_stage and not r._staged

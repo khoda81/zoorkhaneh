@@ -1,49 +1,57 @@
-# CartPole with a Bellman-consistent table
+# C₁ Bellman policy
 
-Run from the root of this jj workspace. The standard [local control plane](../../rust/control/README.md) and native I/O extension must be available. The trainer follows the database's existing update target. A target of zero pauses learning.
+[`BellmanPolicy`](../../python/zoorkhaneh/algorithms/bellman.py) owns the query encoder, the decoder’s trainable keys and base action values, a separate `FlatReplay` of constraints, and $p$. The [Box model](c1.py) defaults to a learned 16-dimensional embedding, no latent, and 256 replay slots. The solve width is the embedding width plus the latent width.
 
-```bash
-export PYTHONPATH="$PWD"
-uv run --offline --extra cuda --extra lunar zoorkhaneh \
-    --capacity 1000000 --batch-size 512 --p 1e-2 \
-    --lr 1e-3 --optimizer adam --device gpu --seed 42 \
-    initialization:create-actor --initialization.env CartPole-v1 \
-    --initialization.model experiments.bellman.table
+## Explicit insertion
+
+Keep one [`ReplayWriter`](../../python/zoorkhaneh/engine/replay_runtime.py) per policy replay. It tracks stream heads on the host. Apply each planned patch once, in order, with a fresh key. The trainer has its own replay and writer. No feed is connected automatically. An empty policy returns zeros.
+
+```python
+import gymnasium as gym
+import jax
+import numpy as np
+import optax
+
+from experiments.bellman.c1 import make_policy
+from zoorkhaneh.engine import learner
+from zoorkhaneh.engine.replay_runtime import ReplayWriter
+from zoorkhaneh.experience import Message, Transition
+
+key, init_key = jax.random.split(jax.random.key(42))
+policy = make_policy(init_key, gym.spaces.Box(-1, 1, (2,)), 3, p=1e-2)
+writer = ReplayWriter(policy.replay, seed=7)
+opt = learner.init_optimizer(optax.adam(1e-3), policy)
+
+events = [
+    (1, Message(np.array([0, 0], np.float32))),
+    (2, Message(np.array([0, 1], np.float32))),
+    (1, Message(np.array([1, 0], np.float32), Transition(0, 1., False))),
+    (2, Message(np.array([1, 1], np.float32), Transition(2, -1., True))),
+    (2, None),
+]
+key, sub = jax.random.split(key)
+policy, opt = policy.insert(writer.plan(events), sub, opt)
 ```
 
-In a second terminal at the same root, start the collector.
+A message carries an observation and the edge from its stream’s preceding observation. Start or unlink a stream with `Message(obs)`. Close it with `(stream_id, None)`. Leave at least one slot free beyond the live heads. The writer relocates heads on collision and removes stale edges. Insertion resamples keys and base values for each written node, clears their Adam moments and preserves the global step. To freeze the constraints, stop inserting.
 
-```bash
-export PYTHONPATH="$PWD"
-uv run --offline --extra cuda --extra lunar python -m scripts.collect \
-    --envs 64 --refresh-seconds 1.0 --seed 52
-```
+Actor snapshots and checkpoints carry the policy replay. Only the encoder and decoder participate in gradient updates. Open streams end on restart. Create a fresh writer for the restored replay and begin each stream with a new observation.
 
-Use <kbd>Ctrl</kbd>+<kbd>C</kbd> in each terminal to stop. Change only the model argument between runs.
+## Scalar correction
 
-| Module | Latent width | Readout |
-| --- | ---: | --- |
-| `zoorkhaneh.models.mlp` | 1 | Original 64×64 MLP |
-| `experiments.bellman.mlp_zero` | 0 | Same architecture with the latent input removed |
-| `experiments.bellman.table` | 0 | One shared rank-16 solve |
-| `experiments.bellman.table_latent` | 1 | One rank-16 solve per sampled latent |
-
-For trusted actor snapshots, the following command evaluates the collector's sampling rule with 100 resets (800000–800099) and PRNG seed 234. It checks all table anchors at latent values −1, 0 and 1 for the conditional model.
-
-```bash
-PYTHONPATH="$PWD" JAX_PLATFORMS=cpu uv run --offline --no-sync python -m experiments.bellman.evaluate actor.npz
-```
-
-## Model and scope
-
-The learner, optimizer, loss, sampling rule and online replay are Zoorkhaneh's. The table uses an additional fixed set of eight seeded, complete random CartPole trajectories (199 recorded pairs). The trainer and collector regenerate the same states at model construction with the locked Gymnasium version. This keeps trainable row identities stable across asynchronous snapshots. New collector samples train the model through the ordinary replay loss. They do not replace the 199 anchors. A new anchor set would require new table parameters and matching snapshot metadata.
-
-For recorded action $a_i$, key channel $j$ has logits $b_{i,a_i} w_j$ normalized over rows. The query MLP takes $(s,z)$ and produces two distributions over channels. A single latent draw is shared by the entire anchor solve and both sides of each temporal window. For a fixed policy the recorded values satisfy $y=c+Hu$, where $u$ is the pooled correction, distinct from the sampled latent $z$. The solver computes
+Let $b_i$ be the base action vector, $a_i$ the recorded action and $y_i$ its Bellman backup. Query rows $\alpha$ use softmax across features. Key columns $\beta$ use softmax across recorded sources. For a fixed latent,
 
 $$
-(I-\beta^\top H)u=\beta^\top(c-b_{\rm recorded}).
+u = \beta^\top (y - b_{\mathrm{recorded}}), \qquad
+Q_{i,a} =
+\begin{cases}
+y_i & a = a_i, \\
+b_{i,a} + \alpha_i u & \text{otherwise}.
+\end{cases}
 $$
 
-The first exit from each recorded path is found by a reverse cumulative minimum. The unit-reward geometric sum and terminal mask give its exact affine coefficients. Policy improvement ignores differences within eight float32 epsilons times the local value scale to prevent near-tie cycles. Failure to stabilize within 64 evaluations yields nonfinite values. Gradients flow through the final solve. At a stored state, both action values come from the corrected table. Other states use $\alpha(s,z)\beta^\top y$.
+The shift preserves gaps between unrecorded actions. Live endpoints receive the shift on every action. A terminal backup is the immediate reward. Following consecutive greedy recorded actions gives $y=c+Hu$, so each policy evaluation solves the $D \times D$ system $(I-\beta^\top H)u=\beta^\top(c-b_{\mathrm{recorded}})$. Gradients pass through the final solve. Failure to stabilize in 64 evaluations yields nonfinite values. At $p=0$, a nonempty replay without terminal anchors has a singular system.
 
-This experiment assumes binary actions, unit rewards and true terminal ends. The example uses $p=0.01$. Both the table solve and the residual use the policy discount. The query network uses the two 64-wide SiLU layers from the MLP. The table's extra head and parameters mean the MLP and table have different parameter counts.
+An exact observation match uses the first matching active ring slot. Duplicate observations still have separate constraints. An unseen observation gets the entire action vector $\alpha(s,z)(\beta^\top Q)$ from one query.
+
+Run the CPU correctness checks from the workspace root with `JAX_PLATFORMS=cpu uv run --no-sync pytest -q tests/test_bellman_policy.py`. The [CartPole evaluator](evaluate.py) reports the maximum absolute residual on a trusted snapshot’s recorded constraints, or `null` for an empty replay.

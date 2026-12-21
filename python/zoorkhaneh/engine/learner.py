@@ -20,6 +20,18 @@ class State[P](NamedTuple):
 type Update = Callable[[State, replay.Memory], tuple[State, dict[str, jax.Array]]]
 
 
+def _partition(policy):
+    """Policies with dynamic non-trainable state select their differentiable subtree."""
+    if hasattr(policy, "partition"):
+        return policy.partition()
+    return policy, lambda weights: weights
+
+
+def init_optimizer(optimizer: optax.GradientTransformation, policy):
+    weights, _ = _partition(policy)
+    return optimizer.init(weights)
+
+
 def compile_updates(
     optimizer: optax.GradientTransformation,
     batch_size: int,
@@ -32,11 +44,10 @@ def compile_updates(
 
     @jax.jit
     def optimize(state: State, batch, sub):
-        loss, grads = jax.value_and_grad(lambda policy: policy.loss(batch, sub))(
-            state.policy
-        )
-        updates, opt = optimizer.update(grads, state.optimizer, state.policy)
-        policy = optax.apply_updates(state.policy, updates)
+        weights, bind = _partition(state.policy)
+        loss, grads = jax.value_and_grad(lambda w: bind(w).loss(batch, sub))(weights)
+        updates, opt = optimizer.update(grads, state.optimizer, weights)
+        policy = bind(optax.apply_updates(weights, updates))
         return state._replace(policy=policy, optimizer=opt), (
             loss,
             optax.tree.norm(grads),

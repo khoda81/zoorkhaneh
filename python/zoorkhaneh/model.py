@@ -16,6 +16,7 @@ import jax
 import numpy as np
 from pydantic import PositiveInt, TypeAdapter
 
+from .algorithms.bellman import BellmanPolicy
 from .algorithms.discrete import DiscretePolicy
 from .config import CONFIG
 
@@ -200,7 +201,7 @@ class ModelSpec:
                     self.module, env.observation_space, int(env.action_space.n))):
             raise ValueError("environment and policy spaces do not match")
 
-    def build(self, key: jax.Array, observation_space: gym.Space | None = None, *, p: float) -> DiscretePolicy:
+    def build(self, key: jax.Array, observation_space: gym.Space | None = None, *, p: float) -> DiscretePolicy | BellmanPolicy:
         if observation_space is None:
             observation_space = self.observation_space()
         elif ObservationTree.from_space(observation_space) != self.obs_tree:
@@ -209,8 +210,8 @@ class ModelSpec:
         module = (import_module(self.module) if source is None else
                   _load_file(self.module, self.source_sha256, source))
         policy = module.make_policy(key, observation_space, self.num_actions, p=p)
-        if not isinstance(policy, DiscretePolicy):
-            raise TypeError("make_policy must return a DiscretePolicy")
+        if not isinstance(policy, (DiscretePolicy, BellmanPolicy)):
+            raise TypeError("make_policy must return a DiscretePolicy or BellmanPolicy")
         if policy.p != p:
             raise ValueError(f"model returned p={policy.p}, expected {p}")
         values = jax.eval_shape(

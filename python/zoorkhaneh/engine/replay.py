@@ -96,7 +96,6 @@ def flat_init(
     )
 
 
-@partial(jax.jit, donate_argnums=(0,))
 def patch(memory: FlatReplay, writes: Patch) -> FlatReplay:
     e, s = memory
     return FlatReplay(
