@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 class PlayConfig:
     actor_path: str | None = None
     policy_url: str | None = None
-    address: str = "127.0.0.1:8081"
+    address: str = "127.0.0.1:64021"
     # Optional override; checked against the actor's spaces.
     env: str | None = None
 
@@ -213,7 +213,7 @@ def main():
     except RuntimeError:
         pass
     path = Path(args.actor_path) if args.actor_path is not None else None
-    url = args.policy_url or "http://127.0.0.1:8080/policy"
+    url = args.policy_url or "http://127.0.0.1:10155/policy"
     def load():
         if path is None:
             return actor_io.download(url, cpu)

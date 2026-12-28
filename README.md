@@ -297,7 +297,7 @@ uv run --extra human python -m scripts.play --host 0.0.0.0 --origin http://192.1
 
 Open `http://192.168.1.10:8090/#player`. The browser defaults to the
 dashboard's hostname for the player (8082), database (3000), and policy
-download (8080), with schemes matching HTTP/HTTPS. Override their full URLs
+download (10155), with schemes matching HTTP/HTTPS. Override their full URLs
 using the `player`, `uri`, and `policy` query parameters; `database`
 overrides the database name. The trainer already accepts `--experience-addr`,
 `--policy-addr` and `--uri`. Expose the database and policy listener to
@@ -405,7 +405,6 @@ the policy with new weights. This keeps the Bellman policy's replay out of
 Optax. The native model loader checks the rollout interface. The player’s latent controls currently require Gaussian vectors.
 The current learner remains scalar-loss/Optax based; algorithms requiring other
 update semantics are not yet supported.
-
 
 ## Local SpacetimeDB control plane
 

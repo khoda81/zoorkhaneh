@@ -88,12 +88,12 @@ def test_download_uses_existing_snapshot_format(monkeypatch):
     payload = actor_io.dumps("CartPole-v1", spec, collector.ActorSnapshot(17, params))
 
     def open_url(url, *, timeout):
-        assert url == "http://localhost:8080/policy"
+        assert url == "http://localhost:10155/policy"
         assert timeout == 30
         return BytesIO(payload)
 
     monkeypatch.setattr(request, "urlopen", open_url)
-    loaded = actor_io.download("http://localhost:8080/policy", cpu)
+    loaded = actor_io.download("http://localhost:10155/policy", cpu)
     assert loaded.env == "CartPole-v1" and loaded.snapshot.version == 17
     for actual, expected in zip(jax.tree.leaves(loaded.snapshot.actor), jax.tree.leaves(params)):
         np.testing.assert_array_equal(actual, expected)

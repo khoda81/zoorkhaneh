@@ -7,7 +7,7 @@ test("local and remote dashboards use their own host", () => {
       player: `ws://${host}:8082`,
       uri: `ws://${host}:3000`,
       database: "zoorkhaneh",
-      policy: `http://${host}:8080/policy`,
+      policy: `http://${host}:10155/policy`,
     });
   }
 });
@@ -17,7 +17,7 @@ test("secure page uses secure service schemes", () => {
     player: "wss://dashboard.example.org:8082",
     uri: "wss://dashboard.example.org:3000",
     database: "zoorkhaneh",
-    policy: "https://dashboard.example.org:8080/policy",
+    policy: "https://dashboard.example.org:10155/policy",
   });
 });
 

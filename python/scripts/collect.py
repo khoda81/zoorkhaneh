@@ -14,9 +14,9 @@ from zoorkhaneh.network import parse_address
 @dataclass(frozen=True, kw_only=True, config=CONFIG)
 class CollectConfig:
     env: str | None = None
-    policy_url: str = "http://127.0.0.1:8080/policy"
+    policy_url: str = "http://127.0.0.1:10155/policy"
     # TODO: Should we have these two on two different ports? Why not merge them under a single listener and use paths?
-    address: str = "127.0.0.1:8081"
+    address: str = "127.0.0.1:64021"
     envs: PositiveInt = 1
     steps: PositiveInt | None = None
     # Keep one Gaussian latent per environment until termination or truncation.

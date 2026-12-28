@@ -71,8 +71,8 @@ class TrainerConfig:
 class DaemonConfig(TrainerConfig):
     uri: str = "http://127.0.0.1:3000"
     database: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_DATABASE", "zoorkhaneh"))
-    experience_addr: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_EXPERIENCE_ADDR", "127.0.0.1:8081"))
-    policy_addr: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_POLICY_ADDR", "127.0.0.1:8080"))
+    experience_addr: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_EXPERIENCE_ADDR", "127.0.0.1:64021"))
+    policy_addr: str = field(default_factory=lambda: os.getenv("ZOORKHANEH_POLICY_ADDR", "127.0.0.1:10155"))
     update_chunk: PositiveInt = 1
     # Write at a safe update boundary on Ctrl+C.
     checkpoint: Path | None = None

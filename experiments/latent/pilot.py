@@ -23,7 +23,7 @@ TASKS = {
     "acro": ("Acrobot-v1", -100.0),
     "sea": (SEA, 0.9),
 }
-URL = "http://127.0.0.1:8080/policy"
+URL = "http://127.0.0.1:10155/policy"
 
 
 def fetch():

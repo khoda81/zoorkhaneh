@@ -89,7 +89,7 @@ def test_new_entrypoint_configs():
     with pytest.raises(ValidationError):
         replace(args, lr=float("inf"))
     play = parse_config(PlayConfig, ["--env", "CartPole-v1"])
-    assert play.address == "127.0.0.1:8081" and play.port == 8082
+    assert play.address == "127.0.0.1:64021" and play.port == 8082
     with pytest.raises(ValidationError):
         replace(play, port=0)
 
@@ -109,7 +109,7 @@ def test_daemon_and_trainer_share_one_cli(monkeypatch, value):
     assert args.capacity == 8 and args.seed is None
 
 
-@pytest.mark.parametrize("address", ["0.0.0.0", "host:0", "host:65536", "host:nope", ":8081"])
+@pytest.mark.parametrize("address", ["0.0.0.0", "host:0", "host:65536", "host:nope", ":64021"])
 @pytest.mark.parametrize("config", [PlayConfig, CollectConfig])
 def test_bad_experience_address(config, address):
     with pytest.raises(ValidationError, match="expected host:port"):
@@ -119,5 +119,5 @@ def test_bad_experience_address(config, address):
 def test_valid_experience_addresses():
     from zoorkhaneh.network import parse_address
 
-    assert parse_address("example.org:8081") == ("example.org", 8081)
-    assert parse_address("[::1]:8081") == ("::1", 8081)
+    assert parse_address("example.org:64021") == ("example.org", 64021)
+    assert parse_address("[::1]:64021") == ("::1", 64021)

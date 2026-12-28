@@ -1,6 +1,6 @@
 # Sequential MLP latent pilot
 
-This is a single-seed screening experiment. Use the existing [native trainer and local control plane](../../rust/control/README.md) with a positive update target. Leave the local trainer ports 8080 and 8081 free. The pilot launches its own trainer and collector. It keeps the database target unchanged.
+This is a single-seed screening experiment. Use the existing [native trainer and local control plane](../../rust/control/README.md) with a positive update target. Leave the local trainer ports 10155 and 64021 free. The pilot launches its own trainer and collector. It keeps the database target unchanged.
 
 From the Zoorkhaneh root with the native extension built, run
 

@@ -5,7 +5,7 @@ This is a trusted local prototype: public read access and public reducers, no
 authorization yet. Bind the server to loopback; do not expose it to other users.
 
 Use SpacetimeDB CLI/server version **2.17.0**, matching the pinned Rust crates.
-Install the CLI from https://spacetimedb.com/docs/getting-started/ and select
+Install the CLI from <https://spacetimedb.com/docs/getting-started/> and select
 that version:
 
     spacetime version install 2.17.0
@@ -42,7 +42,7 @@ Tyro parses one unified configuration, including daemon and trainer options:
 
     uv run --extra cuda zoorkhaneh --help
 
-The database URI and name default to http://127.0.0.1:3000 and zoorkhaneh.
+The database URI and name default to <http://127.0.0.1:3000> and zoorkhaneh.
 Override them with --uri and --database. The listener addresses can be supplied
 with --experience-addr and --policy-addr, or via the existing environment
 variables. --update-chunk defaults to 1.
@@ -105,7 +105,6 @@ overlap and throughput must be measured. Native TCP/HTTP listeners close on
 shutdown, and the control thread observes a stop flag. The SDK's existing
 25 ms network frame loop is retained; the learner has no timed idle polling.
 
-
 ## Replay head lifecycle
 
 The native runtime now uses a flat four-array replay (observations, actions,
@@ -136,10 +135,9 @@ replay can therefore have many masked candidates; benchmark before adding an
 occupancy-aware sampler. --capacity means total capacity. Replay can be populated
 through live ingestion or loaded from a replay export; full checkpoints also include replay.
 
-
 ## TCP experience ingestion (v2)
 
-The daemon listens on 127.0.0.1:8081 by default. Override with
+The daemon listens on 127.0.0.1:64021 by default. Override with
 ZOORKHANEH_EXPERIENCE_ADDR if needed. This is a trusted local prototype:
 no authentication or TLS. No SpacetimeDB schema changes are required.
 
@@ -204,7 +202,6 @@ not proof that every accepted message has been processed.
 
 Future transports can carry the same node/edge representation. No shared memory transport implemented yet.
 
-
 ## Independent online collection
 
 Start the daemon with empty replay and a fresh policy (or load an existing
@@ -222,14 +219,14 @@ checkout use --extra cuda --extra lunar for both commands to keep dependency
 sync consistent. Collector inference remains CPU-only.
 
 The collector obtains environment and model metadata from GET /policy
-(default http://127.0.0.1:8080/policy, override server bind with
+(default <http://127.0.0.1:10155/policy>, override server bind with
 ZOORKHANEH_POLICY_ADDR). It refreshes weights at collection boundaries,
 batches inference across its environments, and opens one TCP experience
 connection per environment. It exits on connection or download errors;
 there is no automatic reconnect. Omit --steps for continuous collection.
 The trainer does not depend on the collector remaining connected.
 
-    curl http://127.0.0.1:8080/policy -o actor.npz
+    curl http://127.0.0.1:10155/policy -o actor.npz
 
 Start the dashboard player and open [Player](http://localhost:8090/#player).
 
@@ -259,14 +256,12 @@ Different IDs warn; incompatible observation/action spaces are rejected.
 Experience protocol v2 requires rebuilding the native extension and restarting
 producers. It does not change the SpacetimeDB module schema.
 
-
 The HTTP response is an inference NPZ snapshot, encoded in memory.
 Only download from a trusted trainer because snapshot metadata names executable
 model modules. GET requests are bounded and coalesced, and the same update
 version reuses cached serialized bytes. The dedicated policy worker handles
 host transfer and serialization outside the learning loop. The endpoint is a
 minimal local HTTP/1.x GET service without authentication.
-
 
 ## Live dashboard
 
@@ -279,7 +274,7 @@ SpacetimeDB's WebSocket SDK. Generate bindings using the module built above:
     bun install
     bun run dev
 
-Open http://localhost:8090. Set ZOORKHANEH_DASHBOARD_HOST and
+Open <http://localhost:8090>. Set ZOORKHANEH_DASHBOARD_HOST and
 ZOORKHANEH_DASHBOARD_PORT to override the development listener. The optional
 query parameters uri and database select the SpacetimeDB server and database
 (defaults: the dashboard hostname on port 3000 with ws/wss matching the page,
