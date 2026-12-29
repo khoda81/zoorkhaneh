@@ -42,6 +42,7 @@ __all__ = [
     "patch",
     "patch_ref",
     "sample",
+    "sample_disjoint",
     "snapshot_refs",
 ]
 
@@ -148,3 +149,23 @@ def sample(memory: Memory, key: jax.Array, batch_size: int, temporal_size: int =
     offsets = jnp.arange(temporal_size + 1, dtype=jnp.uint32) % capacity
     indices = ((starts[:, None].astype(jnp.uint32) + offsets) % capacity).astype(jnp.int32)
     return key, gather(memory, indices)
+
+
+def sample_disjoint(memory: Memory, key: jax.Array, batch_size: int, temporal_size: int):
+    """Uniform marginal starts without a repeated node in one conditioning set.
+
+    Randomly rotate disjoint strata, then jitter a window inside each. Keep
+    each live tail distinct, including when a window wraps around the ring.
+    """
+    capacity = memory.edge.shape[0]
+    stride = capacity // batch_size
+    width = temporal_size + 1
+    if width > stride:
+        raise ValueError("AIM needs capacity >= batch_size * (temporal_size + 1)")
+    key, rotate, jitter = random.split(key, 3)
+    offset = random.randint(rotate, (), 0, capacity, dtype=jnp.int32)
+    starts = jnp.arange(batch_size, dtype=jnp.int32) * stride
+    starts += random.randint(jitter, (batch_size,), 0, stride - width + 1, dtype=jnp.int32)
+    nodes = starts[:, None] + jnp.arange(width, dtype=jnp.int32)
+    indices = (nodes.astype(jnp.uint32) + offset.astype(jnp.uint32)) % capacity
+    return key, gather(memory, indices.astype(jnp.int32))

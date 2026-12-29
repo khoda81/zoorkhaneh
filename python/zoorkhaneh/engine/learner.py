@@ -49,13 +49,20 @@ def compile_updates(
         loss, grads = jax.value_and_grad(lambda w: bind(w).loss(batch, sub))(weights)
         updates, opt = optimizer.update(grads, state.optimizer, weights)
         policy = bind(optax.apply_updates(weights, updates))
+        if hasattr(policy, "after_update"):
+            policy = policy.after_update(batch)
         return state._replace(policy=policy, optimizer=opt), (
             loss,
             optax.tree.norm(grads),
         )
 
     def update(state: State, memory: replay.Memory):
-        key, batch = sample(memory, state.key, batch_size, temporal_size)
+        # A joint conditioning set can require stronger sampling guarantees
+        # than independent training examples. Explicit replay overrides win.
+        sampler = sample
+        if sampler is replay.sample:
+            sampler = getattr(state.policy, "sample_replay", sample)
+        key, batch = sampler(memory, state.key, batch_size, temporal_size)
         key, sub = random.split(key)
         state = state._replace(key=key)
         valid_count = batch.valid.sum()

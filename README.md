@@ -1,9 +1,9 @@
 # Zoorkhaneh
 
-JAX-native asynchronous RL runtime. The only learner is the Gaussian
-latent-conditioned discrete action-value network, with full one-step
-Bellman residual gradients and a shared latent across each temporal window.
-Historical algorithms and their experiments remain in Git history.
+JAX-native asynchronous RL runtime. The default discrete model uses full
+one-step Bellman residual gradients and a shared latent across each temporal
+window. [AIM](experiments/aim/README.md) trains a joint Gaussian action-value
+model by predicting masked Bellman equations.
 
 ## Run
 
@@ -56,7 +56,7 @@ Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in
 
 ## Model modules
 
-A model module exports `make_policy(key, observation_space, num_actions, *, p)`. The bundled `DiscretePolicy` and [`BellmanPolicy`](experiments/bellman/README.md) implement the same rollout interface.
+A model module exports `make_policy(key, observation_space, num_actions, *, p)`. The bundled `DiscretePolicy`, [`BellmanPolicy`](experiments/bellman/README.md) and [`AIMPolicy`](experiments/aim/README.md) implement the same rollout interface.
 
 ```python
 from math import prod
@@ -402,7 +402,10 @@ shared temporal experience contract. Initialize it before constructing
 The learner optimizes the full pytree by default. A policy with additional
 state can return `(weights, bind)` from `partition()` so the learner can rebuild
 the policy with new weights. This keeps the Bellman policy's replay out of
-Optax. The native model loader checks the rollout interface. The player’s latent controls currently require Gaussian vectors.
+Optax. A policy can provide `sample_replay(memory, key, batch_size, temporal_size)`
+for the default replay sampler and `after_update(batch)` to return a policy with
+refreshed inference state. An explicit replay sampler takes precedence.
+The native model loader checks the rollout interface. The player’s latent controls currently require Gaussian vectors.
 The current learner remains scalar-loss/Optax based; algorithms requiring other
 update semantics are not yet supported.
 

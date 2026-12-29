@@ -157,6 +157,9 @@ def create_trainer[C: TrainerConfig](args: C) -> tuple[Trainer, str, C]:
                 if not is_dataclass(actor) or isinstance(actor, type):
                     raise TypeError("loading an actor with a new p requires a dataclass policy")
                 actor = replace(actor, p=args.p)
+                # A posterior fitted to the old discount no longer describes this policy.
+                if hasattr(actor, "reset_context"):
+                    actor = actor.reset_context()
             policy = jax.device_put(actor, device)
         else:
             init_key, key = jax.random.split(key)

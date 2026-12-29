@@ -48,6 +48,15 @@ def make_policy(
     latent_dim: int = 1,
 ) -> DiscretePolicy[jax.Array] | DiscretePolicy[Observation[jax.Array]]:
     enc_key, dec_key = jax.random.split(key)
+    encoder = make_encoder(enc_key, observation_space)
+    decoder = DenseDecoder.create(
+        dec_key, encoder.embed_dim + latent_dim, (64, 64), num_actions
+    )
+    return DiscretePolicy(encoder, decoder, p)
+
+
+def make_encoder(enc_key, observation_space):
+    """Shared Box, categorical and structured observation front end."""
     if isinstance(observation_space, gym.spaces.Box):
         encoder = IdentityEncoder(prod(observation_space.shape))
     elif isinstance(observation_space, gym.spaces.Discrete):
@@ -66,7 +75,4 @@ def make_policy(
                 )
             )
         )
-    decoder = DenseDecoder.create(
-        dec_key, encoder.embed_dim + latent_dim, (64, 64), num_actions
-    )
-    return DiscretePolicy(encoder, decoder, p)
+    return encoder
