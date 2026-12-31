@@ -93,7 +93,7 @@ def backup_system(rows, keys, following, arms, p, kernel):
 
 
 def solve(rows, keys, following, arms, p, kernel):
-    """Howard iteration. Solve only the greedy N by N system, never an N by A by N tensor."""
+    """Howard iteration. Solve one N by N system per fixed policy."""
     base, beta, w, indicator, den, low, high = backup_system(
         rows, keys, following, arms, p, kernel
     )
@@ -189,25 +189,19 @@ class AIMPolicy[Obs]:
         counts, sums = jax.ops.segment_sum(accum, table.action, self.num_actions).T
         return counts, sums
 
-    def decision(self, obs):
+    def values(self, obs):
+        """Bellman estimates for diagnostics, independent of the action draw."""
         c, s = self.statistics(obs)
         t = self.evidence
         q = s / (c + 1.0 / self.num_actions)
-        best = jnp.argmax(jnp.where(q == q.max(), c, -1)).astype(jnp.int32)
-        return t.low + (t.high - t.low) * q, best
-
-    def values(self, obs):
-        return self.decision(obs)[0]
+        return t.low + (t.high - t.low) * q
 
     def regrets(self, obs):
         q = self.values(obs)
         return q.max() - q
 
-    def greedy(self, obs):
-        return self.decision(obs)[1]
-
     def explore(self, obs, key):
-        """Collection only. Draw the missing prior outcome, independently for each arm."""
+        """Draw the missing prior outcome independently for each action."""
         c, s = self.statistics(obs)
         prior = random.uniform(key, (self.num_actions,))
         return (s + prior / self.num_actions) / (c + 1.0 / self.num_actions)

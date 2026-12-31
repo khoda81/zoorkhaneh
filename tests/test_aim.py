@@ -78,13 +78,13 @@ def test_solve_against_independent_raw_return_iteration(kernel, p):
 
 
 @pytest.mark.parametrize("kernel", ["gaussian", "spherical"])
-def test_reward_reversal_changes_greedy_action_with_a_frozen_encoder(kernel):
+def test_reward_reversal_reverses_the_value_ranking_with_a_frozen_encoder(kernel):
     base = policy(kernel, 0.1)
     x = jnp.array([1.0, 0.0])
     answers = []
     for sign in [1, -1]:
         actor, _, _ = base.condition(logged([0, 0, sign, -sign, 0]))
-        answers.append(int(actor.greedy(x)))
+        answers.append(int(actor.regrets(x).argmin()))
     assert answers == [0, 1]
 
 

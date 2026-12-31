@@ -4,14 +4,14 @@
   import User from "@lucide/svelte/icons/user";
   import DialToggle from "./DialToggle.svelte";
   import { format, type Playback, type State } from "./playback.svelte";
-  import { maximum, residual, type Move } from "./trajectory";
+  import { residual, type Move } from "./trajectory";
 
   let { player, snapshot, last }: { player: Playback; snapshot: State; last?: Move } = $props();
   let q = $derived(player.prefs.preview ? snapshot.q : null);
-  let agent = $derived(q ? maximum(q) : null);
+  let agent = $derived(q ? snapshot.agent : null);
   let gaps = $derived.by(() => {
-    if (!q || agent === null) return [];
-    const best = q[agent];
+    if (!q) return [];
+    const best = Math.max(...q);
     return q.map((value) => best - value);
   });
   let width = $state(0);

@@ -39,8 +39,8 @@ pass `--device gpu` to the trainer.
    $1-p$ otherwise, with $0 < p \le 1$. The interval $[L,U]$ is the hull of
    zero and the sampled fixed points $r_i/(1-b_i)$. A time limit still bootstraps.
 3. For each query, sum kernel weights and weighted targets by action. Split a
-   unit of prior mass across all $A$ actions, so each gets $h=1/A$. Greedy
-   control assigns that mass the empirical floor $L$. Solve the coupled equations
+   unit of prior mass across all $A$ actions, so each gets $h=1/A$. The Bellman
+   solve assigns that mass the empirical floor $L$. Solve the coupled equations
 
 $$
 y_i=r_i+b_i\max_a Q(s'_i,a),\qquad
@@ -48,8 +48,8 @@ Q(s,a)=\frac{hL+\sum_{i:a_i=a}w_i(s)y_i}{h+\sum_{i:a_i=a}w_i(s)}.
 $$
 
 The regret is $\max_b Q(s,b)-Q(s,a)$. It is a point estimate. The fixed-encoder
-map contracts by at most $1-p$. Howard policy iteration solves the current
-greedy linear system and then improves the actions. The learner reports the
+map contracts by at most $1-p$. Howard policy iteration solves the linear
+system for the current policy and then improves it. The learner reports the
 remaining normalized Bellman residual and the number of policy evaluations.
 
 ### Encoder objective
@@ -71,12 +71,12 @@ without increasing the size of the solve. Published actors contain the current
 encoder and solved evidence for the last sampled context. An actor can forget
 rare events when that sample changes.
 
-The greedy player takes the largest value, breaking ties by evidence mass.
-The collector draws one uniform normalized outcome per action for its share
-of the prior. This initially samples actions uniformly, including unseen ones.
-This exploration rule only changes collection. The solve and greedy player
-always use the lower endpoint. Set `--episode-latent` on the Gym collector to
-hold the same random draw for an episode.
+The player and collector both sample an independent uniform outcome for
+each action's share of the prior and choose the largest sampled score.
+Empty memory produces uniform actions. The Bellman solve, Q display and
+regret calculation use the lower endpoint, so a sampled action can have
+positive regret. Set `--episode-latent` on the Gym collector to hold the
+same random draw for an episode.
 
 ## Model modules
 
@@ -102,8 +102,10 @@ It accepts Box and Discrete observations and nested Dict or Tuple combinations.
 The grayscale CNN uses spherical affinities. Both kernels have peak weight one.
 Absolute kernel scale sets how strongly a query is pulled toward the floor.
 
-The inference API exposes `values(obs)`, `regrets(obs)`, `greedy(obs)` and
-`explore(obs, key)`. An inference snapshot only supports the discount and
+Initialize each rollout with `latent = actor.initial_latent(key)`. Each step
+calls `scores, latent = actor.action_values(obs, latent)` and takes
+`scores.argmax()`. Use `values(obs)` and `regrets(obs)` for diagnostics.
+An inference snapshot only supports the discount and
 context size used to create its targets. Start from fresh weights or a replay
 export to change these settings. Use a matching AIM checkout in every process.
 
@@ -204,7 +206,7 @@ WebSocket heartbeats detect the loss. A fresh session always starts paused.
 - **Record** defaults to **Off**. <kbd>F1</kbd> toggles recording all steps
   and <kbd>F2</kbd> toggles overrides. The recorder sends experience to the
   trainer at `--address`, independently of the policy URL and video link.
-- The player uses the greedy policy. The yellow robot marks the agent,
+- The yellow robot marks the agent's sampled action,
   the green person marks an override, and both turn green on agreement.
   Hover over a binding for Q and the regret $g=\max_a Q(s,a)-Q(s,a_t)$.
   Drag the action dial to rescale gaps, or focus it and use the arrow keys.

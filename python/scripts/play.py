@@ -230,7 +230,7 @@ def main():
 
     @contextmanager
     def session():
-        (env_seed,) = spawn_seeds(seed, 1, offset=next(sessions))
+        env_seed, policy_seed = spawn_seeds(seed, 2, offset=next(sessions))
         env = gym.make(env_id, render_mode="rgb_array")
         try:
             current, error = source.request().result()
@@ -241,7 +241,7 @@ def main():
             obs = codec.normalize(
                 current.model.prepare_observation(env.reset(seed=env_seed)[0])
             )
-            actor = Actor(current, cpu, obs)
+            actor = Actor(current, cpu, obs, seed=policy_seed)
             recorder = Recorder(
                 lambda: ExperienceStream(
                     args.address, codec, current.model.num_actions, timeout=2

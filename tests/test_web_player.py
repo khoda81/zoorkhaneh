@@ -161,6 +161,18 @@ def configure(session, now=0, **changes):
     return session.advance(command("configure", settings=settings | changes), now)
 
 
+def test_preview_shows_the_action_that_will_be_played(session):
+    state = configure(session)
+    actions = []
+    for i in range(10):
+        assert state["q"] == [0, 0]
+        actions.append(state["agent"])
+        state = session.advance(command("step", action=None), i + 1)
+        assert state["move"]["estimate"]["agent"] == actions[-1]
+    assert set(actions) == {0, 1}
+    assert configure(session, preview=False)["agent"] is None
+
+
 def test_settings_are_validated_before_stepping(session):
     with pytest.raises(ValueError, match="configure"):
         session.advance(command("play"), 0)

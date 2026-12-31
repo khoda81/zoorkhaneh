@@ -1,4 +1,4 @@
-"""Greedy AIM decision for the observation on screen."""
+"""One sampled decision per step, shared by preview and play."""
 
 from dataclasses import dataclass
 from time import perf_counter
@@ -25,16 +25,25 @@ class Estimate:
     bootstrap: float
 
 
-class Actor:
-    """Cache greedy predictions until the observation or actor changes."""
+@jax.jit
+def _predict(policy, obs, latent):
+    scores, successor = policy.action_values(obs, latent)
+    return policy.values(obs), scores.argmax(), successor
 
-    def __init__(self, snapshot, device, obs):
+
+class Actor:
+    """Cache one sample until the observation or actor changes."""
+
+    def __init__(self, snapshot, device, obs, *, seed=0):
         policy = snapshot.snapshot.actor
-        self._evaluate = jax.jit(type(policy).decision)
+        self._evaluate = _predict
         self._batch = jax.jit(jax.vmap(type(policy).values, in_axes=(None, 0)))
         self._obs = obs
         self.device = device
         self.load(snapshot)
+        self._latent = self._policy.initial_latent(
+            jax.device_put(jax.random.key(seed), device)
+        )
 
     def load(self, snapshot):
         self._policy = jax.device_put(snapshot.snapshot.actor, self.device)
@@ -43,6 +52,7 @@ class Actor:
 
     def move(self, device):
         self.device = device
+        self._latent = jax.device_put(self._latent, device)
         self.load(self.snapshot)
 
     @property
@@ -65,7 +75,10 @@ class Actor:
         if self._prediction is None:
             start = perf_counter()
             obs = jax.device_put(self._obs, self.device)
-            values, action = jax.device_get(self._evaluate(self._policy, obs))
+            values, action, self._successor = self._evaluate(
+                self._policy, obs, self._latent
+            )
+            values, action = jax.device_get((values, action))
             self._agent = int(action)
             latency_ms = (perf_counter() - start) * 1000
             if not np.isfinite(values).all():
@@ -84,12 +97,13 @@ class Actor:
         """Bootstrap with the same actor used to choose the action."""
         if choice is not None:
             values = self.prediction[0]
+            self._latent = self._successor
         self._obs = successor
         self._prediction = None
         estimate = None
         if choice is not None:
             q = float(values[choice.action])
-            gap = float(values[choice.agent]) - q
+            gap = float(values.max()) - q
             bootstrap = 0.0 if terminated else float(self.prediction[0].max())
             estimate = Estimate(choice.agent, q, gap, bootstrap)
         return estimate

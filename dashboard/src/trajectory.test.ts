@@ -114,8 +114,10 @@ test("review keeps the actual actions and uses the real truncation successor", (
     [6, 3],
   ];
   const review = reevaluate(path, values, 10, [1, 2]);
-  expect(review[0].estimate).toEqual({ agent: 0, q: 2, gap: 7, bootstrap: 7 });
+  expect(review[0].estimate).toEqual({ agent: 1, q: 2, gap: 7, bootstrap: 7 });
   expect(review[1].estimate).toEqual({ agent: 1, q: 5, gap: 2, bootstrap: 6 });
+  const skipped = reevaluate([{ ...move, estimate: null }], values.slice(0, 2), 10, []);
+  expect(skipped[0].estimate).toEqual({ agent: null, q: 9, gap: 0, bootstrap: 7 });
   expect(
     reevaluate([{ ...move, terminated: true }], values.slice(0, 2), 10, [1])[0].estimate?.bootstrap,
   ).toBe(0);

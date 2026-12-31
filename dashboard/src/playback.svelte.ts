@@ -20,6 +20,7 @@ export interface State {
   score: number;
   done: boolean;
   q: number[] | null;
+  agent: number | null;
   z: number[];
   mode: string;
   move?: Move;

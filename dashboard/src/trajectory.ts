@@ -1,5 +1,5 @@
 export interface Estimate {
-  agent: number;
+  agent: number | null;
   q: number;
   bootstrap: number;
   gap: number;
@@ -12,10 +12,6 @@ export type Move = {
   terminated: boolean;
   truncated: boolean;
 } & ({ override: number; estimate: Estimate | null } | { override: null; estimate: Estimate });
-
-export function maximum(q: number[]) {
-  return q.reduce((best, value, i) => (q[best] < value ? i : best), 0);
-}
 
 export function residual(move: Move, p: number) {
   const e = move.estimate;
@@ -76,9 +72,12 @@ export function reevaluate(moves: Move[], values: number[][], version: number, z
   if (values.length !== moves.length + 1) throw Error("Incomplete trajectory");
   return moves.map((move, t) => {
     const q = values[t];
-    const agent = maximum(q);
-    const action = move.override === null ? move.estimate.agent : move.override;
+    // Reviewing a path changes its estimates, never the actions sampled on it.
+    const agent = move.estimate?.agent ?? null;
+    const action = move.override ?? agent;
+    if (action === null) throw Error("Missing recorded action");
     const bootstrap = move.terminated ? 0 : Math.max(...values[t + 1]);
-    return { ...move, version, z, estimate: { agent, q: q[action], bootstrap, gap: q[agent] - q[action] } };
+    const gap = Math.max(...q) - q[action];
+    return { ...move, version, z, estimate: { agent, q: q[action], bootstrap, gap } };
   });
 }

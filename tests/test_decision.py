@@ -26,7 +26,7 @@ def snapshot():
 def test_override_residual_uses_actual_successor(snapshot, terminated, truncated):
     x, y = np.zeros(4, np.float32), np.ones(4, np.float32)
     actor = Actor(snapshot, jax.devices("cpu")[0], x)
-    agent = int(actor.prediction[0].argmax())
+    agent = actor.choose(None).agent
     action = 1 - agent
     policy = snapshot.snapshot.actor
     q = policy.values(x)[action]
@@ -44,7 +44,24 @@ def test_override_residual_uses_actual_successor(snapshot, terminated, truncated
     ) == pytest.approx(float(expected), abs=1e-6)
 
 
-def test_refresh_invalidates_prediction_and_overrides_use_agent_regret(snapshot):
+def test_preview_matches_collection_and_advances_only_on_steps(snapshot):
+    x = np.zeros(4, np.float32)
+    actor = Actor(snapshot, jax.devices("cpu")[0], x, seed=13)
+    policy = snapshot.snapshot.actor
+    latent = policy.initial_latent(jax.random.key(13))
+    actions = []
+    for _ in range(16):
+        scores, latent = policy.action_values(x, latent)
+        expected = Choice(int(scores.argmax()), None)
+        assert actor.choose(None) == expected
+        actor.load(snapshot)
+        assert actor.choose(None) == expected
+        assert actor.finish(expected, x, False, False).agent == expected.agent
+        actions.append(expected.agent)
+    assert set(actions) == {0, 1}
+
+
+def test_refresh_invalidates_prediction_and_gap_uses_the_bellman_max(snapshot):
     x = np.ones(4, np.float32)
     actor = Actor(snapshot, jax.devices("cpu")[0], x)
     before = actor.prediction[0]
@@ -60,8 +77,12 @@ def test_refresh_invalidates_prediction_and_overrides_use_agent_regret(snapshot)
     updated = replace(policy, evidence=evidence)
     actor.load(snapshot._replace(snapshot=ActorSnapshot(3, updated)))
     assert not np.array_equal(before, actor.prediction[0])
-    assert actor.choose(None).action == 1
-    assert actor.choose(0) == Choice(1, 0)
-    estimate = actor.finish(actor.choose(0), x, False, False)
-    assert estimate.gap == pytest.approx(2 / 3)
-    assert estimate.bootstrap == pytest.approx(2 / 3)
+    sampled = set()
+    for _ in range(32):
+        agent = actor.choose(None).action
+        sampled.add(agent)
+        assert actor.choose(0) == Choice(agent, 0)
+        estimate = actor.finish(actor.choose(0), x, False, False)
+        assert estimate.gap == pytest.approx(2 / 3)
+        assert estimate.bootstrap == pytest.approx(2 / 3)
+    assert sampled == {0, 1}

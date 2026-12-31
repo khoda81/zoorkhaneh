@@ -308,6 +308,7 @@ class Session:
             mode="constant",
             z=(),
             q=None if q is None else q.tolist(),
+            agent=None if q is None else actor.choose(None).agent,
             inferMs=ms,
             score=player.score,
             episode=player.episode,
