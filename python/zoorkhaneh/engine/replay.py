@@ -12,7 +12,7 @@ from typing import Any, NamedTuple
 
 import jax
 import jax.numpy as jnp
-from jax import random
+from jax import lax, random
 from jax.typing import DTypeLike
 
 # Re-export the data contract for existing replay callers.
@@ -42,6 +42,7 @@ __all__ = [
     "patch",
     "patch_ref",
     "sample",
+    "sample_context",
     "snapshot_refs",
 ]
 
@@ -148,3 +149,29 @@ def sample(memory: Memory, key: jax.Array, batch_size: int, temporal_size: int =
     offsets = jnp.arange(temporal_size + 1, dtype=jnp.uint32) % capacity
     indices = ((starts[:, None].astype(jnp.uint32) + offsets) % capacity).astype(jnp.int32)
     return key, gather(memory, indices)
+
+
+@partial(jax.jit, static_argnames=("batch_size", "temporal_size"))
+def sample_context(memory: Memory, key: jax.Array, batch_size: int, temporal_size: int = 1):
+    """Random disjoint windows, so a held-out edge cannot also occur as a key.
+
+    Partition a randomly rotated ring, including a possibly short last window.
+    Select nonempty windows without replacement. Pad missing rows with EMPTY.
+    """
+    cap = memory.edge.shape[0]
+    count = (cap + temporal_size - 1) // temporal_size
+    key, rotation, choice = random.split(key, 3)
+    start = random.randint(rotation, (), 0, cap, dtype=jnp.uint32)
+    offsets = jnp.arange(count * temporal_size, dtype=jnp.uint32)
+    slots = ((start + offsets) % cap).astype(jnp.int32)
+    live = ((memory.edge[slots] & LINK_BIT) != 0) & (offsets < cap)
+    present = live.reshape(count, temporal_size).any(axis=1)
+    priority = jnp.where(present, random.uniform(choice, (count,)), -1.0)
+    k = min(count, batch_size)
+    _, blocks = lax.top_k(priority, k)
+    blocks = jnp.pad(blocks, (0, batch_size - k))
+    pos = blocks[:, None].astype(jnp.uint32) * temporal_size
+    offsets = pos + jnp.arange(temporal_size + 1, dtype=jnp.uint32)
+    batch = gather(memory, ((start + offsets) % cap).astype(jnp.int32))
+    valid = (jnp.arange(batch_size)[:, None] < k) & (offsets[:, :-1] < cap)
+    return key, batch._replace(edge=jnp.where(valid, batch.edge, EMPTY))

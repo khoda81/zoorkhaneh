@@ -1,18 +1,10 @@
 """Typed configuration shared by the trainer and its research commands."""
 
 from collections.abc import Sequence
-from enum import StrEnum
 from typing import Annotated, Literal
 
 import tyro
 from pydantic import ConfigDict, Field
-
-
-class LatentMode(StrEnum):
-    EPISODE = "episode"
-    STEP = "step"
-    CONSTANT = "constant"
-
 
 type Device = Literal["cpu", "gpu"]
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]

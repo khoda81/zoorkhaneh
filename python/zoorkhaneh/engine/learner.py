@@ -1,13 +1,15 @@
-"""Fused sampling and update chunks. No environment or scheduler dependency."""
+"""One fixed-point fit and one leave-one-out encoder update per replay context."""
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import optax
-from jax import lax, random
+from jax import lax
 
+from ..algorithms.aim import leave_one_out, transitions
 from . import replay
 
 
@@ -20,17 +22,8 @@ class State[P](NamedTuple):
 type Update = Callable[[State, replay.Memory], tuple[State, dict[str, jax.Array]]]
 
 
-# TODO: Why do we still have this? Doesn't the policy own it's own training?
-def _partition(policy):
-    """Policies with dynamic non-trainable state select their differentiable subtree."""
-    if hasattr(policy, "partition"):
-        return policy.partition()
-    return policy, lambda weights: weights
-
-
 def init_optimizer(optimizer: optax.GradientTransformation, policy):
-    weights, _ = _partition(policy)
-    return optimizer.init(weights)
+    return optimizer.init(policy.encoder)
 
 
 def compile_updates(
@@ -39,49 +32,60 @@ def compile_updates(
     chunk_size: int,
     temporal_size: int = 1,
     *,
-    sample=replay.sample,
+    sample=replay.sample_context,
 ) -> Update:
-    """Keep replay resident; fuse sampling, gradients and optimizer into a scan."""
+    """Resample each step, publishing a freshly solved context after optimization."""
 
-    @jax.jit
-    def optimize(state: State, batch, sub):
-        weights, bind = _partition(state.policy)
-        loss, grads = jax.value_and_grad(lambda w: bind(w).loss(batch, sub))(weights)
-        updates, opt = optimizer.update(grads, state.optimizer, weights)
-        policy = bind(optax.apply_updates(weights, updates))
-        return state._replace(policy=policy, optimizer=opt), (
-            loss,
-            optax.tree.norm(grads),
-        )
-
-    def update(state: State, memory: replay.Memory):
+    def update(state, memory):
         key, batch = sample(memory, state.key, batch_size, temporal_size)
-        key, sub = random.split(key)
-        state = state._replace(key=key)
-        valid_count = batch.valid.sum()
+        rows = transitions(batch)
+        before = state.policy
+        count = jnp.sum(rows.valid)
 
-        # Speculate unconditionally to keep the device scan branchless.
-        # Empty samples discard the entire optimization state, even if
-        # their candidate gradients or parameters are nonfinite.
-        candidate, (loss, grad_norm) = optimize(state, batch, sub)
-        valid = valid_count > 0
+        def optimize():
+            conditioned, _, _ = before.condition(rows)
+            labels = lax.stop_gradient(conditioned.evidence.target)
 
-        def select(new, old):
-            return jnp.where(valid, new, old)
+            def objective(encoder):
+                keys = jax.vmap(encoder.encode)(rows.source)
+                return leave_one_out(
+                    keys, rows, labels, before.num_actions, before.kernel
+                )
 
-        state = state._replace(
-            policy=jax.tree.map(select, candidate.policy, state.policy),
-            optimizer=jax.tree.map(select, candidate.optimizer, state.optimizer),
-        )
-        loss = jnp.where(valid, loss, 0)
-        grad_norm = jnp.where(valid, grad_norm, 0)
-        return state, {
-            "loss": loss,
-            "grad_norm": grad_norm,
-            "terminal_fraction": jnp.sum(batch.valid & ~batch.bootstrap)
-            / jnp.maximum(valid_count, 1),
-            "valid_fraction": jnp.mean(batch.valid),
-        }
+            (loss, action_nll), grads = jax.value_and_grad(objective, has_aux=True)(
+                before.encoder
+            )
+            updates, opt = optimizer.update(grads, state.optimizer, before.encoder)
+            encoder = optax.apply_updates(before.encoder, updates)
+            # Old keys and targets are invalid once the representation changes.
+            policy, residual, steps = replace(before, encoder=encoder).condition(rows)
+            return State(policy, opt, key), {
+                "loss": loss,
+                "action_nll": action_nll,
+                "outcome_nll": loss - action_nll,
+                "grad_norm": optax.tree.norm(grads),
+                "terminal_fraction": jnp.sum(rows.valid & ~rows.bootstrap) / count,
+                "valid_fraction": jnp.mean(rows.valid),
+                "bellman_residual": residual,
+                "policy_iterations": steps.astype(jnp.float32),
+            }
+
+        def skip():
+            return state._replace(key=key), {
+                name: jnp.float32(0)
+                for name in (
+                    "loss",
+                    "action_nll",
+                    "outcome_nll",
+                    "grad_norm",
+                    "terminal_fraction",
+                    "valid_fraction",
+                    "bellman_residual",
+                    "policy_iterations",
+                )
+            }
+
+        return lax.cond(count > 0, optimize, skip)
 
     @jax.jit
     def run(state: State, memory: replay.Memory):

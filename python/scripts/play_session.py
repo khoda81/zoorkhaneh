@@ -15,7 +15,7 @@ from pydantic import (
     TypeAdapter,
 )
 from zoorkhaneh.collectors.player import Recording
-from zoorkhaneh.config import LatentMode, PositiveFinite
+from zoorkhaneh.config import PositiveFinite
 
 
 class Message(BaseModel):
@@ -121,7 +121,7 @@ class Session:
             "actions": actor.snapshot.model.num_actions,
             "p": actor.snapshot.snapshot.actor.p,
             "fps": player.env.metadata.get("render_fps") or 30,
-            "latentDim": len(actor.z),
+            "latentDim": 0,
             "observationBytes": player.codec.nbytes,
         }
 
@@ -149,19 +149,12 @@ class Session:
         old = self.settings
         if settings.device not in self.devices:
             raise ValueError("unavailable inference device")
-        latent = settings.latent
-        if isinstance(latent, list) and len(latent) != len(actor.z):
-            raise ValueError("incorrect latent dimensions")
+        if isinstance(settings.latent, list) and settings.latent:
+            raise ValueError("AIM has no latent coordinates")
         player.set_limit(settings.limit)
         device = self.devices[settings.device]
         if actor.device != device:
             actor.move(device)
-        if old is None or old.latent != latent:
-            if isinstance(latent, list):
-                for i, value in enumerate(latent):
-                    actor.pin(i, value)
-            elif actor.mode != latent:
-                actor.select(LatentMode(latent))
         self.settings = settings
         if old is None or not self.attached or old.refreshMs != settings.refreshMs:
             self.pending = None
@@ -206,7 +199,7 @@ class Session:
                 self._reset()
             return None
         actor = self.player.actor
-        version, z = actor.snapshot.snapshot.version, actor.z
+        version, z = actor.snapshot.snapshot.version, ()
         estimate, reward, terminated, truncated = self.player.advance(
             action, settings.recording, evaluate=settings.preview
         )
@@ -269,9 +262,6 @@ class Session:
             self._reset()
         elif op == "refresh":
             self._refresh()
-        elif op == "resample":
-            if actor.mode != LatentMode.CONSTANT:
-                actor.select(actor.mode)
         elif op == "review":
             if self.observations is None or self.mode != "paused" or not self.history:
                 raise ValueError("review requires a paused episode retained from reset")
@@ -315,8 +305,8 @@ class Session:
         state.update(
             device=str(actor.device),
             version=actor.snapshot.snapshot.version,
-            mode=actor.mode,
-            z=actor.z,
+            mode="constant",
+            z=(),
             q=None if q is None else q.tolist(),
             inferMs=ms,
             score=player.score,

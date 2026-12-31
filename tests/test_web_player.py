@@ -15,7 +15,7 @@ from zoorkhaneh.actor_io import ActorFile
 from zoorkhaneh.collectors.decision import Actor
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.collectors.player import Recording
-from zoorkhaneh.config import LatentMode, parse_config
+from zoorkhaneh.config import parse_config
 from zoorkhaneh.model import ModelSpec
 
 
@@ -39,7 +39,7 @@ def player():
         spec,
         ActorSnapshot(3, spec.build(jax.random.key(42), p=.1)),
     )
-    actor = Actor(snapshot, jax.devices("cpu")[0], 4, obs, LatentMode.STEP)
+    actor = Actor(snapshot, jax.devices("cpu")[0], obs)
 
     def step(action):
         obs[:] += 1
@@ -63,7 +63,6 @@ def player():
 def test_skipped_override_records_real_transition_without_inference(
     player, monkeypatch
 ):
-    z = player.actor.z
 
     def unexpected(*args):
         pytest.fail("override triggered inference")
@@ -71,7 +70,7 @@ def test_skipped_override_records_real_transition_without_inference(
     monkeypatch.setattr(player.actor, "_evaluate", unexpected)
     move, r, _, _ = player.advance(0, Recording.OVERRIDES, evaluate=False)
     assert move is None and r == 1
-    assert player.actor.z != z
+    assert player.actor._prediction is None
     (saved,) = player.recorder.saved
     assert saved.action == 0
     np.testing.assert_array_equal(saved.observation, np.zeros(4))
@@ -90,16 +89,14 @@ def test_skipped_first_step_after_reset_cannot_link_across_episodes(player):
 def test_review_does_not_change_live_decision(player):
     actor = player.actor
     before = actor.prediction
-    z = actor.z
     values = actor.review([actor.observation, np.ones(4, np.float32)])
     np.testing.assert_allclose(values[0], before[0], atol=1e-6)
-    assert z == actor.z and before is actor.prediction
+    assert before is actor.prediction
 
 
 def test_limit_replaces_outer_timeout_and_preserves_bootstrap(player):
     with gym.make("CartPole-v1", max_episode_steps=2) as env:
         player = Player(env, player.actor, player.codec, player.recorder)
-        player.actor.select(LatentMode.CONSTANT)
         player.reset()
         assert player.default_limit == player.limit == 2
         player.set_limit(3)
@@ -174,7 +171,7 @@ def test_settings_are_validated_before_stepping(session):
         {"refreshSteps": 0},
         {"refreshMs": 0},
         {"limit": -1},
-        {"latent": []},
+        {"latent": [0.25]},
         {"latent": [11]},
         {"vsync": True},
     ):
@@ -198,8 +195,8 @@ def test_paused_frames_and_review(session):
     assert initial["history"] == []
     data = packet(initial, session.render(initial, 0))
     assert data[4 + int.from_bytes(data[:4], "little") :].startswith(b"\xff\xd8")
-    pin = configure(session, latent=[0.5], limit=1, remember=True)
-    assert pin["q"] != initial["q"] and pin["mode"] == "constant"
+    pin = configure(session, latent=[], limit=1, remember=True)
+    assert pin["q"] == initial["q"] and pin["mode"] == "constant"
     assert pin["limit"] == 1 and pin["step"] == 0
     assert session.render(pin, 0) is None
 
@@ -211,7 +208,7 @@ def test_paused_frames_and_review(session):
         return json.loads(data[4:end])
 
     assert send("reset", True)["retained"]
-    configure(session, latent=[0.5], limit=1, remember=True, preview=False)
+    configure(session, latent=[], limit=1, remember=True, preview=False)
     step = send("step", True, action=0)
     assert step["done"] and step["move"]["truncated"] and not step["move"]["terminated"]
     assert step["q"] is None and step["move"]["estimate"] is None

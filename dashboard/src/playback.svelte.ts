@@ -6,7 +6,7 @@ type Mode = "paused" | "play" | "turbo" | "hold";
 type Command =
   | { op: "configure"; settings: ReturnType<typeof settings> }
   | { op: "step"; action: number | null }
-  | { op: "play" | "turbo" | "pause" | "refresh" | "reset" | "resample" | "review" };
+  | { op: "play" | "turbo" | "pause" | "refresh" | "reset" | "review" };
 
 export interface State {
   ack: Command["op"] | null;
@@ -125,19 +125,6 @@ export class Playback {
   private configure() {
     if (this.pending.at(-1)?.op === "configure") this.pending.pop();
     this.send({ op: "configure", settings: settings(this.prefs) });
-  }
-
-  chooseLatent(mode: "episode" | "step" | "constant") {
-    if (!this.state) return;
-    if (mode === this.prefs.latent) this.send({ op: "resample" });
-    else this.change({ latent: mode === "constant" ? this.state.z : mode });
-  }
-
-  pin(index: number, value: number | undefined) {
-    if (value === undefined || !Number.isFinite(value) || !this.state) return;
-    const latent = [...(Array.isArray(this.prefs.latent) ? this.prefs.latent : this.state.z)];
-    latent[index] = Math.max(-10, Math.min(10, value));
-    this.change({ latent });
   }
 
   send(command: Command) {

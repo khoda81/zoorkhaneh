@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 from pydantic.dataclasses import dataclass
-from zoorkhaneh.config import CONFIG, LatentMode, Seed, parse_config
+from zoorkhaneh.config import CONFIG, Seed, parse_config
 from zoorkhaneh.network import parse_address
 
 log = logging.getLogger(__name__)
@@ -230,7 +230,7 @@ def main():
 
     @contextmanager
     def session():
-        env_seed, actor_seed = spawn_seeds(seed, 2, offset=next(sessions))
+        (env_seed,) = spawn_seeds(seed, 1, offset=next(sessions))
         env = gym.make(env_id, render_mode="rgb_array")
         try:
             current, error = source.request().result()
@@ -241,7 +241,7 @@ def main():
             obs = codec.normalize(
                 current.model.prepare_observation(env.reset(seed=env_seed)[0])
             )
-            actor = Actor(current, cpu, actor_seed, obs, LatentMode.EPISODE)
+            actor = Actor(current, cpu, obs)
             recorder = Recorder(
                 lambda: ExperienceStream(
                     args.address, codec, current.model.num_actions, timeout=2

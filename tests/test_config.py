@@ -40,9 +40,10 @@ def test_native_experiment_choices_are_required(field):
                for item in error.value.errors())
 
 
-def test_native_defaults_and_undiscounted():
-    args = TrainerConfig(**(SETTINGS | {"p": 0.0}))
-    assert args.p == 0
+def test_native_defaults_require_discount():
+    with pytest.raises(ValidationError, match="positive discount"):
+        TrainerConfig(**(SETTINGS | {"p": 0.0}))
+    args = TrainerConfig(**SETTINGS)
     assert args.device is None and args.temporal_size == 1
     assert not args.mutable_replay
 
@@ -93,7 +94,7 @@ def test_new_entrypoint_configs():
     with pytest.raises(ValidationError):
         replace(play, port=0)
 
-@pytest.mark.parametrize("value", ["1e-2", "1e-12", "0", "1"])
+@pytest.mark.parametrize("value", ["1e-2", "1e-12", "1"])
 def test_daemon_and_trainer_share_one_cli(monkeypatch, value):
     from scripts.train import DaemonConfig
     monkeypatch.setenv("ZOORKHANEH_DATABASE", "test-db")

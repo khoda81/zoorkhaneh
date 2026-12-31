@@ -19,7 +19,7 @@ class CollectConfig:
     address: str = "127.0.0.1:64021"
     envs: PositiveInt = 1
     steps: PositiveInt | None = None
-    # Keep one Gaussian latent per environment until termination or truncation.
+    # Reuse one draw of the unknown prior outcomes until the episode ends.
     episode_latent: bool = False
     # Zero polls before each subsequent inference batch.
     refresh_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] = 1.0

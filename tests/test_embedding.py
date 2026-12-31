@@ -6,13 +6,12 @@ import gymnasium as gym
 import jax
 import numpy as np
 import pytest
+from scripts import train
 from zoorkhaneh import actor_io
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.config import parse_config
 from zoorkhaneh.engine.scheduler import PolicyWorker, stage_experience
 from zoorkhaneh.model import ModelSpec
-
-from scripts import train
 
 
 def create_trainer(argv):
@@ -23,7 +22,7 @@ def create_trainer(argv):
 def trainer_args(tmp_path):
     cpu = jax.devices("cpu")[0]
     spec = ModelSpec.from_space(
-        "zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,), dtype=np.float32), 2
+        "zoorkhaneh.models.mlp", gym.spaces.Box(-1, 1, (4,), dtype=np.float32), 2, context_size=16
     )
     actor = tmp_path / "input.npz"
     with jax.default_device(cpu):
@@ -47,10 +46,10 @@ def test_native_trainer_reports_applied_config(trainer_args):
     assert config.capacity == engine.replay.capacity == 8
 
 
-def test_new_run_can_reuse_actor_weights_with_a_new_discount(trainer_args):
+def test_new_discount_would_invalidate_saved_targets(trainer_args):
     trainer_args[trainer_args.index("--p") + 1] = "0.5"
-    engine, _, _ = create_trainer(trainer_args)
-    assert engine.state.policy.p == 0.5
+    with pytest.raises(ValueError, match="same p"):
+        create_trainer(trainer_args)
 
 
 def test_missing_seed_is_resolved_once(trainer_args, monkeypatch, capsys):

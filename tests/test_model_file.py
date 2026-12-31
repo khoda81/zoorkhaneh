@@ -8,25 +8,23 @@ import jax
 import numpy as np
 import pytest
 from zoorkhaneh import actor_io
-from zoorkhaneh.algorithms.discrete import DiscretePolicy
+from zoorkhaneh.algorithms.aim import AIMPolicy
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.model import ModelSpec
 
 SOURCE = '''import jax
 from dataclasses import dataclass
-from zoorkhaneh.algorithms.discrete import DiscretePolicy
-from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
+from zoorkhaneh.algorithms.aim import AIMPolicy
+from zoorkhaneh.models.layers import IdentityEncoder
 
 @jax.tree_util.register_static
 @dataclass(frozen=True)
 class Encoder(IdentityEncoder):
     pass
 
-def make_policy(key, observation_space, num_actions, *, p):
+def make_policy(key, observation_space, num_actions, *, p, context_size):
     encoder = Encoder(observation_space.shape[0])
-    latent_dim = 1
-    decoder = DenseDecoder.create(key, encoder.embed_dim + latent_dim, (8,), num_actions)
-    return DiscretePolicy(encoder, decoder, p)
+    return AIMPolicy.create(encoder, num_actions, p=p, context_size=context_size, kernel="gaussian")
 '''
 
 
@@ -48,16 +46,15 @@ def test_direct_file_roundtrip_and_hash_even_with_cached_layout(tmp_path, monkey
     cpu = jax.devices('cpu')[0]
     restored = actor_io.loads(payload, cpu)
     assert restored.model == spec
-    assert isinstance(restored.snapshot.actor, DiscretePolicy)
+    assert isinstance(restored.snapshot.actor, AIMPolicy)
     assert type(restored.snapshot.actor.encoder).__name__ == 'Encoder'
     x = np.zeros(4, np.float32)
-    z = jax.device_put(np.array([0.75], np.float32), cpu)
     np.testing.assert_array_equal(
-        restored.snapshot.actor.values_at(x, z),
-        jax.device_put(policy, cpu).values_at(x, z),
+        restored.snapshot.actor.values(x),
+        jax.device_put(policy, cpu).values(x),
     )
     # Even same-shape architectural edits must be detected on refresh.
-    path.write_text(SOURCE.replace('latent_dim = 1', 'latent_dim = 1 + 0'))
+    path.write_text(SOURCE.replace('gaussian', 'spherical'))
     with pytest.raises(ValueError, match='source hash mismatch'):
         spec.build(jax.random.key(0), p=.01)
     with pytest.raises(ValueError, match='source hash mismatch'):

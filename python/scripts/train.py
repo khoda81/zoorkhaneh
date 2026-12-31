@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from dataclasses import field, is_dataclass, replace
+from dataclasses import field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -54,7 +54,7 @@ class TrainerConfig:
     batch_size: PositiveInt
     temporal_size: PositiveInt = 1
     p: Probability
-    """Per-step discount probability, e.g. 1e-2. Zero is undiscounted. One uses only immediate rewards."""
+    """Discount probability 1 - gamma. AIM requires 0 < p <= 1."""
     lr: PositiveFinite
     optimizer: Literal["adam", "sgd"]
     seed: Seed | None = None
@@ -63,6 +63,8 @@ class TrainerConfig:
     load_replay: Path | None = None
 
     def __post_init__(self):
+        if self.p == 0:
+            raise ValueError("AIM requires a positive discount probability p")
         if self.load_replay is not None and isinstance(self.initialization, Resume):
             raise ValueError("a checkpoint already includes replay")
 
@@ -118,6 +120,7 @@ def create_trainer[C: TrainerConfig](args: C) -> tuple[Trainer, str, C]:
     cpu = jax.devices("cpu")[0]
     device = jax.devices(args.device)[0]
     optimizer = optax.adam(args.lr) if args.optimizer == "adam" else optax.sgd(args.lr)
+    optimizer = optax.chain(optax.clip_by_global_norm(1.0), optimizer)
     initialization = args.initialization
     if isinstance(initialization, Resume):
         trainer, env_id = checkpoint.load(initialization.path, args, optimizer, device)
@@ -140,7 +143,7 @@ def create_trainer[C: TrainerConfig](args: C) -> tuple[Trainer, str, C]:
             if (not isinstance(env.action_space, gym.spaces.Discrete)
                     or env.action_space.start != 0):
                 raise ValueError("native trainer requires zero-based discrete actions")
-            spec = ModelSpec.from_space(initialization.model, env.observation_space, int(env.action_space.n))
+            spec = ModelSpec.from_space(initialization.model, env.observation_space, int(env.action_space.n), context_size=args.batch_size * args.temporal_size)
         finally:
             env.close()
     if isinstance(args, DaemonConfig):
@@ -154,9 +157,9 @@ def create_trainer[C: TrainerConfig](args: C) -> tuple[Trainer, str, C]:
         if isinstance(initialization, LoadActor):
             actor = source.snapshot.actor
             if actor.p != args.p:
-                if not is_dataclass(actor) or isinstance(actor, type):
-                    raise TypeError("loading an actor with a new p requires a dataclass policy")
-                actor = replace(actor, p=args.p)
+                raise ValueError("the actor's Bellman targets require the same p")
+            if spec.context_size != args.batch_size * args.temporal_size:
+                raise ValueError("actor context size must match batch_size * temporal_size")
             policy = jax.device_put(actor, device)
         else:
             init_key, key = jax.random.split(key)

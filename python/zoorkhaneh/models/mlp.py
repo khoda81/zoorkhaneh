@@ -1,38 +1,49 @@
-"""The original two-layer latent MLP."""
+"""AIM residual encoder for vector, categorical and structured observations."""
 
 from math import prod
-from typing import overload
+from typing import NamedTuple
 
 import gymnasium as gym
 import jax
 from typeguard import typechecked
 
-from ..algorithms.discrete import DiscretePolicy
-from ..experience import Observation
+from ..algorithms.aim import AIMPolicy
 from ..model import ObservationTree
-from .layers import DenseDecoder, EmbeddingEncoder, IdentityEncoder, Linear, SumEncoder
+from .layers import EmbeddingEncoder, Linear, SumEncoder
 
 
-@overload
-def make_policy(
-    key: jax.Array,
-    observation_space: gym.spaces.Box | gym.spaces.Discrete,
-    num_actions: int,
-    *,
-    p: float,
-    latent_dim: int = 1,
-) -> DiscretePolicy[jax.Array]: ...
+class ResidualEncoder(NamedTuple):
+    inputs: SumEncoder
+    blocks: tuple[Linear, ...]
+
+    @property
+    def embed_dim(self):
+        return self.inputs.embed_dim
+
+    def encode(self, obs):
+        z = self.inputs.encode(obs)
+        for layer in self.blocks:
+            z = z + layer(jax.nn.relu(z))
+        return z
 
 
-@overload
-def make_policy(
-    key: jax.Array,
-    observation_space: gym.spaces.Dict | gym.spaces.Tuple,
-    num_actions: int,
-    *,
-    p: float,
-    latent_dim: int = 1,
-) -> DiscretePolicy[Observation[jax.Array]]: ...
+def make_encoder(key, observation_space):
+    """Use the same 32-wide, two-block architecture across action counts."""
+    tree = ObservationTree.from_space(observation_space)
+    leaves = jax.tree.leaves(tree.map(lambda leaf: leaf))
+    keys = jax.random.split(key, len(leaves) + 2)
+    width = 32
+    inputs = SumEncoder(
+        tuple(
+            EmbeddingEncoder.create(k, leaf.n, width, leaf.start)
+            if leaf.kind == "discrete"
+            else Linear.create(k, prod(leaf.shape), width)
+            for k, leaf in zip(keys[:-2], leaves, strict=True)
+        )
+    )
+    return ResidualEncoder(
+        inputs, tuple(Linear.create(k, width, width) for k in keys[-2:])
+    )
 
 
 @typechecked
@@ -45,28 +56,12 @@ def make_policy(
     num_actions: int,
     *,
     p: float,
-    latent_dim: int = 1,
-) -> DiscretePolicy[jax.Array] | DiscretePolicy[Observation[jax.Array]]:
-    enc_key, dec_key = jax.random.split(key)
-    if isinstance(observation_space, gym.spaces.Box):
-        encoder = IdentityEncoder(prod(observation_space.shape))
-    elif isinstance(observation_space, gym.spaces.Discrete):
-        tree = ObservationTree.from_space(observation_space)
-        encoder = EmbeddingEncoder.create(enc_key, tree.n, 64, tree.start)
-    else:
-        tree = ObservationTree.from_space(observation_space)
-        leaves = jax.tree.leaves(tree.map(lambda leaf: leaf))
-        encoder = SumEncoder(
-            tuple(
-                EmbeddingEncoder.create(k, leaf.n, 64, leaf.start)
-                if leaf.kind == "discrete"
-                else Linear.create(k, prod(leaf.shape), 64)
-                for k, leaf in zip(
-                    jax.random.split(enc_key, len(leaves)), leaves, strict=True
-                )
-            )
-        )
-    decoder = DenseDecoder.create(
-        dec_key, encoder.embed_dim + latent_dim, (64, 64), num_actions
+    context_size: int = 1,
+) -> AIMPolicy:
+    return AIMPolicy.create(
+        make_encoder(key, observation_space),
+        num_actions,
+        p=p,
+        context_size=context_size,
+        kernel="gaussian",
     )
-    return DiscretePolicy(encoder, decoder, p)

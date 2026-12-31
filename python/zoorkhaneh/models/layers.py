@@ -1,4 +1,4 @@
-"""Initialized, single-example encoders and decoders."""
+"""Initialized, single-example encoder layers."""
 
 from dataclasses import dataclass, field
 from functools import reduce
@@ -153,33 +153,3 @@ class CNNEncoder:
                 + layer.bias
             )
         return image.reshape(-1)
-
-
-class DenseDecoder(NamedTuple):
-    hidden: tuple[Linear, ...]
-    output: Linear
-
-    @classmethod
-    def create(
-        cls, key: jax.Array, input_dim: int, hidden: tuple[int, ...], num_actions: int
-    ) -> Self:
-        *keys, output_key = random.split(key, len(hidden) + 1)
-        widths = (input_dim, *hidden)
-        layers = tuple(
-            Linear.create(k, src, dst) for k, src, dst in zip(keys, widths, hidden)
-        )
-        return cls(layers, Linear.create(output_key, widths[-1], num_actions, scale=1))
-
-    @property
-    def input_dim(self) -> int:
-        first = self.hidden[0] if self.hidden else self.output
-        return first.weight.shape[0]
-
-    @property
-    def num_actions(self) -> int:
-        return self.output.bias.shape[0]
-
-    def decode(self, query: jax.Array, *, p: float) -> jax.Array:
-        for layer in self.hidden:
-            query = jax.nn.silu(layer(query))
-        return self.output(query)

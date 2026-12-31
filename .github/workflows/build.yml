@@ -9,7 +9,7 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync
-      - run: uv run --no-sync python -c 'from zoorkhaneh.algorithms.discrete import DiscretePolicy; from scripts.train import TrainerConfig'
+      - run: uv run --no-sync python -c 'from zoorkhaneh.algorithms.aim import AIMPolicy; from scripts.train import TrainerConfig'
       - run: uv run --no-sync pytest -q
   native-transport:
     runs-on: ubuntu-latest

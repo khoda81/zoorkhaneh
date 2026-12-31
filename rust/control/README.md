@@ -36,7 +36,7 @@ The generated bindings are deliberately not hand-written. The Python daemon
 imports the native extension from the Cargo target directory. Both Cargo.lock
 files are committed. To start from an existing actor with empty replay:
 
-    uv run --extra cuda zoorkhaneh --update-chunk 128 --capacity 65536 --batch-size 64 --temporal-size 8 --p 1e-2 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
+    uv run --extra cuda zoorkhaneh --update-chunk 1 --capacity 65536 --batch-size 256 --temporal-size 1 --p 1e-2 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:load-actor --initialization.path initial.npz
 
 Tyro parses one unified configuration, including daemon and trainer options:
 
@@ -207,7 +207,7 @@ Future transports can carry the same node/edge representation. No shared memory 
 Start the daemon with empty replay and a fresh policy (or load an existing
 snapshot). For example:
 
-    uv run --extra cuda zoorkhaneh --update-chunk 128 --capacity 65536 --batch-size 64 --temporal-size 8 --p 1e-2 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
+    uv run --extra cuda zoorkhaneh --update-chunk 1 --capacity 65536 --batch-size 256 --temporal-size 1 --p 1e-2 --lr 0.003 --optimizer adam --seed 42 --device gpu initialization:create-actor --initialization.env CartPole-v1 --initialization.model zoorkhaneh.models.mlp
 
 In separate terminals:
 
@@ -237,7 +237,7 @@ nondefault trainer. The player requires a zero-based discrete action space,
 Box or Discrete observations (including nested Dict/Tuple spaces) and rgb_array rendering.
 
 Each session starts paused. Use the dashboard to set simulation and video
-rates, device, key bindings, latent sampling and recording. **Record** defaults
+rates, device, key bindings and recording. **Record** defaults
 to **Off**. Select **Overrides** or **All** to send experience to the trainer.
 Policy refresh defaults to once per second and can also run on reset, every
 $N$ steps or manually. See [player controls](../../README.md#dashboard-player)

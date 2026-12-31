@@ -16,7 +16,7 @@ import jax
 import numpy as np
 from pydantic import PositiveInt, TypeAdapter
 
-from .algorithms.discrete import Policy
+from .algorithms.aim import AIMPolicy
 from .config import CONFIG
 
 
@@ -159,11 +159,12 @@ class ModelSpec:
     obs_tree: ObservationTree
     num_actions: PositiveInt
     source_sha256: str | None = None
+    context_size: PositiveInt = 1
 
     @classmethod
-    def from_space(cls, module: str, space: gym.Space, num_actions: int) -> "ModelSpec":
+    def from_space(cls, module: str, space: gym.Space, num_actions: int, *, context_size: int = 1) -> "ModelSpec":
         module, digest = _file_reference(module)
-        return cls(module, ObservationTree.from_space(space), num_actions, digest)
+        return cls(module, ObservationTree.from_space(space), num_actions, digest, context_size)
 
     @classmethod
     def from_dict(cls, spec: dict) -> "ModelSpec":
@@ -198,10 +199,10 @@ class ModelSpec:
     def validate_environment(self, env):
         if (not isinstance(env.action_space, gym.spaces.Discrete) or env.action_space.start != 0
                 or self != ModelSpec.from_space(
-                    self.module, env.observation_space, int(env.action_space.n))):
+                    self.module, env.observation_space, int(env.action_space.n), context_size=self.context_size)):
             raise ValueError("environment and policy spaces do not match")
 
-    def build(self, key: jax.Array, observation_space: gym.Space | None = None, *, p: float) -> Policy:
+    def build(self, key: jax.Array, observation_space: gym.Space | None = None, *, p: float) -> AIMPolicy:
         if observation_space is None:
             observation_space = self.observation_space()
         elif ObservationTree.from_space(observation_space) != self.obs_tree:
@@ -209,11 +210,13 @@ class ModelSpec:
         source = self.verify_source()
         module = (import_module(self.module) if source is None else
                   _load_file(self.module, self.source_sha256, source))
-        policy = module.make_policy(key, observation_space, self.num_actions, p=p)
-        if not isinstance(policy, Policy):
-            raise TypeError("make_policy must return a Policy")
+        policy = module.make_policy(key, observation_space, self.num_actions, p=p, context_size=self.context_size)
+        if not isinstance(policy, AIMPolicy):
+            raise TypeError("make_policy must return an AIMPolicy")
         if policy.p != p:
             raise ValueError(f"model returned p={policy.p}, expected {p}")
+        if policy.evidence.action.shape != (self.context_size,):
+            raise ValueError("model returned the wrong context size")
         latent = jax.eval_shape(policy.initial_latent, key)
         values, successor = jax.eval_shape(policy.action_values, self.storage_spec(), latent)
         if jax.tree.structure(latent) != jax.tree.structure(successor) or not all(

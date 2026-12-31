@@ -30,12 +30,12 @@ def experience():
 def make_engine(mutable=False):
     # No gym.make, collector, background thread or experiment configuration.
     spec = ModelSpec.from_space(
-        "zoorkhaneh.models.mlp", gym.spaces.Box(-np.inf, np.inf, (4,)), 2
+        "zoorkhaneh.models.mlp", gym.spaces.Box(-np.inf, np.inf, (4,)), 2, context_size=24
     )
     init_key, key = jax.random.split(jax.random.key(42))
     policy = spec.build(init_key, p=.01)
     optimizer = optax.adam(.003)
-    state = learner.State(policy, optimizer.init(policy), key)
+    state = learner.State(policy, learner.init_optimizer(optimizer, policy), key)
     memory = HeadReplay.empty(10, spec.storage_spec(), (), jnp.int32,
                               seed=42, device=state.key.device, mutable=mutable)
     return Trainer(spec, state, optimizer, memory, batch_size=8, temporal_size=3)
@@ -70,7 +70,7 @@ def test_engine_matches_functional_update_and_restarts(mutable):
     inference = engine.policy_snapshot()
     assert inference.optimization is None
     engine.restore_policy(inference)
-    assert_tree_equal(engine.state.optimizer, engine.optimizer.init(inference.policy))
+    assert_tree_equal(engine.state.optimizer, learner.init_optimizer(engine.optimizer, inference.policy))
     assert_tree_equal(engine.state.key, key)
     with pytest.raises(ValueError, match="positive"):
         engine.update(0)
@@ -105,12 +105,11 @@ def test_empty_sample_preserves_model_and_optimizer_but_advances_counter(mutable
     expected_key = before.key
     for _ in range(3):
         expected_key, _ = jax.random.split(expected_key)
-        expected_key, _ = jax.random.split(expected_key)
     assert_tree_equal(after.key, expected_key)
     assert all(float(value) == 0. for value in metrics.values())
 
     # A subsequent nonempty sample can still update the optimizer.
-    engine.replay.sample_from = replay.sample
+    engine.replay.sample_from = replay.sample_context
     trained, _ = jax.block_until_ready(engine.update(1))
     assert engine.updates == count + 4
     assert any(not np.array_equal(a, b) for a, b in

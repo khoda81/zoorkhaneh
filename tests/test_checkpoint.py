@@ -116,12 +116,11 @@ def test_daemon_cannot_overwrite_model_source(tmp_path, destination):
 
 
 def test_fresh_trainer_uses_learner_initialization():
-    import optax
 
     trainer, _, config = create_trainer(settings())
     init_key, key = jax.random.split(jax.random.key(config.seed))
     policy = trainer.spec.build(init_key, p=config.p)
-    expected = learner.State(policy, optax.adam(config.lr).init(policy), key)
+    expected = learner.State(policy, learner.init_optimizer(trainer.optimizer, policy), key)
     assert_tree_equal(trainer.state, expected)
 
 
@@ -174,27 +173,17 @@ def test_empty_replay_round_trip(tmp_path, full, mutable, has_head):
     assert restored.replay.size == 3
 
 
-def test_bellman_checkpoint_separates_policy_and_training_replay(tmp_path, monkeypatch):
-    from zoorkhaneh.engine.replay_runtime import ReplayWriter
-
-    monkeypatch.syspath_prepend(".")
-    trainer, env, config = create_trainer(
-        settings(initialization=CreateActor(env="CartPole-v1", model="experiments.bellman.c1"))
-    )
-    policy, optimizer, key = trainer.state
-    writer = ReplayWriter(policy.replay, seed=3)
-    key, sub = jax.random.split(key)
-    policy, optimizer = policy.insert(writer.plan(experience()), sub, optimizer)
-    trainer.state = learner.State(policy, optimizer, key)
-    assert np.count_nonzero(policy.replay.edge) == 3
-    assert trainer.replay.size == 0
-    trainer.replay.append(experience()[:2])
-    path = tmp_path / "bellman.npz"
+def test_checkpoint_retains_solved_context_independently_of_raw_replay(tmp_path):
+    trainer, env, config = create_trainer(settings())
+    trainer.replay.append(experience())
+    trainer.update(1)
+    actor = trainer.state.policy
+    assert actor.evidence.valid.sum() == 3
+    trainer.replay.append(experience()[1:])
+    path = tmp_path / "aim.npz"
     checkpoint.save(path, trainer, env, config)
     restored, _, _ = create_trainer(replace(config, initialization=Resume(path=path)))
     assert_tree_equal(restored.state, trainer.state)
     assert_tree_equal(restored.replay.snapshot(), trainer.replay.snapshot())
-    # Trace the learner, including the optimizer update, without running training.
-    step = learner.compile_updates(restored.optimizer, 2, 1)
-    result, _ = jax.eval_shape(step, restored.state, restored.replay.snapshot())
-    assert jax.tree.structure(result) == jax.tree.structure(restored.state)
+    assert restored.replay.size == 6
+    assert restored.state.policy.evidence.valid.sum() == 3

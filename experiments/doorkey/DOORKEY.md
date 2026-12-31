@@ -1,7 +1,6 @@
 # Standalone DoorKey experiment
 
-Extract these files into the repository root. Run all commands from there.
-No Zoorkhaneh library changes are required after the discrete/custom-model patch.
+Run these commands from the AIM branch of the repository root.
 `PYTHONPATH` exposes the custom environment registration module to all processes.
 
 ## Train
@@ -9,7 +8,7 @@ No Zoorkhaneh library changes are required after the discrete/custom-model patch
 ```sh
 env PYTHONPATH="$PWD" uv run --with minigrid --extra cuda zoorkhaneh \
   --update-chunk 16 --capacity 65536 --batch-size 512 \
-  --p 0 --lr 3e-4 --optimizer adam --device gpu \
+  --p 0.01 --lr 3e-4 --optimizer adam --device gpu \
   initialization:create-actor \
   --initialization.env experiments.doorkey.env:Zoorkhaneh-DoorKey-8x8-v0 \
   --initialization.model ./experiments/doorkey/model.py

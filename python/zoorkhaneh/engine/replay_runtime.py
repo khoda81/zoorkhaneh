@@ -287,12 +287,12 @@ class HeadReplay:
         while self._staged:
             self._commit_next()
 
-    sample_from = staticmethod(replay.sample)
+    sample_from = staticmethod(replay.sample_context)
 
     def sample(self, key: jax.Array, batch_size: int, temporal_size: int = 1):
         if self.storage is None:
             raise ValueError("cannot sample uninitialized replay")
-        return self.sample_from(self.storage, key, batch_size, temporal_size)
+        return replay.sample(self.storage, key, batch_size, temporal_size)
 
     def snapshot(self) -> replay.FlatReplay | None:
         if self.storage is None:

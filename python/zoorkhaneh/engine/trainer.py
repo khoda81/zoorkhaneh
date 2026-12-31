@@ -39,6 +39,8 @@ class Trainer[S, P]:
         temporal_size: int = 1,
         updates: int = 0,
     ):
+        if len(state.policy.evidence.target) != batch_size * temporal_size:
+            raise ValueError("AIM context size must equal batch_size * temporal_size")
         self.spec = spec
         self.state = state
         self.optimizer = optimizer

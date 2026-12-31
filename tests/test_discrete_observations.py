@@ -8,7 +8,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 from zoorkhaneh import actor_io
-from zoorkhaneh.algorithms.discrete import DiscretePolicy
+from zoorkhaneh.algorithms.aim import AIMPolicy
 from zoorkhaneh.collectors.gymnasium import ActorSnapshot
 from zoorkhaneh.engine import replay
 from zoorkhaneh.engine.replay_runtime import HeadReplay
@@ -17,6 +17,8 @@ from zoorkhaneh.model import ModelSpec
 from zoorkhaneh.models.layers import EmbeddingEncoder, Linear, SumEncoder
 from zoorkhaneh.observation import ObservationCodec
 
+from tests.test_structured_replay import loss_grad
+
 
 @pytest.mark.parametrize('nested', [False, True])
 def test_discrete_metadata_replay_and_loss(nested):
@@ -24,12 +26,12 @@ def test_discrete_metadata_replay_and_loss(nested):
     space = (gym.spaces.Dict({'direction': categorical,
                              'image': gym.spaces.Box(0, 255, (2, 2), np.uint8)})
              if nested else categorical)
-    spec = ModelSpec.from_space('zoorkhaneh.models.mlp', space, 2)
+    spec = ModelSpec.from_space('zoorkhaneh.models.mlp', space, 2, context_size=8)
     restored = ModelSpec.from_dict(json.loads(json.dumps(asdict(spec))))
     assert spec == restored and spec.observation_space() == space
     assert spec != ModelSpec.from_space(spec.module,
         gym.spaces.Dict({'direction': gym.spaces.Discrete(5, start=7),
-                         'image': space['image']}) if isinstance(space, gym.spaces.Dict) else gym.spaces.Discrete(5, start=7), 2)
+                         'image': space['image']}) if isinstance(space, gym.spaces.Dict) else gym.spaces.Discrete(5, start=7), 2, context_size=8)
     codec = ObservationCodec(spec.storage_spec())
 
     def obs(category):
@@ -49,10 +51,10 @@ def test_discrete_metadata_replay_and_loss(nested):
                               (1, codec.encode(y), 2, 1, 1.)])
     memory.commit_staged()
     assert memory.size == 1
-    _, batch = memory.sample(jax.random.key(1), 32, 2)
-    policy = spec.build(jax.random.key(2), p=0.)
-    assert isinstance(policy, DiscretePolicy)
-    loss, grads = jax.jit(jax.value_and_grad(type(policy).loss))(policy, batch, jax.random.key(3))
+    _, batch = replay.sample_context(memory.storage, jax.random.key(1), 4, 2)
+    policy = spec.build(jax.random.key(2), p=.01)
+    assert isinstance(policy, AIMPolicy)
+    loss, grads = loss_grad(policy, batch)
     assert np.isfinite(loss) and all(np.isfinite(g).all() for g in jax.tree.leaves(grads))
     latent = policy.initial_latent(jax.random.key(4))
     values, _ = jax.jit(type(policy).action_values)(policy, x, latent)
@@ -60,11 +62,10 @@ def test_discrete_metadata_replay_and_loss(nested):
     cpu = jax.devices('cpu')[0]
     snapshot = actor_io.loads(actor_io.dumps('example-v0', spec, ActorSnapshot(1, policy)), cpu)
     assert snapshot.model == spec
-    assert isinstance(snapshot.snapshot.actor, DiscretePolicy)
-    z = jax.device_put(np.array([0.75], np.float32), cpu)
+    assert isinstance(snapshot.snapshot.actor, AIMPolicy)
     np.testing.assert_array_equal(
-        snapshot.snapshot.actor.values_at(x, z),
-        jax.device_put(policy, cpu).values_at(x, z),
+        snapshot.snapshot.actor.values(x),
+        jax.device_put(policy, cpu).values(x),
     )
 
 
@@ -77,15 +78,15 @@ def test_embedding_indexes_nonzero_start_and_safe_invalid_slots():
 
 def test_tuple_category_and_box_order():
     space = gym.spaces.Tuple((gym.spaces.Discrete(3), gym.spaces.Box(-1, 1, (2,), np.float32)))
-    spec = ModelSpec.from_space('zoorkhaneh.models.mlp', space, 2)
+    spec = ModelSpec.from_space('zoorkhaneh.models.mlp', space, 2, context_size=8)
     obs = spec.prepare_observation((2, np.array([1, 0], np.float32)))
     policy = spec.build(jax.random.key(0), p=.01)
-    assert isinstance(policy, DiscretePolicy)
-    assert isinstance(policy.encoder, SumEncoder)
-    category, image = policy.encoder.layers
-    assert isinstance(category, EmbeddingEncoder) and category.table.shape == (3, 64)
-    assert isinstance(image, Linear) and image.weight.shape == (2, 64)
-    assert jax.jit(type(policy.encoder).encode)(policy.encoder, obs).shape == (64,)
+    assert isinstance(policy, AIMPolicy)
+    assert isinstance(policy.encoder.inputs, SumEncoder)
+    category, image = policy.encoder.inputs.layers
+    assert isinstance(category, EmbeddingEncoder) and category.table.shape == (3, 32)
+    assert isinstance(image, Linear) and image.weight.shape == (2, 32)
+    assert jax.jit(type(policy.encoder).encode)(policy.encoder, obs).shape == (32,)
 
 
 def test_collect_converts_discrete_reset_and_step():

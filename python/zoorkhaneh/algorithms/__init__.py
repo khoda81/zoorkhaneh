@@ -1,1 +1,1 @@
-"""One learning rule per supported action space."""
+"""AIM control from untagged replay."""

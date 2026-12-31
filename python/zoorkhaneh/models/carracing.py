@@ -1,20 +1,23 @@
-"""The existing CarRacing CNN with a late-fused Gaussian latent."""
+"""Grayscale AIM model with a convolutional encoder."""
 
 import gymnasium as gym
 import jax
 from typeguard import typechecked
 
-from ..algorithms.discrete import DiscretePolicy
-from .layers import CNNEncoder, DenseDecoder
+from ..algorithms.aim import AIMPolicy
+from .layers import CNNEncoder
 
 
 @typechecked
 def make_policy(
-    key: jax.Array, observation_space: gym.spaces.Box, num_actions: int, *, p: float
-) -> DiscretePolicy[jax.Array]:
-    enc_key, dec_key = jax.random.split(key)
-    encoder = CNNEncoder.create(enc_key, observation_space.shape, (16, 32, 64))
-    decoder = DenseDecoder.create(
-        dec_key, encoder.embed_dim + 1, (256, 256), num_actions
+    key: jax.Array,
+    observation_space: gym.spaces.Box,
+    num_actions: int,
+    *,
+    p: float,
+    context_size: int = 1,
+) -> AIMPolicy:
+    encoder = CNNEncoder.create(key, observation_space.shape, (16, 32, 64))
+    return AIMPolicy.create(
+        encoder, num_actions, p=p, context_size=context_size, kernel="spherical"
     )
-    return DiscretePolicy(encoder, decoder, p)

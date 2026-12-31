@@ -1,7 +1,6 @@
 import subprocess
 
 import pytest
-
 from scripts import control_bindings, train
 
 

@@ -1,152 +1,117 @@
 # Zoorkhaneh
 
-JAX-native asynchronous RL runtime. The only learner is the Gaussian
-latent-conditioned discrete action-value network, with full one-step
-Bellman residual gradients and a shared latent across each temporal window.
-Historical algorithms and their experiments remain in Git history.
+AIM control for discrete actions. Each update uses the same transition format for
+self-play, human input and offline replay. The learner receives the observation,
+action, reward, successor and terminal flag. It never receives an expert label.
 
 ## Run
 
-Python owns the learner and scheduling loop. A Rust PyO3 extension provides
-native TCP experience ingress, HTTP policy downloads and SpaceTimeDB control.
-Collection and viewing are independent processes.
+Use Python 3.13 or 3.14 and uv. The in-process trainer and tests run on CPU.
 
-    uv sync --extra cuda --extra lunar
-    uv run --no-sync python -m scripts.build_native
+```sh
+uv sync
+uv run pytest -q
+```
 
-See [the local control plane](rust/control/README.md) for online collection,
-training control and the live dashboard.
+For the asynchronous daemon, follow the [control plane setup](rust/control/README.md)
+to build the Rust extension, generate bindings and start SpacetimeDB. Start the
+trainer, a collector and a target in separate terminals.
 
-The CNN uses 32x32 grayscale observations, three strided convolutions
-and two 256-wide dense layers. The MLP uses two 64-wide dense layers.
-Both use one Gaussian latent explicitly, defined in their model modules.
-The learner evaluates T+1 observations for T one-step residuals,
-masking invalid edges and suppressing bootstrap at termination.
-Loss is averaged over valid edges. An empty sample advances the random
-stream and update counter while preserving weights and optimizer state. Undiscounted training is allowed, but zero-reward cycles
-can admit suboptimal zero-residual solutions.
+```sh
+uv run zoorkhaneh --capacity 16384 --batch-size 256 --p 0.01 --lr 0.003 \
+  --optimizer adam --device cpu --checkpoint artifacts/run.npz \
+  initialization:create-actor --initialization.env CartPole-v1 \
+  --initialization.model zoorkhaneh.models.mlp
+uv run python -m scripts.collect --envs 4
+spacetime call --server local zoorkhaneh set_target 1000
+```
 
-## Module structure
+The default experience and policy listeners are `127.0.0.1:64021` and
+`http://127.0.0.1:10155/policy`. For CUDA, add `--extra cuda` to uv and
+pass `--device gpu` to the trainer.
 
-Both Python packages live under `python/`: `zoorkhaneh/` contains the
-learning implementation, and `scripts/` contains executable entry points. Existing model module names are unchanged.
+## From replay to action values
 
-- algorithms/discrete.py: single-example encoder/decoder contracts, action
-  selection, latent sampling, and residual loss. Parameters are explicit pytrees.
-- models/: example Python model definitions, independently replaceable.
-  Supply any importable module with `make_policy(key, observation_space, num_actions, *, p)`.
-- engine/learner.py: compiled update chunks, gradients and optimizer state.
-- collectors/gymnasium.py: shared action coordinates and actor snapshots.
-- collectors/stream.py: experience transport.
-- engine/replay.py: flat device-resident node ring, rejection-free temporal sampling.
-- engine/trainer.py: single-owner Trainer and policy state, with no environment or scheduler dependency.
-- engine/replay_runtime.py: synchronous replay ownership, ingestion, sampling and snapshots.
-- experience.py: shared experience data contract.
-- actor_io.py: portable actor snapshots.
-- python/scripts/collect.py, play.py: independent collector and interactive player.
-- python/scripts/train.py: unified CLI and trainer construction.
-- engine/scheduler.py: single-owner scheduling, policy and telemetry workers.
-- python/scripts/build_native.py: explicit native extension build.
-- rust/runtime/: native experience/policy transport primitives.
-- rust/control/: SpaceTimeDB control plane.
+1. Rotate the replay ring and partition it into disjoint windows of length
+   `--temporal-size` (default 1). Sample nonempty windows without replacement.
+   Short windows, unlinks and missing slots contribute no evidence.
+2. Encode both endpoints. Let $b_i$ be zero for terminal transitions and
+   $1-p$ otherwise, with $0 < p \le 1$. The interval $[L,U]$ is the hull of
+   zero and the sampled fixed points $r_i/(1-b_i)$. A time limit still bootstraps.
+3. For each query, sum kernel weights and weighted targets by action. Split a
+   unit of prior mass across all $A$ actions, so each gets $h=1/A$. Greedy
+   control assigns that mass the empirical floor $L$. Solve the coupled equations
 
-Online collection and learning run independently. The Python scheduler bounds
-outstanding learner scans. CUDA CLI enables WHILE command-buffer capture on detected
-Linux NVIDIA systems unless explicitly overridden. Mutable replay remains opt-in.
+$$
+y_i=r_i+b_i\max_a Q(s'_i,a),\qquad
+Q(s,a)=\frac{hL+\sum_{i:a_i=a}w_i(s)y_i}{h+\sum_{i:a_i=a}w_i(s)}.
+$$
+
+The regret is $\max_b Q(s,b)-Q(s,a)$. It is a point estimate. The fixed-encoder
+map contracts by at most $1-p$. Howard policy iteration solves the current
+greedy linear system and then improves the actions. The learner reports the
+remaining normalized Bellman residual and the number of policy evaluations.
+
+### Encoder objective
+
+Each target becomes fractional evidence $(z_i, 1-z_i)$ in its action's two
+outcome bins, with $z_i=(y_i-L)/(U-L)$ and zero for a zero-width interval.
+Initialize all bins with equal mass $1/(2A)$ for prediction. Remove the query
+edge from the key set and minimize its single joint negative log likelihood.
+The targets are frozen for this gradient and use the whole context, so the
+leave-one-out readout can still have indirect self-influence through the solve.
+After each encoder step the learner refreshes both the keys and targets.
+
+### Memory and exploration
+
+The context size is `batch_size * temporal_size`. The cost of the dense
+system is quadratic in context storage and cubic per direct solve. Start with
+256 rows. Increasing ring capacity increases the pool of available transitions
+without increasing the size of the solve. Published actors contain the current
+encoder and solved evidence for the last sampled context. An actor can forget
+rare events when that sample changes.
+
+The greedy player takes the largest value, breaking ties by evidence mass.
+The collector draws one uniform normalized outcome per action for its share
+of the prior. This initially samples actions uniformly, including unseen ones.
+This exploration rule only changes collection. The solve and greedy player
+always use the lower endpoint. Set `--episode-latent` on the Gym collector to
+hold the same random draw for an episode.
 
 ## Model modules
 
-A model module exports `make_policy(key, observation_space, num_actions, *, p)`. The bundled `DiscretePolicy` and [`BellmanPolicy`](experiments/bellman/README.md) implement the same rollout interface.
+A model module provides an encoder and an AIM policy factory. For example,
 
 ```python
-from math import prod
-
-import gymnasium as gym
-import jax
-from typeguard import typechecked
-
-from zoorkhaneh.algorithms.discrete import DiscretePolicy
-from zoorkhaneh.models.layers import DenseDecoder, IdentityEncoder
+from zoorkhaneh.algorithms.aim import AIMPolicy
+from zoorkhaneh.models.mlp import make_encoder
 
 
-@typechecked
-def make_policy(
-    key: jax.Array, observation_space: gym.spaces.Box, num_actions: int, *, p: float
-) -> DiscretePolicy[jax.Array]:
-    encoder = IdentityEncoder(prod(observation_space.shape))
-    decoder = DenseDecoder.create(key, encoder.embed_dim + 1, (128, 128), num_actions)
-    return DiscretePolicy(encoder, decoder, p)
+def make_policy(key, observation_space, num_actions, *, p, context_size):
+    return AIMPolicy.create(
+        make_encoder(key, observation_space),
+        num_actions,
+        p=p,
+        context_size=context_size,
+        kernel="spherical",
+    )
 ```
 
-The model factory receives the Gymnasium observation space, not just its shape.
-Use @typechecked to enforce the factory's annotated space type at runtime.
-The CLI supports Box observations and nested Dict (string keys) / Tuple spaces
-with Box or Discrete leaves, plus zero-based discrete actions. Replay stores a
-native-dtype PyTree with shared node indices. The MLP independently embeds Box
-leaves with 64-wide SiLU projections and Discrete leaves with learned embedding
-tables, then sums the embeddings. Ordinary Box models keep their existing
-architecture. Discrete observations retain their category IDs (including a
-nonzero start) as int32, even when Gymnasium emits int64; out-of-range IDs are
-rejected by the Gym-facing producer. Other space types, including Text, need
-an environment adapter. 64-bit Box leaves require JAX x64 support.
-The existing wire schema describes storage shapes and dtypes; semantic
-Discrete ranges are checked by actor/environment compatibility, not TCP.
+The stock MLP uses two residual blocks of width 32 and Gaussian affinities.
+It accepts Box and Discrete observations and nested Dict or Tuple combinations.
+The grayscale CNN uses spherical affinities. Both kernels have peak weight one.
+Absolute kernel scale sets how strongly a query is pulled toward the floor.
 
-The environment ID belongs to actor metadata and the launcher, not to the
-experience protocol or scheduler. The player and collector use the actor
-environment by default; `--env` overrides it with a warning and a space check.
-Loading an actor in the trainer likewise accepts `--initialization.env` as
-an optional override.
-
-The policy owns $p \in [0,1]$, the fraction removed from the successor value
-per step. Pass `--p 1e-2` to retain 99% of that value. Use `--p 0` for
-undiscounted returns or `--p 1` for immediate rewards only. Rewards keep
-their original scale. For a chosen action value $q$ and successor maximum
-$v$ (zero at termination), the learner computes
-
-$$
-\delta = (v-q) + (r-pv).
-$$
-
-This keeps the small correction explicit even when $1-p$ would round to one.
-Ordinary autodiff can still lose small contributions when gradients cancel.
-Build a policy with `spec.build(key, p=...)` or use `actor_file.snapshot.actor`
-for inference with its saved $p$. Starting a new training run from actor weights
-uses the new run's `--p`. Resuming a checkpoint requires a match.
-
-The initialized `DiscretePolicy` is a JAX pytree. Its leaves are trainable arrays.
-Register static metadata such as category offsets with JAX so it stays out of
-the optimizer. `DiscretePolicy[Obs]` accepts an encoder with `encode(obs)` and
-`embed_dim`. It concatenates the embedding and latent into a single query,
-then calls `decoder.decode(query, p=self.p)`. The decoder exposes `input_dim`
-and `num_actions`. The latent width is `decoder.input_dim - encoder.embed_dim`.
-
-Each rollout carries its own latent pytree. Its structure, shapes and dtypes
-must stay constant. Pass the policy explicitly to transformed functions so
-actor refreshes supply the current weights.
-
-```python
-latent = policy.initial_latent(key)
-step = jax.jit(type(policy).action_values)
-values, next_latent = step(policy, observation, latent)
-action = values.argmax()
-```
-
-Commit `next_latent` after the step. The collector resets each environment’s
-state on termination or truncation. Both current policies carry a Gaussian
-vector and the key for the next draw. The collector’s `--episode-latent`
-option holds the initial state for the episode. For diagnostics, pinned
-playback and training, `policy.values_at(obs, z)` evaluates a fixed vector
-without advancing state. The loss shares one draw across a temporal window.
-
-Actor files and learner checkpoints require matching model code and pytree
-layouts. Files created with the former separate parameter tuples are incompatible.
+The inference API exposes `values(obs)`, `regrets(obs)`, `greedy(obs)` and
+`explore(obs, key)`. An inference snapshot only supports the discount and
+context size used to create its targets. Start from fresh weights or a replay
+export to change these settings. Use a matching AIM checkout in every process.
 
 Pass a standalone Python file with the model option.
 
     --initialization.model ./experiments/my_model.py
 
-The file exports the same `make_policy(key, observation_space, num_actions, *, p)` factory.
+The file exports the same `make_policy(key, observation_space, num_actions, *, p, context_size)` factory.
 The launcher resolves its absolute path and records the SHA-256 of its source in
 the actor. Play, collect, and actor loading automatically resolve and verify that
 file, including on subsequent policy refreshes. The file must exist at the same
@@ -176,12 +141,12 @@ Open [Player](http://localhost:8090/#player). The default source is the local
 trainer. Use `--actor-path actor.npz` for a file or `--policy-url URL` for a
 different trusted policy service. Include `--extra cuda` to make GPU inference
 available. Choose a device in the dashboard or press <kbd>F3</kbd> to switch
-without resetting the episode or latent. JAX compiles the first prediction
+without resetting the episode. JAX compiles the first prediction
 on each device. The browser never loads model code.
 
 Each tab starts paused with its own Gymnasium environment, random streams,
 policy, history and recorder. The browser saves preferences locally per player
-address, environment and action/latent dimensions. New tabs inherit the last
+address, environment and the action count. New tabs inherit the last
 saved preferences. Changing a setting only affects the current simulation.
 Switching to Training or hiding the tab pauses playback. Enable **Pause on blur**
 to pause even when a visible dashboard loses focus.
@@ -239,13 +204,9 @@ WebSocket heartbeats detect the loss. A fresh session always starts paused.
 - **Record** defaults to **Off**. <kbd>F1</kbd> toggles recording all steps
   and <kbd>F2</kbd> toggles overrides. The recorder sends experience to the
   trainer at `--address`, independently of the policy URL and video link.
-- Under **Latent z**, **Episode** (default) draws $z$ on reset and **Step**
-  draws before each decision. Selecting a sampling mode draws immediately.
-  **Constant** freezes the current vector.
-  Each qbar maps a standard normal latent coordinate to its percentile.
-  Dragging any coordinate pins the vector. The yellow robot marks the agent,
+- The player uses the greedy policy. The yellow robot marks the agent,
   the green person marks an override, and both turn green on agreement.
-  Hover over a binding for Q and the gap $g=\max_a Q(s,a,z)-Q(s,a_t,z)$.
+  Hover over a binding for Q and the regret $g=\max_a Q(s,a)-Q(s,a_t)$.
   Drag the action dial to rescale gaps, or focus it and use the arrow keys.
   The ring at the right marks zero gap. Each marker sits at $2^{-g/m}$, where
   $m$ is the gap halfway across the dial. The first frame with any separation
@@ -258,14 +219,14 @@ WebSocket heartbeats detect the loss. A fresh session always starts paused.
 - **Keep from reset** retains the next episode's observations in Python.
   Enable it in **Episode history** and press **Reset**. Pause at any time and
   choose **Re-evaluate** to batch the stored observations under
-  the displayed policy and latent, including skipped overrides. **Back to live**
+  the displayed policy, including skipped overrides. **Back to live**
   restores the original estimates. This costs memory proportional to episode
   length and observation size. It is independent of sending experience to replay.
 
 The line forecasts total discounted return. With $G_t$ the discounted rewards
 earned before step $t$, each candle starts at $G_t + (1-p)^t Q(s_t,a_t)$ and
 ends on the line at $G_{t+1} + (1-p)^{t+1}V(s_{t+1})$. The signed difference
-is the discounted TD surprise. Both endpoints use the same policy and latent.
+is the discounted TD surprise. Both endpoints use the same policy.
 Termination sets the bootstrap to zero. Truncation keeps the actual successor.
 Changes of evaluator and overrides can move the line independently of surprise.
 Gold shading and an underline on the time axis mark consecutive overridden steps,
@@ -353,7 +314,7 @@ Add the following options before the initialization subcommand.
 
 Use `zoorkhaneh.checkpoint.save` and `save_replay` from the owner thread
 for explicit snapshots during an embedded run. The HTTP policy endpoint
-continues to serve inference weights only.
+serves the encoder and its solved context.
 
 Each live experience stream owns a head and advances independently in one
 flat ring. Rewards are stored directly on their outgoing edges, alongside
@@ -362,8 +323,7 @@ A terminal edge can share its successor node with the reset
 observation; a truncated episode keeps the real bootstrappable successor
 followed by an unlink. --capacity means total ring capacity. Device storage is
 allocated on the first observation, which is broadcast into unused cells;
-actions, rewards and topology start at zero. The discrete loss averages over
-valid sampled edges (zero loss for an empty finite batch), not all candidates.
+actions, rewards and topology start at zero. Only valid sampled edges contribute to the mean loss. Empty samples skip optimization.
 
 ## Tests
 
@@ -395,16 +355,9 @@ HeadReplay maintains exact host-side valid-edge counts, avoiding a device
 synchronization in the update loop. Only the Python scheduler owns mutable
 trainer and replay state.
 
-The engine imports no bundled algorithms or model factories. A custom algorithm
-supplies a JAX pytree with a scalar `loss(self, batch, key)` method using the
-shared temporal experience contract. Initialize it before constructing
-`learner.State(policy, learner.init_optimizer(optimizer, policy), key)`.
-The learner optimizes the full pytree by default. A policy with additional
-state can return `(weights, bind)` from `partition()` so the learner can rebuild
-the policy with new weights. This keeps the Bellman policy's replay out of
-Optax. The native model loader checks the rollout interface. The player’s latent controls currently require Gaussian vectors.
-The current learner remains scalar-loss/Optax based; algorithms requiring other
-update semantics are not yet supported.
+Initialize with `learner.State(policy, learner.init_optimizer(optimizer, policy), key)`.
+Only the encoder has optimizer state. A new solved context is published together
+with the encoder that produced its keys. Actor serving never performs a solve.
 
 ## Local SpacetimeDB control plane
 

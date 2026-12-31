@@ -8,7 +8,7 @@ import jax
 from pydantic import NonNegativeInt
 
 from . import archive
-from .algorithms.discrete import Policy
+from .algorithms.aim import AIMPolicy
 from .collectors.gymnasium import ActorSnapshot
 from .config import Probability
 from .model import ModelSpec, actor_environment
@@ -17,7 +17,7 @@ from .model import ModelSpec, actor_environment
 class ActorFile(NamedTuple):
     env: str
     model: ModelSpec
-    snapshot: ActorSnapshot[Policy]
+    snapshot: ActorSnapshot[AIMPolicy]
 
     def validate_refresh(self, new: "ActorFile", env_override: str | None) -> None:
         """Compiled inference can adopt new weights only for the same policy."""
@@ -45,13 +45,13 @@ def _metadata(env, model, snapshot):
     )
 
 
-def dumps(env: str, model: ModelSpec, snapshot: ActorSnapshot[Policy]) -> bytes:
+def dumps(env: str, model: ModelSpec, snapshot: ActorSnapshot[AIMPolicy]) -> bytes:
     file = io.BytesIO()
     archive.write(file, _metadata(env, model, snapshot), policy=snapshot.actor)
     return file.getvalue()
 
 
-def save(path, env: str, model: ModelSpec, snapshot: ActorSnapshot[Policy]) -> None:
+def save(path, env: str, model: ModelSpec, snapshot: ActorSnapshot[AIMPolicy]) -> None:
     archive.save(path, _metadata(env, model, snapshot), policy=snapshot.actor)
 
 

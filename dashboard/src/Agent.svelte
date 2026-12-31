@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { decimalTicks } from "@qbar/qbar";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
   import Actions from "./Actions.svelte";
   import DialToggle from "./DialToggle.svelte";
   import PositiveDial from "./PositiveDial.svelte";
-  import { normalQuantile } from "./normal";
   import { format, type Playback, type State } from "./playback.svelte";
   import type { Move } from "./trajectory";
 
@@ -103,34 +101,5 @@
     </DialToggle>
   </div>
   <hr />
-  <div>
-    <div class="spread">
-      <h2>Latent z</h2>
-      <div class="flex" id="modes">
-        {#each ["episode", "step", "constant"] as const as mode}
-          <button
-            data-mode={mode}
-            aria-pressed={mode === snapshot.mode}
-            onclick={() => player.chooseLatent(mode)}
-          >
-            {mode[0].toUpperCase() + mode.slice(1)}
-          </button>
-        {/each}
-      </div>
-    </div>
-    <div id="latents">
-      {#each snapshot.z as z, index}
-        <q-slider
-          aria-label={"Latent " + (index + 1)}
-          title={"z" + (snapshot.z.length === 1 ? "" : index + 1) + " · " + z.toFixed(4)}
-          orientation="horizontal"
-          quantile={normalQuantile}
-          scale={decimalTicks()}
-          value={Array.isArray(player.prefs.latent) ? player.prefs.latent[index] : z}
-          oninput={(e) => player.pin(index, e.currentTarget.value)}
-        ></q-slider>
-      {/each}
-    </div>
-  </div>
   <Actions {player} {snapshot} {last} />
 </section>

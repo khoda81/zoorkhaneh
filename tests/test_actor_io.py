@@ -3,7 +3,7 @@ import jax
 import numpy as np
 import pytest
 from zoorkhaneh import actor_io
-from zoorkhaneh.algorithms.discrete import DiscretePolicy
+from zoorkhaneh.algorithms.aim import AIMPolicy
 from zoorkhaneh.collectors import gymnasium as collector
 from zoorkhaneh.model import ModelSpec
 
@@ -52,8 +52,8 @@ def test_box_metadata_roundtrip():
     assert hash(restored) == hash(spec)
     assert restored.observation_space() == space
     policy = restored.build(jax.random.key(0), p=.01)
-    assert isinstance(policy, DiscretePolicy)
-    assert policy.encoder.embed_dim == 3
+    assert isinstance(policy, AIMPolicy)
+    assert policy.encoder.embed_dim == 32
     integer = gym.spaces.Box(0, 255, (2, 2), dtype=np.uint8)
     spec = ModelSpec.from_space("zoorkhaneh.models.mlp", integer, 2)
     assert spec.observation_space() == integer
@@ -67,10 +67,10 @@ def test_model_factory_receives_observation_space(monkeypatch):
     from zoorkhaneh.models.mlp import make_policy
 
     space = gym.spaces.Box(-1, 2, (4,), dtype=np.float32)
-    def factory(key, observation_space, num_actions, *, p):
+    def factory(key, observation_space, num_actions, *, p, context_size):
         assert observation_space is space
         assert num_actions == 2
-        return make_policy(key, observation_space, num_actions, p=p)
+        return make_policy(key, observation_space, num_actions, p=p, context_size=context_size)
 
     monkeypatch.setattr(model, "import_module", lambda _: SimpleNamespace(make_policy=factory))
     spec = ModelSpec.from_space("example_model", space, 2)
@@ -119,12 +119,11 @@ def test_structured_actor_metadata_and_environment_override():
         assert loaded.model.observation_space() == space
         codec = ObservationCodec(spec.storage_spec())
         obs = codec.normalize(space.sample())
-        assert isinstance(policy, DiscretePolicy)
-        assert isinstance(loaded.snapshot.actor, DiscretePolicy)
-        z = jax.device_put(np.array([0.75], np.float32), cpu)
+        assert isinstance(policy, AIMPolicy)
+        assert isinstance(loaded.snapshot.actor, AIMPolicy)
         np.testing.assert_array_equal(
-            loaded.snapshot.actor.values_at(obs, z),
-            policy.values_at(obs, z),
+            loaded.snapshot.actor.values(obs),
+            policy.values(obs),
         )
         with pytest.warns(UserWarning, match="overriding actor environment"):
             assert actor_environment(loaded.env, "new-v0") == "new-v0"
